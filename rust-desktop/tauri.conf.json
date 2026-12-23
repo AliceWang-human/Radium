@@ -1,0 +1,24 @@
+{
+  "productName": "Barium Rust Desktop Lab",
+  "version": "1.0.5",
+  "identifier": "io.github.beargrandfather.boreallab.rust.desktop",
+  "build": { "frontendDist": "ui/dist" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{
+      "create": false, "label": "main", "title": "Barium Rust Desktop Lab",
+      "width": 1160, "height": 780, "minWidth": 800, "minHeight": 560,
+      "resizable": true, "dragDropEnabled": false
+    }],
+    "security": {
+      "pattern": { "use": "brownfield" },
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src ipc: http://ipc.localhost; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'",
+      "capabilities": [{
+        "identifier": "main-events",
+        "windows": ["main"],
+        "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+      }]
+    }
+  },
+  "bundle": { "active": false, "icon": ["../desktop/src/renderer/src/assets/barium-lab.png"], "macOS": { "minimumSystemVersion": "13.0" } }
+}

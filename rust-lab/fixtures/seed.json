@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "settings": { "mixedPort": 17890, "autoCheckUpdate": false },
+  "groups": [
+    { "id": 1, "name": "Lab", "type": "MANUAL" },
+    { "id": 2, "name": "Offline", "type": "SUBSCRIPTION", "autoUpdate": false }
+  ],
+  "profiles": [
+    { "id": 1, "groupId": 1, "name": "Lab A", "protocol": "SOCKS5", "config": { "protocol": "SOCKS5", "server": "192.0.2.1", "serverPort": 1080 } },
+    { "id": 2, "groupId": 2, "name": "Lab B", "protocol": "HTTP", "config": { "protocol": "HTTP", "server": "192.0.2.2", "serverPort": 8080 } },
+    { "id": 3, "groupId": 2, "name": "Lab C", "protocol": "HTTP", "config": { "protocol": "HTTP", "server": "192.0.2.3", "serverPort": 8080 } }
+  ],
+  "rules": [
+    { "id": 1, "name": "Example", "enabled": true, "domains": "example.invalid", "outbound": "direct" }
+  ]
+}

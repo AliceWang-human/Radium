@@ -1,0 +1,46 @@
+{
+  "name": "barium-desktop",
+  "productName": "Barium",
+  "version": "1.0.8",
+  "displayVersion": "1.0.8",
+  "description": "Barium · Network proxy client for macOS",
+  "author": "Barium contributors",
+  "license": "GPL-3.0-or-later",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "build:icons": "node scripts/generate-icons.mjs --mac-only",
+    "fetch:dashboard": "node ../scripts/fetch_singbox_dashboard.mjs --dest resources/sb-dashboard",
+    "build:core": "node scripts/build-core.mjs",
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "dist:mac": "npm run build:icons && npm run build:core && npm run build && electron-builder --mac --publish never",
+    "dist:mac:release": "npm run build:icons && node scripts/build-core.mjs --mac-release && electron-vite build --mode mac-release && electron-builder --mac --config scripts/mac-release-config.cjs --publish never",
+    "test:mac": "bash ../scripts/test_macos.sh"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.9",
+    "@types/node": "^22.13.5",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "electron-vite": "6.0.0",
+    "jsqr": "^1.4.0",
+    "react": "^19.0.10",
+    "react-dom": "^19.0.10",
+    "tailwindcss": "^4.0.9",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0",
+    "zod": "^3.24.2",
+    "zustand": "^5.0.3",
+    "js-yaml": "^4.1.1",
+    "@electron/asar": "^4.0.0"
+  },
+  "homepage": "https://github.com/AliceWang-human/Barium",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AliceWang-human/Barium.git"
+  }
+}

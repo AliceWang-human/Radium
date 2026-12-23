@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN" data-rust-webview>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Barium Rust Desktop Lab</title>
+  <style>
+    html,body,#root{background:#f3f4f8;height:100%;overflow:hidden;margin:0}
+    @media(prefers-color-scheme:dark){html,body,#root{background:#0a0a0b;color:#eee}}
+    .startup{display:grid;place-items:center;height:100%;font:14px system-ui}
+    /* Let the connected state settle instead of repainting the WebKit surface continuously. */
+    :root[data-rust-webview] .hb-power-comet,
+    :root[data-rust-webview] .hb-power-comet-breathe,
+    :root[data-rust-webview] .hb-pulse-ring { animation-iteration-count: 1; animation-fill-mode: forwards }
+    :root[data-rust-webview] .hb-power-comet { --hb-orbit: 0deg }
+    :root[data-rust-webview] .hb-power-comet-breathe { opacity: .25 }
+    :root[data-rust-webview] .hb-pulse-ring { opacity: 0 }
+    @media (prefers-reduced-motion:reduce) {
+      :root[data-rust-webview] :is(.hb-power-comet,.hb-power-comet-breathe,.hb-pulse-ring) { animation: none }
+    }
+  </style>
+</head>
+<body>
+  <div id="root"><div class="startup" role="status">正在启动 Barium Rust Desktop Lab…</div></div>
+  <script type="module" src="./bridge.ts"></script>
+</body>
+</html>

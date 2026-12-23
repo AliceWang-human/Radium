@@ -1,0 +1,89 @@
+extends: ./scripts/desktop-identity.cjs
+copyright: Copyright © 2026 Barium contributors. Based on HacBox © 2026 hacrubin.
+afterPack: scripts/after-pack.cjs
+msiProjectCreated: scripts/msi-project-hook.cjs
+directories:
+  buildResources: build
+  output: dist
+files:
+  - out/**/*
+  - package.json
+extraResources:
+  - from: ../app/src/main/assets/licenses/ss-plugins.txt
+    to: licenses/ss-plugins.txt
+  - from: resources/rulesets
+    to: rulesets
+    filter:
+      - '*.srs'
+  - from: resources/sb-dashboard
+    to: sb-dashboard
+    filter:
+      - '**/*'
+asar: true
+compression: maximum
+win:
+  extraResources:
+    - from: resources/bin
+      to: bin
+      filter: [hacbox-core.exe, WinDivert.dll, WinDivert64.sys, WinDivert-LICENSE.txt]
+    - from: build
+      to: icons
+      filter: ['tray*.png', 'tray*.ico', 'icon.png', 'icon.ico']
+  icon: build/icon.ico
+  electronLanguages:
+    - en-US
+    - en-GB
+    - zh-CN
+    - zh-TW
+  target:
+    - target: msi
+      arch:
+        - x64
+    - target: zip
+      arch:
+        - x64
+  artifactName: HacBox-v${version}-win-${arch}.${ext}
+  # Unsigned by default; PE VersionInfo & embedded icon.ico are stamped offline via
+  # scripts/after-pack.cjs (pure-JS resedit) without triggering winCodeSign/7za extraction errors.
+  signAndEditExecutable: false
+msi:
+  oneClick: false
+  perMachine: false
+  runAfterFinish: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: HacBox
+  warningsAsErrors: false
+mac:
+  extraResources:
+    - from: resources/bin
+      to: bin
+      filter: [boreal-lab-core]
+    - from: build
+      to: icons
+      filter: ['barium-lab*.png']
+    - from: ../NOTICE
+      to: NOTICE
+    - from: ../LICENSE
+      to: LICENSE
+    - from: ../licenses/sing-box-dashboard.txt
+      to: licenses/sing-box-dashboard.txt
+    - from: ../COPYRIGHT.md
+      to: COPYRIGHT.md
+    - from: ../THIRD_PARTY_NOTICES.txt
+      to: licenses/THIRD_PARTY_NOTICES.txt
+  icon: build/barium-lab.png
+  category: public.app-category.utilities
+  electronLanguages:
+    - en
+    - en_GB
+    - zh_CN
+    - zh_TW
+  # afterPack signs the finished bundle ad hoc while no Developer ID is configured.
+  identity: null
+  target:
+    - dmg
+    - zip
+  artifactName: Barium-Lab-v${version}-macos-${arch}.${ext}
+dmg:
+  title: Barium Lab ${version}

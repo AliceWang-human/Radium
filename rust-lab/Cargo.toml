@@ -1,0 +1,26 @@
+[package]
+name = "barium-rust-lab"
+version = "1.0.5-lab.1"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[features]
+desktop = ["dep:tauri", "dep:tauri-build"]
+
+[[bin]]
+name = "barium-rust-lab"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tauri = { version = "2", optional = true, default-features = false, features = ["wry", "custom-protocol", "compression"] }
+
+[build-dependencies]
+tauri-build = { version = "2", optional = true }
+
+[profile.release]
+strip = true

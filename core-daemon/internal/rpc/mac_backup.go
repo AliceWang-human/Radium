@@ -1,0 +1,356 @@
+package rpc
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/hacrubin/hacbox/core-daemon/internal/cloudsync"
+	"github.com/hacrubin/hacbox/core-daemon/internal/model"
+	"github.com/hacrubin/hacbox/core-daemon/internal/store"
+)
+
+const (
+	backupFormat   = "boreal-backup"
+	backupMaxFile  = 32 << 20
+	backupMaxPlain = 20 << 20
+)
+
+var (
+	errBackupInvalid  = errors.New("backup_invalid")
+	errBackupPassword = errors.New("backup_password")
+	errBackupSize     = errors.New("backup_too_large")
+	errBackupStale    = errors.New("backup_stale")
+	errBackupRunning  = errors.New("backup_requires_stopped")
+	errBackupFailed   = errors.New("backup_failed")
+)
+
+// The format version fixes the KDF parameters. No work factor or algorithm
+// is accepted from a file. NewGCMWithRandomNonce stores the nonce in Data.
+type backupFile struct {
+	Format  string `json:"format"`
+	Version int    `json:"version"`
+	Salt    []byte `json:"salt"`
+	Data    []byte `json:"data"`
+}
+
+func backupCipher(password string, salt []byte) (cipher.AEAD, error) {
+	if len(password) > 1024 || utf8.RuneCountInString(password) < 12 || strings.TrimSpace(password) == "" {
+		return nil, errBackupPassword
+	}
+	key, err := pbkdf2.Key(sha256.New, password, salt, 600000, 32)
+	if err != nil {
+		return nil, errBackupFailed
+	}
+	defer clear(key)
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, errBackupFailed
+	}
+	return cipher.NewGCMWithRandomNonce(block)
+}
+
+func sealBackup(plain string, password string) (string, error) {
+	if len(plain) > backupMaxPlain {
+		return "", errBackupSize
+	}
+	file := backupFile{Format: backupFormat, Version: 1, Salt: make([]byte, 16)}
+	if _, err := rand.Read(file.Salt); err != nil {
+		return "", errBackupFailed
+	}
+	gcm, err := backupCipher(password, file.Salt)
+	if err != nil {
+		return "", err
+	}
+	file.Data = gcm.Seal(nil, nil, []byte(plain), []byte("boreal-backup/v1"))
+	data, err := json.Marshal(file)
+	if err != nil {
+		return "", errBackupFailed
+	}
+	return string(data), nil
+}
+
+func openBackup(raw, password string) (string, bool, error) {
+	if len(raw) > backupMaxFile {
+		return "", false, errBackupSize
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &fields) != nil || fields == nil {
+		return "", false, errBackupInvalid
+	}
+	if fields["format"] == nil && fields["data"] == nil && fields["salt"] == nil {
+		if len(raw) > backupMaxPlain {
+			return "", false, errBackupSize
+		}
+		// Legacy desktop JSON is validated by ImportBackupJSON in the isolated view.
+		return raw, false, nil
+	}
+	var file backupFile
+	if len(fields) != 4 || model.ValidateMacJSON([]byte(raw)) != nil || json.Unmarshal([]byte(raw), &file) != nil ||
+		file.Format != backupFormat || file.Version != 1 || len(file.Salt) != 16 || len(file.Data) < 28 || len(file.Data) > backupMaxPlain+28 {
+		return "", false, errBackupInvalid
+	}
+	gcm, err := backupCipher(password, file.Salt)
+	if err != nil {
+		return "", true, err
+	}
+	plain, err := gcm.Open(nil, nil, file.Data, []byte("boreal-backup/v1"))
+	if err != nil {
+		return "", true, errBackupPassword
+	}
+	defer clear(plain)
+	return string(plain), true, nil
+}
+
+// Only the fingerprint and a one-use random ticket survive a preview.
+// backupMu serializes preview, confirmation and the relatively expensive KDF.
+type backupTicket struct {
+	token    string
+	revision uint64
+	digest   [sha256.Size]byte
+	expires  time.Time
+}
+
+func (t *backupTicket) issue(view *store.Store, raw []byte) string {
+	secret := make([]byte, 32)
+	rand.Read(secret)
+	*t = backupTicket{base64.RawURLEncoding.EncodeToString(secret), view.StageRevision(), sha256.Sum256(raw), time.Now().Add(5 * time.Minute)}
+	return t.token
+}
+
+func (t *backupTicket) consume(view *store.Store, raw []byte, token string) bool {
+	if token == "" || t.token != token {
+		return false
+	}
+	defer func() { *t = backupTicket{} }()
+	return time.Now().Before(t.expires) && t.revision == view.StageRevision() && t.digest == sha256.Sum256(raw)
+}
+
+func (s *Server) macBackupRPC(method string, params json.RawMessage) (any, error) {
+	var p struct {
+		JSON     string `json:"json"`
+		Password string `json:"password"`
+		Token    string `json:"token"`
+		Confirm  bool   `json:"confirm"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		return nil, errBackupInvalid
+	}
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+	if method == "backup/export" {
+		raw, err := s.store.ExportBackupJSON()
+		if errors.Is(err, store.ErrReferenced) {
+			return nil, errors.New("backup_missing_node")
+		}
+		if err != nil {
+			return nil, errBackupFailed
+		}
+		sealed, err := sealBackup(raw, p.Password)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"json": sealed}, nil
+	}
+	view, commit := s.store.PrepareSubscription()
+	if method == "backup/import" && (!p.Confirm || !s.localPreview.consume(view, []byte(p.JSON), p.Token)) {
+		return nil, errBackupStale
+	}
+	plain, encrypted, err := openBackup(p.JSON, p.Password)
+	if err != nil {
+		return nil, err
+	}
+	if err := view.ImportBackupJSON(plain); err != nil {
+		return nil, errBackupInvalid
+	}
+	if method == "backup/preview" {
+		return map[string]any{
+			"encrypted": encrypted, "profiles": len(view.Profiles()), "groups": len(view.Groups()),
+			"rules": len(view.Rules()), "policyGroups": len(view.PolicyGroups()), "token": s.localPreview.issue(view, []byte(p.JSON)),
+		}, nil
+	}
+	return s.commitMacBackup(view, commit)
+}
+
+func (s *Server) macRestoreIdleLocked() bool {
+	return s.state == model.StateStopped && !s.engine.IsRunning() && !s.activeSysProxy &&
+		!s.proxyRecoveryPending.Load() && !s.wantRunningAfterRecovery && !s.pendingResume.active && !s.pendingHeal.active
+}
+
+// Neither backup path can stop, restart, reconfigure or take over a running core.
+// Do not automatically retry a conflict: the user approved one specific revision.
+func (s *Server) commitMacBackup(view *store.Store, commit func() error) (model.StateSnapshot, error) {
+	err := func() error {
+		s.settingsMu.Lock()
+		defer s.settingsMu.Unlock()
+		s.opMu.Lock()
+		defer s.opMu.Unlock()
+		if !s.macRestoreIdleLocked() {
+			return errBackupRunning
+		}
+		if !s.store.StageCurrent(view) {
+			return errBackupStale
+		}
+		if len(view.Profiles()) == 0 && !strings.EqualFold(view.Settings().OutboundMode, "DIRECT") {
+			// A pristine installation can recover a rules-only or empty backup.
+			// Never replace usable proxy nodes with a non-runnable configuration.
+			if len(s.store.Profiles()) != 0 {
+				return errBackupInvalid
+			}
+		} else if _, _, _, err := s.buildAndCheckStagedRuntimeLocked("backup", view); err != nil {
+			return errBackupInvalid
+		}
+		// Finish old-session accounting under the old IDs. Block late samples
+		// across both state publication and the node-history remap.
+		s.trafficMu.Lock()
+		defer s.trafficMu.Unlock()
+		if err := s.settleTrafficSnapshotLocked(time.Now(), true, false); err != nil {
+			return errBackupFailed
+		}
+		if err := s.traffic.CommitRestore(view, commit); err != nil {
+			if errors.Is(err, store.ErrStagedRevisionConflict) {
+				return errBackupStale
+			}
+			return errBackupFailed
+		}
+		s.profileResetGen++
+		s.pendingProfileTraffic = nil
+		s.deferredSubscriptions = nil
+		return nil
+	}()
+	if err != nil {
+		return model.StateSnapshot{}, err
+	}
+	snap := s.stateSnapshot()
+	s.broadcast("event/stateSync", snap)
+	return snap, nil
+}
+
+// A redacted snapshot may be posted back by an older client. Only an
+// explicit per-field patch is allowed to replace or clear a password.
+func protectMacSyncSettings(prev model.AppSettings, next *model.AppSettings, fields []string) error {
+	if !slices.Contains(fields, "syncEncryptionPassword") {
+		next.SyncEncryptionPassword = prev.SyncEncryptionPassword
+	}
+	if !slices.Contains(fields, "webdavPassword") {
+		if prev.WebdavPassword != "" && (next.WebdavUrl != prev.WebdavUrl || next.WebdavUsername != prev.WebdavUsername) {
+			return errors.New("WebDAV account changed; re-enter or clear its password")
+		}
+		next.WebdavPassword = prev.WebdavPassword
+	}
+	if next.WebdavUrl != prev.WebdavUrl && next.WebdavUrl != "" && cloudsync.PublicMacWebDAVURL(next.WebdavUrl) == "" {
+		return errors.New("invalid HTTPS WebDAV directory")
+	}
+	return nil
+}
+
+// Keep remote restores on the same confirmation and commit path as file restores.
+// Download occurs before taking any runtime lock; a change during download invalidates the preview.
+func (s *Server) macRemoteBackupRPC(method string, params json.RawMessage) (any, error) {
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+	var p struct {
+		Token   string
+		Confirm bool
+	}
+	pulling := method == "sync/pull"
+	if pulling {
+		if json.Unmarshal(params, &p) != nil || !p.Confirm || p.Token == "" || p.Token != s.cloudPreview.token {
+			return nil, errBackupStale
+		}
+		s.opMu.Lock()
+		idle := s.macRestoreIdleLocked()
+		s.opMu.Unlock()
+		if !idle {
+			return nil, errBackupRunning
+		}
+	}
+	view, commit := s.store.PrepareSubscription()
+	if pulling && (s.cloudPreview.revision != view.StageRevision() || !time.Now().Before(s.cloudPreview.expires)) {
+		return nil, errBackupStale
+	}
+	st := view.Settings()
+	ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
+	defer cancel()
+	raw, err := cloudsync.DownloadRaw(ctx, &st, s.activeProxyDialer())
+	if err != nil {
+		if !pulling && errors.Is(err, cloudsync.ErrRemoteNotFound) {
+			return &cloudsync.RemoteMeta{}, nil
+		}
+		return nil, errors.New("WebDAV read failed")
+	}
+	return s.processMacRemoteBackup(raw, view, commit, pulling, p.Token)
+}
+
+func validateMacCloudPayload(p *cloudsync.SyncPayload) error {
+	if p == nil {
+		return errBackupInvalid
+	}
+	shared := p.SharedSettings
+	settings := model.AppSettings{OutboundMode: shared.OutboundMode, ActiveRoutingProfileID: shared.ActiveRoutingProfileID, OverrideJson: shared.OverrideJson}
+	return store.ValidateMacCollections(settings, p.Groups, p.Profiles, p.Rules, p.RoutingProfiles, p.PolicyGroups)
+}
+
+func (s *Server) processMacRemoteBackup(raw []byte, view *store.Store, commit func() error, pulling bool, token string) (any, error) {
+	if pulling && !s.cloudPreview.consume(view, raw, token) {
+		return nil, errBackupStale
+	}
+	st := view.Settings()
+	payload, err := cloudsync.DecodeEnvelope(raw, st.SyncEncryptionPassword)
+	if errors.Is(err, cloudsync.ErrDecryptFailed) || errors.Is(err, cloudsync.ErrPasswordNeeded) {
+		return nil, errBackupPassword
+	}
+	if err != nil || validateMacCloudPayload(payload) != nil {
+		return nil, errBackupInvalid
+	}
+	if !pulling {
+		meta, err := cloudsync.ParseRemoteMeta(raw)
+		if err != nil {
+			return nil, errBackupInvalid
+		}
+		meta.GroupCount, meta.ProfileCount, meta.RuleCount = len(payload.Groups), len(payload.Profiles), len(payload.Rules)
+		meta.DeviceName, meta.UpdatedAtMs, meta.Platform = payload.DeviceName, payload.UpdatedAtMs, payload.Platform
+		meta.Token = s.cloudPreview.issue(view, raw)
+		return meta, nil
+	}
+	merged := cloudsync.MergePayloadIntoSettings(st, payload)
+	if err := view.ReplaceSyncedDataWithRoutingProfiles(merged, payload.Groups, payload.Profiles, payload.Rules, payload.PolicyGroups, payload.RoutingProfiles); err != nil {
+		return nil, errBackupInvalid
+	}
+	snap, err := s.commitMacBackup(view, commit)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "state": snap, "updatedAtMs": payload.UpdatedAtMs, "deviceName": payload.DeviceName, "platform": payload.Platform,
+		"groupCount": len(payload.Groups), "profileCount": len(payload.Profiles), "ruleCount": len(payload.Rules)}, nil
+}
+
+func (s *Server) macSyncWriteRPC(method string) (any, error) {
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+	if method == "sync/test" {
+		result, err := s.handleSyncTest()
+		if err != nil {
+			return nil, errors.New("WebDAV connection failed")
+		}
+		return result, nil
+	}
+	if strings.TrimSpace(s.store.Settings().SyncEncryptionPassword) == "" {
+		return nil, errBackupPassword
+	}
+	result, err := s.handleSyncPush()
+	if err != nil {
+		return nil, errors.New("encrypted WebDAV backup failed")
+	}
+	return result, nil
+}

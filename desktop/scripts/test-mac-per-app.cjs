@@ -1,0 +1,599 @@
+// Renderer-only fixtures. No system processes, user files or network settings are inspected.
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { test } = require('node:test')
+const { setImmediate: flush } = require('node:timers/promises')
+const vm = require('node:vm')
+const ts = require('typescript')
+
+const compiled = new Map()
+const release = { edition: 'release', systemProxy: true, tun: true, perApp: true }
+const bundle = '/Applications/Test Editor.app'
+const app = { id: bundle, execPath: bundle + '/Contents/MacOS/Editor', name: 'Editor', installDir: bundle, platform: 'darwin' }
+const proc = { pid: 42, dir: bundle, execPath: bundle + '/Contents/Helper.app/Contents/MacOS/Helper', name: 'Helper' }
+
+function screen(edition = 'release', network = release) {
+  let cursor, slots, nodes
+  const calls = []
+  const writes = []
+  const state = {
+    status: { state: 'RUNNING', macNetwork: network, tunActive: false },
+    privilege: { platform: 'darwin', tunReady: false },
+    settings: { mixedPort: 17891, language: 'ZH_CN', perAppEnabled: false, perAppBypassMode: true,
+      perAppEntries: [], tunAppBundles: [], systemProxyEnabled: true, tunEnabled: false },
+    rules: [], groups: [], policyGroups: [], profiles: [], stats: {}, toolsDetail: 'app_proxy',
+    testingProfileIds: {}, testingGroupTags: {}, routingProfiles: [],
+    installedApps: [app], runningProcesses: [proc], syncingBundleIds: {},
+    appBundles: [{ category: 'dev_tools', name: 'Editor', id: 'editor', supportsSync: true }],
+    connections: [{ id: 1, process: proc.execPath, processName: proc.name, outbound: 'proxy' }],
+    async loadInstalledApps() { calls.push('apps') }, async loadAppBundles() { calls.push('bundles') },
+    async loadRunningProcesses() { calls.push('processes') },
+    async updateSettings(patch, reload) {
+      writes.push([structuredClone(patch), reload])
+      state.settings = { ...state.settings, ...patch }
+      return { ok: true }
+    },
+    setToolsDetail: key => { state.toolsDetail = key }, openSubPage: page => { state.page = page },
+    toast: (_, kind) => calls.push(kind)
+  }
+  const useAppStore = Object.assign(fn => fn(state), { getState: () => state })
+  const jsx = (tag, props) => { nodes.push({ tag, ...props }); return props }
+  const mocks = {
+    '@/store/useAppStore': { useAppStore, resolveActiveGroupId: () => 1 }, '@/utils/visibility': { pollWhileVisible() {} },
+    '@/utils/identity': { macEdition: edition, isMacDesktop: true },
+    '@/components/LocalDeveloperTools': { developerToolsTitle: () => '开发工具', LocalDeveloperTools: 'Developer' },
+    '@/utils/format': { formatBytes: String },
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    react: {
+      useMemo: fn => fn(),
+      useCallback: fn => fn,
+      useRef(init) { const i = cursor++; return slots[i] ||= { current: init } },
+      useEffect(fn) { const i = cursor++; if (!slots[i]) { slots[i] = true; fn() } },
+      useState(init) {
+        const i = cursor++
+        if (!(i in slots)) slots[i] = typeof init === 'function' ? init() : init
+        return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value }]
+      }
+    }
+  }
+  const symbols = new Proxy({}, { get: (_, key) => key })
+  const viewport = { stageTier: 'large', railCollapsed: false }
+  mocks['@/prism/PrismLayout'] = { ...symbols, PrismPageShell: 'PrismPageShell', PrismSplitWorkspace: 'PrismSplitWorkspace',
+    PrismToolbar: 'PrismToolbar', PrismFluidGrid: 'PrismFluidGrid', usePrismViewport: () => viewport }
+  const globals = { window: { hacbox: {} }, navigator: { language: 'en' }, require: k => mocks[k] || symbols }
+  function load(file) {
+    if (!compiled.has(file)) {
+      const code = fs.readFileSync(path.join(__dirname, '../src', file), 'utf8')
+      compiled.set(file, new vm.Script(ts.transpile(code, {
+        module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true
+      }, file), { filename: file }))
+    }
+    const exports = {}
+    compiled.get(file).runInNewContext({ ...globals, exports })
+    return exports
+  }
+  mocks['@shared/types'] = load('shared/types.ts')
+  mocks['@/utils/macAccess'] = load('renderer/src/utils/macAccess.ts')
+  mocks['@/i18n/strings'] = load('renderer/src/i18n/strings.ts')
+  let current
+  function render(name = current, props = { scope: 'tun', embedded: true }) {
+    if (name !== current) { current = name; slots = [] }
+    cursor = 0
+    nodes = []
+    const folder = ['PerAppScopeView', 'ChainEditorDialog'].includes(name) ? 'components' : 'pages'
+    load('renderer/src/' + folder + '/' + name + '.tsx')[name](props)
+    return nodes
+  }
+  const find = tag => nodes.find(n => n.tag === tag)
+  const byTab = value => nodes.find(n => n.tag === 'PrismSegmentedControl' && n.options.some(o => o.value === value))
+  const rows = split => {
+    render('ToolsPage')
+    find('PrismSplitWorkspace').master(split)
+    return nodes.filter(n => n.tag === 'PrismSettingRow')
+  }
+  return { render, rows, state, viewport, globals, load, mocks, find, byTab, calls, writes }
+}
+
+test('Tools exposes per-app and Developer Tools separately in both layouts only with a capable release core', () => {
+  for (const [edition, network, offline, supported] of [
+    ['release', release, false, true], ['release', { ...release, perApp: undefined }, false, false],
+    ['release', { ...release, tun: false }, false, false], ['release', release, true, false],
+    ['release', { ...release, edition: 'lab' }, false, false], ['lab', release, false, false],
+    ['unavailable', release, false, false]
+  ]) {
+    const f = screen(edition, network)
+    f.state.coreDisconnected = offline
+    for (const split of [true, false]) {
+      const rows = f.rows(split)
+      const developer = rows.find(r => r.title === '开发工具')
+      developer.onClick()
+      assert.equal(f.state.toolsDetail, 'developer_tools')
+      if (!split) assert.equal(f.state.page, 'developer_tools')
+      const perApp = rows.find(r => r.title === 'TUN 分应用')
+      assert.equal(Boolean(perApp), supported)
+      if (supported) {
+        perApp.onClick()
+        assert.equal(f.state.toolsDetail, 'app_proxy')
+        if (!split) assert.equal(f.state.page, 'app_proxy')
+      }
+    }
+    const route = f.render('AppProxyPage')[0]
+    assert.equal(route.tag, supported ? 'PerAppScopeView' : 'Developer')
+    if (supported) assert.equal(route.scope, 'tun')
+    assert.deepEqual(f.calls, [])
+  }
+})
+
+test('Editing TUN lists neither grants permission nor enables a network mode or writes developer settings', async () => {
+  const f = screen()
+  const controls = f.render('PerAppScopeView')
+  await flush()
+  assert.deepEqual(f.calls, ['apps', 'bundles'])
+  assert.doesNotMatch(JSON.stringify(controls), /同步配置|授权服务|安装服务/)
+  f.byTab('installed').onChange('installed')
+  f.render().find(n => n.tag === 'div' && n.onClick).onClick()
+  const entry = f.writes[0][0].perAppEntries[0]
+  assert.deepEqual(f.writes[0], [{ perAppEntries: [entry] }, false])
+  assert.equal(entry.matchMode, 'bundle_prefix')
+  assert.equal(entry.pattern, bundle)
+  assert.equal(entry.enabled, true)
+  f.byTab('running').onChange('running')
+  assert.equal(f.calls.at(-1), 'processes')
+  const running = f.render()
+  assert.equal(f.find('PrismCheckbox').checked, true)
+  running.find(n => n.tag === 'div' && n.onClick).onClick()
+  assert.deepEqual(f.writes.at(-1), [{ perAppEntries: [] }, false])
+  f.find('PrismSwitch').onChange(true)
+  assert.deepEqual(f.writes.at(-1), [{ perAppEnabled: true }, false])
+  f.byTab('allowlist').onChange('allowlist')
+  assert.deepEqual(f.writes.at(-1), [{ perAppBypassMode: false }, false])
+  assert.equal(f.state.settings.tunEnabled, false)
+  assert.equal(f.state.settings.systemProxyEnabled, true)
+  assert.match(JSON.stringify(f.render()), /编辑名单不会开启 TUN/)
+  f.state.macNetworkAction = 'stop'
+  f.render()
+  assert.equal(f.find('PrismSwitch').disabled, true)
+})
+
+test('Only TUN with per-app enabled reloads a running tunnel on list edits', () => {
+  const f = screen()
+  Object.assign(f.state.settings, { tunEnabled: true, systemProxyEnabled: false, perAppEnabled: true })
+  f.state.status.tunActive = true
+  f.render('PerAppScopeView')
+  f.byTab('running').onChange('running')
+  f.render().find(n => n.tag === 'div' && n.onClick).onClick()
+  const entry = f.writes[0][0].perAppEntries[0]
+  assert.equal(entry.pattern, bundle)
+  assert.equal(f.writes[0][1], true)
+  f.byTab('selected').onChange('selected')
+  const toggle = f.render().find(n => n.tag === 'PrismSwitch' && n.label === proc.name)
+  toggle.onChange(false)
+  assert.equal(f.writes.at(-1)[0].perAppEntries[0].enabled, false)
+})
+
+test('Mac connection shortcut adds the outer application once without turning on TUN or restarting a local session', async () => {
+  for (const edition of ['release', 'lab']) {
+    const f = screen(edition)
+    const shortcut = () => f.render('ConnectionsPage').find(n => n.tag === 'button' && JSON.stringify(n.children).includes('加入 TUN 分应用'))
+    const button = shortcut()
+    assert.equal(Boolean(button), edition === 'release')
+    if (!button) continue
+    button.onClick()
+    await flush()
+    const entry = f.writes[0][0].perAppEntries[0]
+    assert.equal(entry.pattern, bundle)
+    assert.deepEqual(f.writes[0], [{ perAppEntries: [entry] }, false])
+    shortcut().onClick()
+    assert.equal(f.writes.length, 1)
+    assert.equal(f.calls.at(-1), 'info')
+  }
+})
+
+test('Store rejects unsupported, disconnected and overlapping list writes, and never enables TUN or per-app implicitly', async () => {
+  for (const [edition, network, allowed] of [['release', release, true], ['lab', release, false], ['release', { ...release, perApp: false }, false]]) {
+    const f = screen(edition, network)
+    const sent = []
+    const snapshot = { settings: f.state.settings, status: f.state.status, snapshotRevision: 1 }
+    let complete
+    f.globals.setTimeout = () => 0
+    f.globals.window.hacbox = {
+      getMeta: async () => ({}), updateGetState: async () => null, onCoreEvent() {}, onUpdateStateChange() {},
+      async rpc(method, params) {
+        if (method === 'state/get') return snapshot
+        assert.equal(method, 'settings/update')
+        sent.push(structuredClone(params))
+        return new Promise(resolve => { complete = resolve })
+      }
+    }
+    f.mocks.zustand = require('zustand')
+    const { useAppStore: store } = f.load('renderer/src/store/useAppStore.ts')
+    const get = store.getState
+    store.setState({ inspectEgressIp: async () => {} })
+    await get().bootstrap()
+    const pending = get().toggleAppBundle('tun', 'editor')
+    if (!allowed) { await pending; assert.equal(sent.length, 0); continue }
+    assert.deepEqual(sent[0].fields, ['tunAppBundles'])
+    assert.deepEqual(sent[0].settings.tunAppBundles, ['editor'])
+    assert.equal(sent[0].reloadIfRunning, false)
+    assert.equal(get().macNetworkAction, 'mode')
+    assert.equal((await get().updateSettings({ perAppEnabled: true })).ok, false)
+    assert.equal(sent.length, 1)
+    complete({ ...snapshot, snapshotRevision: 2, settings: sent[0].settings })
+    await pending
+    assert.equal(get().macNetworkAction, null)
+    assert.equal(get().settings.tunEnabled, false)
+    assert.equal(get().settings.perAppEnabled, false)
+  }
+})
+
+test('the Mac app picker moves its actions out of the title bar in narrow windows', () => {
+  const f = screen()
+  for (const stageTier of ['narrow', 'medium', 'large', 'xlarge']) {
+    f.viewport.stageTier = stageTier
+    f.render('PerAppScopeView')
+    const shell = f.find('PrismPageShell')
+    assert.equal(!!shell.actions, ['large', 'xlarge'].includes(stageTier))
+    assert.notEqual(!!shell.toolbar, !!shell.actions)
+    assert.equal((shell.actions || shell.toolbar).children.length, 3)
+  }
+})
+
+const editorRule = {
+  id: 'bundle_prefix:' + bundle.toLowerCase(), pattern: bundle, matchMode: 'bundle_prefix',
+  name: app.name, execPath: app.execPath, enabled: true
+}
+
+test('Mac changes derive each matcher from the original executable, including nested helpers', () => {
+  for (const execPath of [app.execPath, proc.execPath, bundle]) {
+    const f = screen()
+    f.state.settings.perAppEntries = [{ ...editorRule, execPath }]
+    f.render('PerAppScopeView')
+    f.byTab('selected').onChange('selected')
+    const file = execPath === bundle ? app.execPath : execPath
+    for (const [mode, pattern] of [
+      ['process_name', path.basename(file)], ['bundle_prefix', bundle],
+      ['dir_prefix', path.dirname(file)], ['exact_path', file]
+    ]) {
+      f.render().find(n => n.tag === 'PrismSelect' && n.align === 'right').onChange(mode)
+      const [rule] = f.state.settings.perAppEntries
+      assert.equal(rule.pattern, pattern)
+      assert.equal(rule.matchMode, mode)
+      assert.equal(rule.id, mode + ':' + pattern.toLowerCase())
+      assert.equal(rule.execPath, file)
+    }
+  }
+})
+
+test('Mac mode changes cannot duplicate rules or turn a bare process name into an application path', () => {
+  const f = screen()
+  const name = { ...editorRule, matchMode: 'process_name', id: 'process_name:editor', execPath: 'Editor', pattern: 'Editor' }
+  f.state.settings.perAppEntries = [editorRule, name]
+  f.render('PerAppScopeView')
+  f.byTab('selected').onChange('selected')
+  const controls = f.render().filter(n => n.tag === 'PrismSelect' && n.align === 'right')
+  controls[0].onChange('process_name')
+  controls[1].onChange('bundle_prefix')
+  assert.equal(f.writes.length, 0)
+})
+
+test('disabled entries stay out of Mac selected filters and can be re-enabled from the picker or active connections', async () => {
+  for (const target of ['shortcut', 'picker']) {
+    const f = screen()
+    f.state.settings.perAppEntries = [{ ...editorRule, enabled: false }]
+    f.render('PerAppScopeView')
+    f.byTab('installed').onChange('installed')
+    f.render().find(n => n.tag === 'button' && n.className?.includes('h-[36px]')).onClick()
+    for (const tab of ['installed', 'running']) {
+      f.byTab(tab).onChange(tab)
+      assert.ok(!f.render().some(n => n.tag === 'PrismCheckbox'))
+    }
+    if (target === 'shortcut') {
+      f.render('ConnectionsPage').find(n => n.tag === 'button' && JSON.stringify(n.children).includes('加入 TUN 分应用')).onClick()
+    } else {
+      f.globals.window.hacbox.pickPath = async () => bundle
+      f.render().find(n => n.tag === 'PrismPillButton' && n.glyph === 'Code').onClick()
+    }
+    await flush()
+    assert.deepEqual(f.writes, [[{ perAppEntries: [editorRule] }, false]])
+  }
+})
+
+async function storeFixture(edition = 'release') {
+  const f = screen(edition, { ...release, edition })
+  const snapshot = { settings: f.state.settings, status: f.state.status, snapshotRevision: 1 }
+  const api = {
+    getMeta: async () => ({}), updateGetState: async () => null,
+    onCoreEvent(fn) { api.emit = (method, params) => fn({ method: 'event/' + method, params }) },
+    onUpdateStateChange() {},
+    async rpc(method, params) {
+      if (method === 'state/get') return snapshot
+      if (method === 'egress/inspect') return { ip: '192.0.2.1', isDirect: false }
+      return api.reply(method, params)
+    }
+  }
+  f.globals.setTimeout = f.globals.window.setTimeout = () => 1
+  f.globals.window.clearTimeout = () => {}
+  f.globals.window.hacbox = api
+  f.mocks.zustand = require('zustand')
+  const { useAppStore: store } = f.load('renderer/src/store/useAppStore.ts')
+  const get = store.getState
+  await get().bootstrap()
+  await flush()
+  return { f, store, get, api, snapshot }
+}
+
+test('invalid Mac rule stays editable after a Go validation failure with a localized error', async () => {
+  const { f, get, api } = await storeFixture()
+  api.reply = () => { throw Error('mac_per_app_invalid_match: private details') }
+  f.state.updateSettings = get().updateSettings
+  f.render('PerAppScopeView').find(n => n.tag === 'PrismPillButton' && n.glyph === 'Add').onClick()
+  f.render()
+  f.find('PrismSelect').onChange('regex')
+  f.render().find(n => n.tag === 'PrismTextField' && n.mono).onChange('(?=bad)')
+  f.render()
+  await f.find('form').onSubmit({ preventDefault() {} })
+  await flush()
+  f.render()
+  assert.equal(f.find('PrismDialog').open, true)
+  assert.equal(f.render().find(n => n.tag === 'PrismTextField' && n.mono).value, '(?=bad)')
+  assert.equal(get().settings.perAppEntries.length, 0)
+  assert.match(get().toasts.at(-1).message, /分应用/)
+  assert.match(f.render().find(n => n.role === 'alert').children, /分应用/)
+  assert.doesNotMatch(get().toasts.at(-1).message, /private/)
+})
+
+test('failed node save keeps the editor open, prevents duplicate submissions and permits retry', async () => {
+  const { f, get, api, snapshot } = await storeFixture()
+  let complete, requests = 0
+  api.reply = () => { requests++; return new Promise((resolve, reject) => { complete = { resolve, reject } }) }
+  f.state.saveProfile = get().saveProfile
+  f.render('ProxiesPage').find(n => n.glyph === 'Add').onClick()
+  const editor = () => f.render().find(n => n.tag?.name === 'NodeEditorForm')
+  const edit = editor()
+  const first = edit.onSave(edit.profile)
+  const second = edit.onSave(edit.profile)
+  complete.reject(Error('mac_state_write_failed'))
+  await flush()
+  assert.equal(requests, 1)
+  await Promise.all([first, second])
+  assert.ok(editor())
+  assert.match(f.render().find(n => n.role === 'alert').children, /保存节点失败/)
+  const retry = editor().onSave(edit.profile)
+  complete.resolve({ state: snapshot })
+  await retry
+  assert.equal(editor(), undefined)
+})
+
+test('chain save keeps the entered hops on failure and rejects repeated save and close clicks while pending', async () => {
+  const f = screen()
+  let saves = 0, closed = 0, complete
+  const props = {
+    open: true, initial: { name: 'Example', config: { chainHops: ['entry', 'exit'] } },
+    allProfiles: [], policyGroups: [], subscriptionGroups: [], groupId: 1, isEnglish: true,
+    onClose: () => { closed++ },
+    onSave(payload) {
+      assert.deepEqual(Array.from(payload.config.chainHops), ['entry', 'exit'])
+      saves++
+      return new Promise(resolve => { complete = resolve })
+    }
+  }
+  const submit = () => f.render('ChainEditorDialog', props).find(n => n.children === 'Save').onClick()
+  submit()
+  submit()
+  f.find('PrismDialog').onClose()
+  assert.equal(saves, 1)
+  assert.equal(closed, 0)
+  complete(false)
+  await flush()
+  assert.equal(closed, 0)
+  submit()
+  complete(true)
+  await flush()
+  assert.equal(closed, 1)
+})
+
+test('a Mac stop never schedules a direct exit check, even after a forced refresh on wake', async () => {
+  for (const edition of ['release', 'lab']) {
+    const { api, get, snapshot } = await storeFixture(edition)
+    const calls = []
+    api.rpc = async method => {
+      calls.push(method)
+      if (method === 'core/stop') return { ...snapshot, status: { state: 'STOPPED' }, snapshotRevision: 2 }
+      return { ip: '192.0.2.3', isDirect: true }
+    }
+    await get().toggleCore()
+    await get().inspectEgressIp({ force: true })
+    await get().inspectEgressIp()
+    assert.deepEqual(calls, ['core/stop'])
+    assert.equal(get().egressIp, null)
+    await get().inspectEgressIp({ force: true, manual: true })
+    assert.deepEqual(calls, ['core/stop', 'egress/inspect'])
+    assert.equal(get().egressIp.ip, '192.0.2.3')
+  }
+})
+
+test('losing transport invalidates live totals, delayed egress and connection replies in both Mac editions', async () => {
+  for (const edition of ['release', 'lab']) {
+    const { get, api, store, snapshot } = await storeFixture(edition)
+    let list, ip
+    api.rpc = method => new Promise(resolve => {
+      if (method === 'connections/list') list = resolve
+      if (method === 'egress/inspect') ip = resolve
+    })
+    store.setState({ connections: [{ id: 'old' }], stats: { activeConnections: 3 } })
+    const requests = [get().refreshConnections(), get().inspectEgressIp({ force: true })]
+    api.emit('coreDisconnected')
+    api.emit('stateSync', snapshot)
+    api.emit('stats', { activeConnections: 5 })
+    list([{ id: 'stale' }])
+    ip({ ip: '192.0.2.2', isDirect: false })
+    await Promise.all(requests)
+    assert.equal(get().stats.activeConnections, 0)
+    assert.equal(get().connections.length, 0)
+    assert.equal(get().egressIp, null)
+    assert.equal(get().egressLoading, false)
+    assert.equal(get().coreDisconnected, true)
+    api.rpc = async method => method === 'state/get' ? snapshot : { ip: '192.0.2.3', isDirect: false }
+    api.emit('coreReconnected')
+    await flush()
+    assert.equal(get().coreDisconnected, false)
+    assert.equal(get().egressIp?.ip, '192.0.2.3')
+  }
+})
+
+test('a stopped snapshot invalidates pending list replies without a separate status event', async () => {
+  const { store, get, api, snapshot } = await storeFixture()
+  let list
+  api.reply = () => new Promise(resolve => { list = resolve })
+  store.setState({ stats: { activeConnections: 2 } })
+  const request = get().refreshConnections()
+  get().applySnapshot({ ...snapshot, snapshotRevision: 2, status: { ...snapshot.status, state: 'STOPPED' } })
+  list([{ id: 'stale' }])
+  await request
+  assert.equal(get().connections.length, 0)
+  assert.equal(get().stats.activeConnections, 0)
+})
+
+test('connection close failures are visible, refresh the list and do not discard live entries', async () => {
+  const { get, api } = await storeFixture()
+  const rows = [{ id: 'existing' }]
+  api.reply = method => {
+    if (method === 'connections/list') return rows
+    if (method === 'connections/close') return { closed: false }
+    throw Error('private diagnostics')
+  }
+  await get().refreshConnections()
+  await get().closeConnection(rows[0].id)
+  await get().closeAllConnections()
+  await flush()
+  assert.equal(get().toasts.length, 2)
+  assert.equal(get().connections.length, 1)
+  assert.doesNotMatch(JSON.stringify(get().toasts), /private/)
+})
+
+test('routing editor keeps final-only subscriptions scoped and preserves imported process conditions on save', async () => {
+  const f = screen()
+  f.globals.structuredClone = structuredClone
+  Object.assign(f.state.settings, { policyGroupsEnabled: true, selectedGroupId: 8 })
+  f.state.groups = [{ id: 8, importMode: 'FULL_CONFIG', defaultOutbound: 'block' }]
+  f.state.rules = [{ id: 1, name: 'Global', enabled: true, outbound: 'direct', domains: 'global.example' }]
+  f.state.ruleSetEntries = []
+  f.state.loadRuleSets = () => {}
+  const saved = []
+  f.state.saveRule = async rule => saved.push(structuredClone(rule))
+  const page = f.render('RoutingPage')
+  assert.equal(page.some(n => n.glyph === 'Reset' || n.children === 'Global'), false)
+  page.find(n => n.glyph === 'Add').onClick()
+  f.render()
+  await f.find('form').onSubmit({ preventDefault() {} })
+  assert.equal(saved[0].originGroupId, 8)
+
+  const scoped = {
+    ...saved[0], id: 2, name: 'Editor', domains: 'docs.example', network: 'tcp,udp',
+    processPaths: app.execPath, invert: true, outbound: 'block', rejectMethod: 'drop', allowDrop: true
+  }
+  f.state.rules.push(scoped)
+  f.render().find(n => n.tag === 'button' && n['aria-label'] === '编辑').onClick()
+  const editor = f.render()
+  assert.ok(editor.some(n => n.tag === 'PrismTextField' && n.value === app.execPath))
+  assert.ok(editor.some(n => n.role === 'note' && n.children.includes('取反')))
+  assert.equal(f.byTab('tcp,udp').value, 'tcp,udp')
+  await f.find('form').onSubmit({ preventDefault() {} })
+  assert.deepEqual(saved[1], scoped)
+})
+
+test('Proxies toolbar cancels only its batch, keeping streamed results and overlapping single and policy tests', async () => {
+  for (const edition of ['release', 'lab']) {
+    const { f, get, store, api } = await storeFixture(edition)
+    const calls = [], cancels = []
+    const profiles = [1, 2, 3].map(id => ({
+      id, groupId: 1, name: 'node' + id, config: { protocol: 'SOCKS5' }, latencyMs: 80
+    }))
+    store.setState({ profiles, runtimeGroups: [{ tag: 'g', all: ['node_3'] }] })
+    api.reply = (method, params) => {
+      if (method === 'urltest/cancel') {
+        cancels.push(params.probeId)
+        return { cancelled: true }
+      }
+      return new Promise(resolve => calls.push({ method, ...params, resolve }))
+    }
+    const renderButton = glyph => {
+      Object.assign(f.state, get())
+      return f.render('ProxiesPage').find(n => n.tag === 'PrismPillButton' && n.glyph === glyph)
+    }
+    const start = renderButton('Bolt')
+    assert.equal(start.disabled, false)
+    start.onClick()
+    start.onClick()
+    assert.equal(calls.length, 1)
+    const [batch] = calls
+    assert.deepEqual(Array.from(batch.profileIds), [1, 2, 3])
+    const single = get().testProfiles([2])
+    const second = get().testProfiles([2])
+    const policy = get().testPolicyGroup('g')
+    assert.equal(calls[3].method, 'policy/testGroup')
+    api.emit('urlTestResult', { profileId: 1, latencyMs: 31, probeId: batch.probeId })
+    assert.equal(get().profiles[0].latencyMs, 31)
+    assert.equal(get().testingProfileIds[1], undefined)
+    const stop = renderButton('Stop')
+    assert.match(stop.children, /取消批量测速/)
+    stop.onClick()
+    stop.onClick()
+    assert.equal(renderButton('Stop').disabled, true)
+    assert.deepEqual(cancels, [batch.probeId])
+    batch.resolve({ cancelled: true })
+    await flush()
+    assert.equal(get().profileBatch, null)
+    assert.equal(renderButton('Stop'), undefined)
+    assert.deepEqual(Object.keys(get().testingProfileIds), ['2', '3'])
+    assert.equal(get().profiles[1].latencyMs, 80)
+    assert.equal(get().profiles[0].latencyMs, 31)
+    calls[2].resolve({})
+    await second
+    assert.ok(get().testingProfileIds[2])
+    api.emit('urlTestResult', { profileId: 2, latencyMs: 42, probeId: calls[1].probeId })
+    assert.equal(get().testingProfileIds[2], undefined)
+    calls[1].resolve({})
+    calls[3].resolve({})
+    await Promise.all([single, policy])
+    assert.equal(get().profiles[1].latencyMs, 42)
+    assert.deepEqual(Object.keys(get().testingProfileIds), [])
+    assert.equal(renderButton('Bolt').disabled, false)
+    assert.equal(get().toasts.length, 0)
+  }
+})
+
+test('cancel overtaking batch submission retries only its ID, stale actions and transport loss leave no busy state', async () => {
+  const { f, get, api } = await storeFixture()
+  const batches = [], cancels = []
+  f.globals.window.setTimeout = resolve => { queueMicrotask(resolve); return 1 }
+  api.reply = (method, params) => {
+    if (method === 'urltest/batch') return new Promise(resolve => batches.push({ ...params, resolve }))
+    assert.equal(method, 'urltest/cancel')
+    cancels.push(params.probeId)
+    if (cancels.length === 3) throw Error('private error details')
+    return { cancelled: cancels.length > 1 }
+  }
+  const first = get().testProfiles([1, 2])
+  const old = batches[0].probeId
+  await get().cancelProfileTests(old)
+  assert.deepEqual(cancels, [old, old])
+  batches[0].resolve({ cancelled: true })
+  await first
+  const next = get().testProfiles([1, 2])
+  const current = batches[1].probeId
+  assert.notEqual(old, current)
+  await get().cancelProfileTests(old)
+  assert.equal(cancels.length, 2)
+  await get().cancelProfileTests(current)
+  assert.equal(get().profileBatch.cancelling, false)
+  assert.doesNotMatch(get().toasts.at(-1).message, /private/)
+  await get().cancelProfileTests(current)
+  assert.deepEqual(cancels, [old, old, current, current])
+  api.emit('coreDisconnected', {})
+  assert.equal(get().profileBatch, null)
+  assert.deepEqual(Object.keys(get().testingProfileIds), [])
+  batches[1].resolve({})
+  await next
+})

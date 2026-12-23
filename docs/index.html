@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Radium · Mac 上的应用与网站分流</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#102038;--copy:#4b6078;--action:#005ccc;--paper:#fafcff;--line:#d5e2ef;--mist:#e6f2ff;--tile:#fff;--shine:#c2ebff}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.72 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+@media(prefers-color-scheme:dark){:root{--ink:#f4f8ff;--copy:#b0c3db;--action:#73caff;--paper:#0f1726;--line:#2c405c;--mist:#192a40;--tile:#18273a;--shine:#21415d}}
+a{color:var(--action);text-decoration:none}a:hover{text-decoration:underline}
+nav,main,footer{max-width:1220px;width:90%;margin:auto}
+nav,nav a,footer,.bar,.row{display:flex;align-items:center}
+nav{height:78px;gap:26px;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--copy)}
+nav a:first-child{margin-right:auto;gap:8px;color:var(--ink);font-size:21px;font-weight:650;letter-spacing:-.8px}
+nav img{width:42px}
+h1,h2,h3,p,figure{margin:0}
+h1{font-size:clamp(68px,7.4vw,104px);letter-spacing:-.043em;line-height:1.04;margin:10px 0 22px}
+h2{font-size:clamp(28px,3.15vw,44px);letter-spacing:-.039em;line-height:1.24;margin:10px 0 19px}
+h3{font-size:21px;margin:8px 0}
+p,figcaption,footer{color:var(--copy)}
+small,.eyebrow{font-weight:600;font-size:12px;letter-spacing:.13em;color:var(--action)}
+.hero{display:grid;grid-template-columns:36fr 64fr;align-items:center;gap:4%;padding:8% 0 7%}
+.hero strong{display:block;font-size:clamp(20px,2vw,27px);letter-spacing:-.03em;line-height:1.52;margin-bottom:16px}
+.hero p{max-width:26em}
+.hero figure{isolation:isolate;position:relative}
+.hero figure:before{position:absolute;content:"";inset:-15% -6% -9%;background:radial-gradient(ellipse at 45% 45%,var(--shine) 0%,transparent 71%);z-index:-1}
+.shot{width:100%;display:block;border-radius:12px;box-shadow:0 22px 50px -16px #234c8440,0 2px 6px #001a4120;aspect-ratio:1544/1035;object-fit:cover}
+.bar{gap:4px;justify-content:center;flex-wrap:wrap;margin:22px auto 0}
+button,.pill{border:none;font:inherit;font-size:14px;border-radius:80px;padding:7px 14px;cursor:pointer;background:transparent;color:var(--copy)}
+button:hover{background:var(--mist);color:var(--action)}
+button[aria-pressed=true]{background:var(--mist);color:var(--action);font-weight:600}
+.pill{display:inline-block;color:white;background:#0066dc;font-weight:600;padding:11px 23px;margin:26px 0 16px}
+.pill:hover{text-decoration:none;background:#0057ba}
+.meta{display:block;color:var(--copy);font-size:13px}
+section{border-bottom:1px solid var(--line);padding:70px 0}
+.cols{display:grid;grid-template-columns:repeat(3,1fr);gap:5%;margin:32px 0 10px}
+.cols b{color:var(--action);font-size:14px;font-variant-numeric:tabular-nums}
+.row{justify-content:space-between;gap:8%}
+.row>figure{width:53%;flex-shrink:0}
+.row p+p{margin-top:16px}
+figcaption{text-align:center;font-size:13px;margin-top:24px}
+.note{background:var(--mist);border-radius:15px;padding:18px 22px;font-size:14px;margin-top:22px}
+footer{font-size:13px;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:24px 0 42px}
+footer a{margin-right:16px}
+#replay{color:var(--action);padding-left:0}
+#mark{margin:0 0 14px}
+@media(max-width:820px){
+ .hero,.row,.cols{display:flex;flex-direction:column;gap:36px;align-items:stretch}
+ .row>figure{width:100%}.hero{padding:54px 0 38px}.hero p{max-width:none}
+ .cols{gap:20px}section{padding:44px 0}nav{gap:12px;height:68px}
+ nav a:nth-child(2){display:none}nav a:first-child{gap:4px}
+ .bar{gap:0}button{font-size:13px;padding:6px 10px}.hero figure:before{inset:-8% -4%}
+ .shot{border-radius:7px}
+}
+
+.radium-assembly { position:relative; display:block; width:96px; height:96px; pointer-events:none }
+.radium-assembly img { position:absolute; inset:0; width:100%; height:100%; user-select:none }
+.radium-assembly img:not(:first-child) { opacity:0 }
+@media (prefers-reduced-motion: no-preference) {
+  .radium-assembly img:first-child { animation:radium-reveal 1060ms both }
+  .radium-assembly img:not(:first-child) { animation:radium-fold 1040ms cubic-bezier(.21,.76,.21,1) both }
+  @keyframes radium-reveal { 0%,85% { opacity:0 } 100% {opacity:1} }
+  @keyframes radium-fold {
+    0% { opacity:0; transform:translate(var(--x),var(--y)) rotate(var(--turn)) scale(.7) }
+    32%,98% { opacity:1 }
+    76%,100% { transform:none }
+    100% { opacity:0 }
+  }
+  .radium-assembly img:nth-child(2) { --x:-26px; --y:-18px; --turn:-18deg }
+  .radium-assembly img:nth-child(3) { --x:16px; --y:-25px; --turn:18deg }
+  .radium-assembly img:nth-child(4) { --x:39px; --y:-14px; --turn:20deg }
+  .radium-assembly img:nth-child(5) { --x:34px; --y:12px; --turn:-20deg }
+  .radium-assembly img:nth-child(6) { --x:23px; --y:24px; --turn:13deg }
+  .radium-assembly img:nth-child(7) { --x:-17px; --y:28px; --turn:-22deg }
+  .radium-assembly img:nth-child(8) { --x:-32px; --y:12px; --turn:16deg }
+  .radium-assembly img:nth-child(9) { --x:-40px; --y:-10px; --turn:-24deg }
+}
+</style>
+<nav><a href="#start"><img src="../rust-desktop/icons/radium.png" alt="">Radium</a><a href="#daily">日常使用</a><a href="#share">分享</a><a href="#updates">更新</a><a href="#about">许可</a></nav>
+<main id="start">
+<section class="hero">
+<div><div class="eyebrow">MACOS 开源代理客户端　/　APPLE SILICON</div>
+<h1>Radium</h1>
+<strong>让网站和应用<br>各走合适的线路。</strong>
+<p>视频直连，Git 走代理，访达照常访问家里的 NAS。设好规则，就不用反复切换全局模式。</p>
+<a class="pill" href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.1/Radium-v1.0.1-macos-arm64.dmg">下载 Mac 版　↓</a><span class="meta">v1.0.1 正式版　·　macOS 14 实拍</span></div>
+<figure><img class="shot" id="gallery" src="images/routing.png" alt="路由">
+<div class="bar" data-for="gallery" aria-label="切换实拍画面">
+<button aria-pressed="true" data-src="routing">路由</button><button data-src="home">仪表盘</button><button data-src="nodes">代理节点</button><button data-src="dev">开发工具</button></div>
+</figure>
+</section>
+<section id="daily">
+<small>01　/　日常使用</small>
+<h2>一个网站，为何走了代理？</h2>
+<p>在「工具 → 活跃连接」里搜一下域名。每条连接都有自己的出站和匹配规则，视频和网页也可能走了两条不同的线路。</p>
+<div class="cols">
+<div><b>连接</b><h3>先用系统代理</h3><p>导入订阅、选好节点，再从仪表盘连接。某个应用不跟随系统设置？可以再开启 TUN，为它单独设置分流。</p></div>
+<div><b>开发</b><h3>只让终端走代理</h3><p>从菜单栏复制本地 HTTP 或 SOCKS5 地址。Git、npm、pnpm、pip 和 Cargo 也可以在开发工具页里分别设置。</p></div>
+<div><b>后台</b><h3>收起窗口，下载继续</h3><p>开启自动轻量化，隐藏窗口后按设定释放页面。选择仅保留核心时，等后台接手后界面会退出，重新打开就能接回来。</p></div>
+</div></section>
+<section class="row" id="share">
+<div><small>02　/　分享与迁移</small>
+<h2>一趟旅行，<br>带走几个节点就够了。</h2>
+<p>选中需要的节点，或把整个分组导出为链接和二维码。默认只分享当前快照，原订阅地址需要另外确认。</p>
+<p>换电脑时，用密码加密完整配置，在新 Mac 上预览后再替换。还可以用自己的 WebDAV 服务同步。</p>
+<div class="note">二维码和 TXT 里可能包含明文凭据。演示中的四个节点都是虚构的。</div></div>
+<figure><img class="shot" id="sharing" src="images/qr.png" alt="逐个扫码"><div class="bar" data-for="sharing"><button data-src="share">选择范围</button><button data-src="qr" aria-pressed="true">逐个扫码</button><button data-src="profiles">订阅配置</button></div></figure>
+</section>
+<section class="row" id="updates"><div>
+<div id="mark"></div>
+<small>03　/　软件更新</small><h2>用你选的语言，<br>读这一版的变化。</h2>
+<p>打开软件更新，雨燕在图标上合拢。切到英文或繁體中文，说明也会跟着切换。选择语言可以查看实机画面。</p>
+<button id="replay">↻　重播图标动画</button>
+<p>更新包下载后会先校验，确认安装才会重启。如果新版本首次启动失败，Radium 会尝试恢复旧应用。</p>
+</div><figure><img class="shot" id="update" src="images/zh.png" alt="简体中文"><div class="bar" data-for="update"><button data-src="zh" aria-pressed="true">简体中文</button><button data-src="trad">繁體中文</button><button data-src="en">English</button></div></figure></section>
+<section id="about"><small>04　/　项目与许可</small>
+<h2>为 Apple 芯片 Mac 开发。</h2>
+<p>Radium 用 Rust 和 Tauri 管理桌面与后台，React 界面运行在系统 WebKit 上，Go 核心使用 sing-box 处理网络连接。项目在 Barium 和 HacBox 的基础上独立维护。感谢上游作者与贡献者。</p>
+<p class="note"><a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.1">v1.0.1 正式版</a> 为本地签名，未经 Apple 公证。使用时需自备节点或订阅。旧测试版 需手动迁移。检查更新会访问 GitHub，可在设置中关闭自动检查。</p>
+</section>
+<footer><div>Radium　·　项目和图稿按 GPL-3.0-or-later 提供，品牌权利保留。</div><div>
+<a href="../LICENSE">许可证</a><a href="../NOTICE">上游声明</a><a href="../rust-desktop/icons/SOURCE.md">图稿</a><a href="../THIRD_PARTY_NOTICES.txt">第三方许可</a></div></footer>
+</main>
+<script>
+function replay(){
+ const mark=document.createElement('span')
+ mark.className='radium-assembly'
+ const pieces=[
+  '0 0,52% 0,45% 45%', '52% 0,100% 0,45% 45%', '100% 0,100% 52%,45% 45%',
+  '100% 52%,100% 100%,45% 45%', '100% 100%,53% 100%,45% 45%',
+  '53% 100%,0 100%,45% 45%', '0 100%,0 48%,45% 45%', '0 48%,0 0,45% 45%'
+]
+ for(const [index,polygon] of ['',...pieces].entries()){
+   const img=document.createElement('img')
+   img.alt=''
+   img.src=document.querySelector('nav img').src
+   if(polygon){img.style.clipPath='polygon('+polygon+')';img.style.animationDelay=(index-1)*38+'ms'}
+   mark.append(img)
+ }
+ document.getElementById('mark').replaceChildren(mark)
+}
+document.querySelector('#replay').onclick=replay
+const observer=new IntersectionObserver(entries=>{if(entries[0].isIntersecting){replay();observer.disconnect()}})
+observer.observe(document.querySelector('#updates'))
+for(const group of document.querySelectorAll('.bar')){
+ const screen=document.getElementById(group.dataset.for)
+ for(const button of group.querySelectorAll('button')){
+  button.setAttribute('aria-pressed',button.getAttribute('aria-pressed')||'false')
+  button.onclick=()=>{
+   for(const b of group.children)b.setAttribute('aria-pressed',String(button===b))
+   screen.src='images/'+button.dataset.src+'.png'
+   screen.alt=button.textContent
+   if(screen.id==='update')replay()
+  }
+ }
+}
+</script>
+</html>

@@ -1,0 +1,473 @@
+import { canMacHandoff, macNetworkAuthorized, type StateSnapshot, type DesktopUpdateState, type LoginItemState } from '@shared/types'
+import type { HacBoxBridge } from '../../desktop/src/preload'
+import { buildTrayState, type TrayMenuState } from '@shared/tray-state'
+import type { useAppStore } from '@/store/useAppStore'
+type Message = { method: string, params: unknown }
+type Environment = { test: boolean, network: boolean, updates: boolean, dataDir: string, appVersion: string }
+declare const __BARIUM_RUST_NETWORK__: boolean
+const network = __BARIUM_RUST_NETWORK__
+declare global {
+  interface Window {
+    __TAURI__: {
+      core: { invoke: <T>(command: string, params?: Record<string, unknown>) => Promise<T> }
+      event: { listen: <T>(name: string, handler: (e: { payload: T }) => void) => Promise<() => void> }
+    }
+  }
+}
+
+const { core, event } = window.__TAURI__
+async function request<T>(command: string, params?: Record<string, unknown>): Promise<T> {
+  try { return await core.invoke<T>(command, params) }
+  catch (e) { throw new Error(typeof e === 'string' ? e : '桌面操作失败') }
+}
+function channel<T>() {
+  const handlers = new Set<(data: T) => void>()
+  return {
+    subscribe(fn: (data: T) => void) {
+      handlers.add(fn)
+      return () => { handlers.delete(fn) }
+    },
+    send(value: T) { handlers.forEach(fn => fn(value)) }
+  }
+}
+const messages = channel<Message>()
+const windows = channel<boolean>()
+const routes = channel<string>()
+const menus = channel<TrayMenuState>()
+let menu: TrayMenuState | null = null
+const native = <T>(action: string, value?: unknown) => request<T>('native_action', { action, value: value ?? null })
+const unsupported = async (): Promise<never> => { throw new Error('此功能尚未在 Rust Lab 中启用') }
+const updates = channel<DesktopUpdateState>()
+let updatesEnabled = false
+let latestUpdate: DesktopUpdateState | null = null
+// Native replies race with progress events and with one another, in particular
+// when a download finishes after a pause, cancellation or another download.
+function receiveUpdate(state: DesktopUpdateState): DesktopUpdateState {
+  if (latestUpdate && state.macRevision !== undefined && latestUpdate.macRevision !== undefined) {
+    if (state.macRevision < latestUpdate.macRevision) return latestUpdate
+    // update_ready can attach the startup result to an otherwise unchanged
+    // snapshot. Do not let a delayed event erase that confirmation.
+    if (state.macRevision === latestUpdate.macRevision && (!state.macResult || latestUpdate.macResult)) return latestUpdate
+  }
+  latestUpdate = state
+  updates.send(state)
+  return state
+}
+async function update(action: 'get' | 'check' | 'enable' | 'disable' | 'open' | 'download' | 'pause' | 'cancel' | 'install') {
+  if (!updatesEnabled) return unsupported()
+  return receiveUpdate(await request<DesktopUpdateState>('update', { action }))
+}
+let perform: (item: string) => Promise<void> = unsupported
+// The Go log stream belongs to the stdio connection. Preserve only the current
+// subscriber intent across a retry, even if the previous connection failed.
+let streamWanted = false
+let streamPending = Promise.resolve()
+function rpc<T>(method: string, params?: unknown): Promise<T> {
+  const call = () => request<T>('desktop_rpc', { method, params: params ?? {} })
+  if (method !== 'logs/setStream') return call()
+  streamWanted = (params as { enabled?: unknown } | undefined)?.enabled === true
+  // Serialize subscribe/unsubscribe to avoid a late enable after leaving Logs.
+  const result = streamPending.then(call)
+  streamPending = result.then(() => undefined, () => undefined)
+  return result
+}
+function onCore(message: Message) {
+  if (message.method === 'event/coreReconnected' && streamWanted) {
+    void rpc('logs/setStream', { enabled: true }).catch(() => undefined)
+  }
+  messages.send(message)
+}
+
+// A returning Settings page must read the result of any pending change.
+let loginPending = Promise.resolve()
+function macLoginItem(enabled?: boolean): Promise<LoginItemState> {
+  const result = loginPending.then(() => enabled === undefined
+    ? native<LoginItemState>('login_read') : native<LoginItemState>('login', enabled))
+  loginPending = result.then(() => undefined, () => undefined)
+  return result
+}
+
+const api: HacBoxBridge = {
+  isolatedToolHome: true,
+  isMacLab: !network,
+  macEdition: network ? 'release' : 'lab',
+  ...(network && { macHandoff: () => perform('handoff') }),
+  rpc,
+  retryCore: () => request('retry_core'),
+  reconnectCore: async () => { await request('retry_core'); return { mode: 'stdio' } },
+  getMeta: async () => {
+    const { dataDir, appVersion } = await request<Environment>('environment')
+    return { platform: 'darwin', arch: 'arm64', isDev: false, dataDir, appVersion }
+  },
+  macShare: network ? {
+    qr: text => native<string>('share-qr', text),
+    save: (format, text) => native<boolean>(format === 'png' ? 'share-png' : 'share-txt', text)
+  } : undefined,
+  macBackup: {
+    save: password => request('backup', { action: 'save', password }),
+    choose: () => request('backup', { action: 'choose' }),
+    preview: (id, password) => request('backup', { action: 'preview', id, password }),
+    confirm: id => request('backup', { action: 'confirm', id }),
+    discard: id => request('backup', { action: 'discard', id })
+  },
+  windowAction: action => native(action),
+  isMaximized: () => native('maximized'),
+  readClipboard: () => native('clipboard'),
+  readClipboardImage: () => native('image'),
+  writeClipboard: text => native('copy', text),
+  pickPath: mode => native('pick', mode),
+  openDataDir: () => native('data'),
+  openExternal: url => native('external', url),
+  macLoginItem,
+  // Never persist a second copy of the login state through updateSettings.
+  setLaunchAtLogin: unsupported,
+  setThemeBackground: hex => native('background', hex),
+  onCoreEvent: messages.subscribe,
+  onWindowStateChange: windows.subscribe,
+  onNavigate: routes.subscribe,
+  consumePendingRoute: async () => null,
+  trayGetState: async () => menu,
+  onTrayState: menus.subscribe,
+  trayAction: async (action) => {
+    switch (action.type) {
+      case 'showMain': return native('show')
+      case 'quit': return native('quit')
+      case 'setMode': return perform(action.mode)
+      case 'selectProfile': return perform('node/' + action.profileId)
+      case 'toggleCore': return perform('toggle')
+      default: return unsupported()
+    }
+  },
+  trayResize: unsupported, trayFailed: unsupported, trayHide: unsupported,
+  updateGetState: async () => updatesEnabled ? update('get') : null,
+  onUpdateStateChange: updates.subscribe,
+  updateCheck: () => update('check'),
+  updateSetAutomatic: enabled => update(enabled ? 'enable' : 'disable'),
+  updateOpenRelease: async () => { await update('open') },
+  updateDownload: () => update('download'),
+  updatePause: () => update('pause'),
+  updateCancel: () => update('cancel'),
+  updateInstallAndRestart: async () => { await update('install') }
+}
+Object.defineProperty(window, 'hacbox', { value: Object.freeze(api) })
+
+async function bindMenu(store: typeof useAppStore, route: (item: string) => void, test: boolean) {
+  // Keep the native queue separate from App's updater-only consumePendingRoute.
+  const navigate = async () => {
+    const page = await request<string | null>('menu_ready')
+    if (page) route(page)
+  }
+  await event.listen('lab-navigate', () => {
+    void navigate().catch(() => store.getState().toast(text()('无法打开菜单页面', '無法開啟選單頁面', 'Could not open the requested page'), 'error'))
+  })
+  await navigate()
+
+  // Load identity only after the native bridge has been installed.
+  const { modeRequest, isCurrentRequest, macProxyWarning, macActiveModes, macPowerState, macText } = await import('@/utils/macAccess')
+  type App = ReturnType<typeof store.getState>
+  function operation(app: App, mode: 'systemProxy' | 'tun') {
+    const m = network && modeRequest(app, mode)
+    if (!m || m.stopping) return null
+    if (mode === 'systemProxy' && (m.proxyActive || (m.proxy && macProxyWarning(app.status, app.settings)))) return 'stop'
+    if (m.recovery) return null
+    if (mode === 'tun' && m.tunActive && (!m.ready || !m.proxyAvailable || !m.proxyActive)) return 'stop'
+    if (!m.ready || !m.proxyAvailable || m.proxyWaiting) return null
+    return m.running ? 'mode' : 'start'
+  }
+  const text = () => macText(store.getState().settings?.language || 'SYSTEM')
+  function listener(app: App) {
+    const st = app.status
+    const port = st?.mixedPort
+    if (!network || test || !app.ready || app.coreDisconnected || st?.state !== 'RUNNING' ||
+      !st.serverInstanceId || !port || !Number.isInteger(port) || port < 1024 || port > 65535) return ''
+    return JSON.stringify([st.serverInstanceId, st.connectedSinceMs, port, app.connectionEpoch])
+  }
+  let binding = '', checked = '', probeSequence = 0
+  async function verifyPort(port: number) {
+    const result = await rpc<{state: string, port: number}>('localPort/check', { port })
+    return result.state === 'ready' && result.port === port
+  }
+  function refreshListener(app: App) {
+    const next = listener(app)
+    if (binding === next) return
+    binding = next
+    checked = ''
+    const seq = ++probeSequence
+    if (!next) return
+    void verifyPort(app.status!.mixedPort).then(ok => {
+      if (ok && seq === probeSequence && listener(store.getState()) === next) {
+        checked = next
+        publish()
+      }
+    }).catch(() => {})
+  }
+  let version = 0
+  let previous = ''
+  let performing = false
+  const blocked = (app: App) =>
+    test || app.updateState?.phase === 'INSTALLING' ||
+    app.coreDisconnected || !app.ready || !app.settings || !app.status ||
+    app.macNetworkAction || app.macServiceAction || app.status.macStopDeferred || app.status.coreCleanupPending ||
+    app.status.lastError?.includes('core_restart_required') ||
+    (app.status.state !== 'RUNNING' && app.status.state !== 'STOPPED')
+
+  const busy = (app: App) => performing || blocked(app)
+  const canCancel = (app: App) => network && !test && app.ready && !app.coreDisconnected && !!app.status &&
+    !app.macServiceAction && app.updateState?.phase !== 'INSTALLING' && !app.status.macStopDeferred &&
+    !app.status.lastError?.includes('core_restart_required') && macPowerState(app.status, app.macNetworkAction).cancel
+  function publish() {
+    const app = store.getState()
+    const { settings, status, groups, profiles, rules, policyGroups, runtimeGroups, privilege } = app
+    menu = app.ready && !app.coreDisconnected && settings && status && privilege
+      ? buildTrayState({ settings, status, groups, profiles, rules, policyGroups, runtimeGroups, privilege,
+          timestamp: 0 }, null, app.systemProxyCheck)
+      : null
+    refreshListener(app)
+    const warning = network && menu ? macProxyWarning(status, settings) : null
+    const state = {
+      status: app.coreDisconnected ? 'OFFLINE' : menu?.status.state ?? 'LOADING',
+      mode: menu?.settings.outboundMode ?? '',
+      theme: menu?.settings.themeMode ?? '',
+      active: menu?.activeProfile,
+      profiles: menu?.profiles ?? [],
+      ...(network && {
+        locale: text()('zh', 'tw', 'en'),
+        listener_ready: !!binding && checked === binding,
+        session_key: JSON.stringify([status?.serverInstanceId, status?.connectedSinceMs, status?.mixedPort,
+          settings?.selectedProfileId, settings?.mixedPort, settings?.tunMtu, settings?.tunStack,
+          settings?.tunEnabled, settings?.systemProxyEnabled, status?.systemProxyWaiting]),
+        automatic: !!settings?.autoLightweight,
+        core_only: settings?.lightweightMode === 'CORE',
+        delay: Number.isInteger(settings?.lightweightDelaySec) ? Math.min(3600, Math.max(1, settings!.lightweightDelaySec || 60)) : 60,
+        handoff: !busy(app) && canMacHandoff(app),
+        recovery: !!warning?.recovery,
+        unconfirmed: !!warning && !warning.recovery,
+        authorized: macNetworkAuthorized(privilege),
+        cancelling: !!menu && canCancel(app),
+        proxy_active: !!menu && !warning && macActiveModes(status).proxyActive,
+        tun_active: !!menu && macActiveModes(status).tunActive,
+        proxy_enabled: !busy(app) && !!operation(app, 'systemProxy'),
+        tun_enabled: !busy(app) && !!operation(app, 'tun')
+      }),
+      busy: Boolean(busy(app))
+    }
+    // Stats and logs must not rebuild the native menu on each tick. No raw
+    // settings, credentials, or subscription URLs cross this IPC boundary.
+    // Invalidate delayed actions on core replacement or listener changes even
+    // if the visible labels happen to be identical.
+    const key = JSON.stringify([state, app.connectionEpoch, app.macCommandId,
+      network && modeRequest(app, 'systemProxy'), network && modeRequest(app, 'tun'),
+      status?.mixedPort, settings?.mixedPort, settings?.selectedProfileId, status?.connectedSinceMs, status?.serverInstanceId,
+      settings?.systemProxyEnabled, settings?.tunEnabled, status?.proxyRecoveryPending])
+    if (previous === key) return
+    previous = key
+    if (menu) menus.send(menu)
+    const sent = ++version
+    void request<string | null>('menu_state', { state: { ...state, version: sent } }).then(action => {
+      // Only a single menu click made while the renderer was absent, bound
+      // to this exact session and mode, can be returned by the native host.
+      if (typeof action === 'string' && sent === version) return perform(action)
+    }).catch(() => {
+      if (sent === version) {
+        previous = ''
+        app.toast(text()('无法刷新托盘', '無法重新整理選單', 'Could not refresh the menu'), 'error')
+      }
+    })
+  }
+
+  perform = async item => {
+    const app = store.getState()
+    if (!menu) return
+    // A pending start may be waiting for a helper. Never queue its cancel behind state/get.
+    if (item === 'toggle' && canCancel(app)) {
+      await app.toggleCore(app)
+      return
+    }
+    if (busy(app)) return
+    if (item === 'handoff') {
+      if (!network || !canMacHandoff(app)) return
+      if (document.querySelector('[role="dialog"], dialog[open], [data-lightweight-draft]')) {
+        app.toast(text()('请先完成或取消当前编辑，再退出界面。','請先完成或取消目前的編輯，再退出介面。','Finish or cancel editing before closing the interface.'), 'info')
+        return
+      }
+    }
+    performing = true
+    publish()
+    try {
+      switch (item) {
+        case 'copy-http': case 'copy-socks5': {
+          const expected = listener(app)
+          const port = app.status?.mixedPort
+          if (!port || !expected || expected !== checked) break
+          if (!await verifyPort(port)) {
+            checked = ''
+            throw new Error('listener unavailable')
+          }
+          const fresh = await rpc<StateSnapshot>('state/get')
+          const current = store.getState()
+          if (blocked(current) || expected !== listener(current) ||
+            expected !== listener({ ...app, status: fresh.status })) break
+          await api.writeClipboard((item === 'copy-http' ? 'http' : 'socks5') + '://127.0.0.1:' + port)
+          break
+        }
+        case 'handoff':
+          await native('handoff').catch(() => app.toast(text()('未能交给后台运行，请确认连接状态后重试。','無法移交給背景執行，請檢查連線後重試。','Could not hand off. Check the connection and try again.'), 'error'))
+          break
+        case 'systemProxy': case 'tun': {
+          const req = modeRequest(app, item)
+          const action = operation(app, item)
+          if (!req || !action) break
+          // A menu can remain open through a grant, port or core change.
+          const fresh = await rpc<StateSnapshot>('state/get')
+          const current = store.getState()
+          const verified = { ...app, settings: fresh.settings, status: fresh.status, privilege: fresh.privilege }
+          if (fresh.status.mixedPort !== app.status?.mixedPort || current.status?.mixedPort !== app.status?.mixedPort ||
+            blocked(current) || !isCurrentRequest(req, current) || !isCurrentRequest(req, verified) ||
+            operation(current, item) !== action || operation(verified, item) !== action) break
+          if (action === 'mode') {
+            const tunEnabled = item === 'tun' ? !req.tunActive : req.tunActive
+            await app.updateSettings({ systemProxyEnabled: true, tunEnabled }, item === 'tun' || tunEnabled)
+          } else {
+            await app.toggleCore({ ...app, macMode: action === 'start' ? item : undefined })
+          }
+          break
+        }
+        case 'toggle':
+          if (network) {
+            const req = modeRequest(app, 'systemProxy')
+            if (!req) break
+            const fresh = await rpc<StateSnapshot>('state/get')
+            const current = store.getState()
+            if (blocked(current) || !isCurrentRequest(req, current) ||
+                !isCurrentRequest(req, { ...app, settings: fresh.settings, status: fresh.status, privilege: fresh.privilege }) ||
+                fresh.status.mixedPort !== app.status?.mixedPort || current.status?.mixedPort !== app.status?.mixedPort) break
+          }
+          await app.toggleCore(app)
+          break
+        case 'RULE': case 'GLOBAL': case 'DIRECT':
+          if (item !== app.settings?.outboundMode) await app.updateSettings({ outboundMode: item }, true)
+          break
+        case 'LIGHT': case 'DARK': case 'SYSTEM':
+          if (item !== app.settings?.themeMode) await app.updateSettings({ themeMode: item }, false)
+          break
+        default: {
+          const node = menu?.profiles.find(p => item === 'node/' + p.id)
+          if (node && app.settings?.outboundMode !== 'DIRECT') await app.selectProfile(node.id)
+        }
+      }
+    } finally {
+      // macOS toggles checkmarks before dispatch. Reapply the confirmed state
+      // even when the operation failed or the user clicked the active choice.
+      performing = false
+      publish()
+    }
+  }
+  if (network && !test) {
+    await event.listen<number>('lab-idle', ({ payload }) => {
+      const app = store.getState()
+      const phase = app.updateState?.phase
+      if (busy(app) || !app.settings?.autoLightweight || app.profileBatch || app.macStateIssue ||
+          (phase && !['IDLE', 'FAILED', 'PAUSED', 'READY'].includes(phase)) ||
+          !document.body || document.querySelector('[role="dialog"], dialog[open], [data-lightweight-draft]')) return
+      const core = app.settings.lightweightMode === 'CORE' && app.status?.state === 'RUNNING'
+      if (core && !canMacHandoff(app)) return
+      void request('idle_ready', { generation: payload, version, core }).catch(() => {})
+    })
+    await event.listen('lab-reprobe', () => {
+      if (binding && checked !== binding) { binding = ''; refreshListener(store.getState()) }
+    })
+  }
+  await event.listen<string>('lab-menu', ({ payload }) => {
+    const split = payload.indexOf('/')
+    if (split > 0 && payload.slice(0, split) === String(version)) {
+      void perform(payload.slice(split + 1)).catch(() => store.getState().toast(text()('菜单操作失败，请检查连接状态', '選單操作失敗，請檢查連線狀態', 'Menu action failed. Check the connection.'), 'error'))
+    }
+  })
+  store.subscribe((next, prev) => {
+    if (next.settings !== prev.settings || next.status !== prev.status ||
+      next.profiles !== prev.profiles || next.policyGroups !== prev.policyGroups ||
+      next.runtimeGroups !== prev.runtimeGroups || next.macNetworkAction !== prev.macNetworkAction ||
+      next.macServiceAction !== prev.macServiceAction || next.privilege !== prev.privilege ||
+      next.connectionEpoch !== prev.connectionEpoch || next.macCommandId !== prev.macCommandId ||
+      next.coreDisconnected !== prev.coreDisconnected || next.ready !== prev.ready ||
+      next.updateState?.phase !== prev.updateState?.phase) publish()
+  })
+  publish()
+}
+
+// Bootstrap sets meta only after a successful state/get. Wait for the real
+// React page to paint as well, so a blank or disconnected renderer cannot
+// cause the installer to discard the last known working bundle.
+function confirmOnRender(store: typeof useAppStore, appVersion: string) {
+  let pending = false
+  function healthy() {
+    const app = store.getState()
+    return app.ready && app.settings && app.privilege && !app.coreDisconnected && !app.macStateIssue &&
+      app.status?.serverInstanceId && app.meta?.appVersion === appVersion &&
+      app.updateState?.currentVersion === appVersion && typeof app.updateState.macAutomatic === 'boolean'
+  }
+  function check() {
+    if (pending || !healthy()) return
+    pending = true
+    let painted = false
+    let frames = 0
+    function frame() {
+      if (!healthy() || ++frames > 120) {
+        pending = false
+        return
+      }
+      const page = document.querySelector('main [data-page][data-core-ready="true"]')
+      const rendered = !!page?.textContent?.trim()
+      if (!rendered || !painted) {
+        painted = rendered
+        requestAnimationFrame(frame)
+        return
+      }
+      unsubscribe()
+      void request('update_ready').then(() => update('get').catch(() => undefined)).catch(() => {
+        store.getState().toast('无法确认本次更新的启动状态。', 'error')
+      })
+    }
+    requestAnimationFrame(frame)
+  }
+  const unsubscribe = store.subscribe(check)
+  check()
+}
+
+async function start() {
+  const [env] = await Promise.all([
+    request<Environment>('environment'),
+    event.listen<Message>('lab-core', e => onCore(e.payload)),
+    event.listen<boolean>('lab-window', e => windows.send(e.payload)),
+    event.listen<boolean>('lab-fullscreen', e => {
+      if (network) document.documentElement?.toggleAttribute('data-mac-fullscreen', e.payload === true)
+    })
+  ])
+  // Reject a stale asset bundle before loading the renderer or initializing
+  // any operation from saved preferences.
+  if (env.network !== network) throw new Error('桌面组件版本不匹配')
+  updatesEnabled = network && env.updates === true && !env.test
+  if (updatesEnabled) await event.listen<DesktopUpdateState>('lab-update', e => receiveUpdate(e.payload))
+  await import('../../desktop/src/renderer/src/main')
+  const { useAppStore: store } = await import('@/store/useAppStore')
+  const route = (item: string) => {
+    const app = store.getState()
+    switch (item) {
+      case 'dashboard': case 'profiles': case 'proxies': case 'tools': app.setTab(item); break
+      case 'settings': case 'logs': case 'traffic_stats': case 'routing':
+      case 'developer_tools': case 'cloud_sync': app.setTab('tools'); app.openSubPage(item); break
+      default: routes.send(item)
+    }
+  }
+  await bindMenu(store, route, env.test)
+  if (updatesEnabled) confirmOnRender(store, env.appVersion)
+  if (env.test) {
+    const { smoke } = await import('./smoke')
+    await smoke(store, route)
+  }
+}
+void start().catch(() => {
+  const label = document.querySelector('.startup')
+  if (label) label.textContent = '启动失败，请退出后重试。'
+  void request('finish_test', { success: false }).catch(() => {})
+})

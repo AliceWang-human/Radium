@@ -1,0 +1,27 @@
+{
+  "productName": "Radium",
+  "version": "1.0.1",
+  "identifier": "io.github.beargrandfather.boreallab.rust.network",
+  "build": { "frontendDist": "ui/dist" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{
+      "create": false, "label": "main", "title": "Radium",
+      "width": 1160, "height": 780, "minWidth": 540, "minHeight": 560,
+      "resizable": true, "dragDropEnabled": false,
+      "titleBarStyle": "Overlay", "hiddenTitle": true,
+      "trafficLightPosition": { "x": 18, "y": 24 }
+    }],
+    "security": {
+      "pattern": { "use": "brownfield" },
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src ipc: http://ipc.localhost; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'",
+      "capabilities": [{
+        "identifier": "main-events",
+        "windows": ["main"],
+        "permissions": ["core:event:allow-listen", "core:event:allow-unlisten",
+          "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize"]
+      }]
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/radium.png"], "macOS": { "minimumSystemVersion": "13.0" } }
+}

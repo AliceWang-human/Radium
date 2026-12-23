@@ -1,0 +1,575 @@
+#![cfg(target_os = "macos")]
+mod backup;
+mod core;
+#[cfg(feature = "updater")]
+mod install;
+#[cfg(feature = "network")]
+mod lifecycle;
+mod native;
+mod share;
+mod tray;
+#[cfg(feature = "updater")]
+mod update_flow;
+#[cfg(feature = "updater")]
+mod updater;
+
+use crate::core::{Client, Reply, Session};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::fs::DirBuilderExt,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use tauri::{
+    AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    webview::NewWindowResponse,
+};
+
+struct Desktop {
+    session: Mutex<Option<Session>>,
+    startup_error: Mutex<Option<String>>,
+    home: PathBuf,
+    test: bool,
+    steps: AtomicUsize,
+    done: AtomicBool,
+    #[cfg(feature = "network")]
+    closing: AtomicBool,
+    #[cfg(feature = "network")]
+    exit_ready: AtomicBool,
+    vault: Arc<backup::Vault>,
+}
+impl Desktop {
+    fn available(&self) -> Result<(), String> {
+        #[cfg(feature = "network")]
+        if self.closing.load(Ordering::Acquire) {
+            return Err("正在退出或更新，请稍后重试".into());
+        }
+        Ok(())
+    }
+    fn client(&self) -> Result<Client, String> {
+        self.session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|s| s.client.clone())
+            .ok_or_else(|| {
+                self.startup_error
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or_else(|| "实验核心未连接".into())
+            })
+    }
+    fn connect(&self, app: &AppHandle) -> Result<(), String> {
+        let mut slot = self.session.lock().unwrap();
+        if slot.as_ref().is_some_and(|s| !s.client.closed()) {
+            return Ok(());
+        }
+        self.vault.clear();
+        drop(slot.take());
+        let host = app.clone();
+        #[cfg(feature = "network")]
+        let ready = Arc::new(AtomicBool::new(false));
+        #[cfg(feature = "network")]
+        let established = ready.clone();
+        // Serialize borrowed payloads directly. Activity snapshots can contain thousands of rows.
+        #[derive(Clone, serde::Serialize)]
+        struct CoreEvent<'a> {
+            method: &'a str,
+            params: &'a Value,
+        }
+        let emit = Arc::new(move |method: &str, params: Value| {
+            let _ = host.emit_to(
+                "main",
+                "lab-core",
+                CoreEvent {
+                    method,
+                    params: &params,
+                },
+            );
+            #[cfg(feature = "network")]
+            if method == "event/coreDisconnected" && established.load(Ordering::Acquire) {
+                lifecycle::lost(host.clone());
+            }
+        });
+        let resources = app.path().resource_dir().map_err(|_| "找不到实验核心")?;
+        match Session::start(&resources, &self.home, self.test, emit) {
+            Ok(session) => {
+                *slot = Some(session);
+                #[cfg(feature = "network")]
+                ready.store(true, Ordering::Release);
+                *self.startup_error.lock().unwrap() = None;
+            }
+            Err(err) => {
+                *self.startup_error.lock().unwrap() = Some(err.clone());
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn invalidate(app: &AppHandle) {
+    if let Some(d) = app.try_state::<Desktop>() {
+        d.vault.clear()
+    }
+}
+
+fn trusted(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" && window.url().is_ok_and(|url| local(&url)) {
+        Ok(())
+    } else {
+        Err("禁止从外部页面调用".into())
+    }
+}
+fn local(url: &tauri::Url) -> bool {
+    url.scheme() == "tauri"
+        && url.host_str() == Some("localhost")
+        && url.port().is_none()
+        && matches!(url.path(), "" | "/" | "/index.html")
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+async fn worker(run: impl FnOnce() -> Reply + Send + 'static) -> Reply {
+    tauri::async_runtime::spawn_blocking(run)
+        .await
+        .map_err(|_| "桌面操作失败")?
+}
+
+#[tauri::command]
+fn environment(window: WebviewWindow, d: State<'_, Desktop>) -> Reply {
+    trusted(&window)?;
+    Ok(json!({"test":d.test,"network":cfg!(feature="network"),
+            "updates":cfg!(feature="updater") && !d.test,
+            "dataDir":core::data_path(&d.home),"appVersion":window.config().version}))
+}
+
+#[tauri::command]
+async fn retry_core(window: WebviewWindow, app: AppHandle) -> Reply {
+    trusted(&window)?;
+    worker(move || {
+        let d = app.state::<Desktop>();
+        d.available()?;
+        d.connect(&app)?;
+        let _ = app.emit_to(
+            "main",
+            "lab-core",
+            json!({"method":"event/coreReconnected","params":{"mode":"stdio"}}),
+        );
+        Ok(Value::Null)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn desktop_rpc(
+    window: WebviewWindow,
+    d: State<'_, Desktop>,
+    method: String,
+    params: Value,
+) -> Reply {
+    trusted(&window)?;
+    d.available()?;
+    #[cfg(feature = "updater")]
+    if update_flow::trial()
+        && !matches!(
+            method.as_str(),
+            "state/get"
+                | "privilege/status"
+                | "logs/setStream"
+                | "logs/recent"
+                | "policy/list"
+                | "policy/runtimeGroups"
+                | "ruleset/list"
+                | "traffic/stats"
+                | "connections/list"
+                | "tailscale/status"
+                | "localPort/tools"
+        )
+    {
+        return Err("正在验证更新，请稍后重试".into());
+    }
+    if matches!(method.as_str(), "privilege/install" | "privilege/uninstall")
+        && (!params.as_object().is_some_and(|m| m.is_empty())
+            || !window.is_visible().unwrap_or(false))
+    {
+        return Err("请在可见的设置窗口操作".into());
+    }
+    let params = if d.test && method == "settings/update" {
+        // Test only the theme branch. Reconstruct the payload instead of
+        // passing through any network or launch preferences.
+        let theme = params["settings"]["themeMode"].as_str().ok_or("缺少主题")?;
+        if params["fields"] != json!(["themeMode"]) || !matches!(theme, "LIGHT" | "DARK" | "SYSTEM")
+        {
+            return Err("仅允许切换测试主题".into());
+        }
+        json!({"fields":["themeMode"],"settings":{"themeMode":theme},"reloadIfRunning":false})
+    } else if core::allowed(&method, d.test) && params.is_object() {
+        params
+    } else {
+        return Err("当前模式不允许此操作".into());
+    };
+    let client = d.client()?;
+    worker(move || client.request(&method, params)).await
+}
+
+#[tauri::command]
+async fn native_action(
+    window: WebviewWindow,
+    d: State<'_, Desktop>,
+    action: String,
+    value: Value,
+) -> Reply {
+    trusted(&window)?;
+    d.available()?;
+    #[cfg(feature = "updater")]
+    if update_flow::trial() && action == "handoff" {
+        return Err("正在验证更新，请稍后重试".into());
+    }
+    #[cfg(feature = "network")]
+    if action == "handoff" && value.is_null() && !d.test {
+        return worker(move || lifecycle::handoff(window.app_handle())).await;
+    }
+    let home = d.home.clone();
+    let test = d.test;
+    worker(move || native::perform(&window, &action, &value, home, test)).await
+}
+
+#[tauri::command]
+async fn backup(
+    window: WebviewWindow,
+    d: State<'_, Desktop>,
+    action: String,
+    id: Option<String>,
+    password: Option<String>,
+) -> Reply {
+    trusted(&window)?;
+    d.available()?;
+    #[cfg(feature = "updater")]
+    if update_flow::trial() {
+        return Err("正在验证更新，请稍后重试".into());
+    }
+    if d.test {
+        return Err("自测期间禁用文件对话框".into());
+    }
+    let vault = d.vault.clone();
+    let client = d.client()?;
+    worker(move || {
+        Ok(vault.handle(
+            &window,
+            &client,
+            &action,
+            &id.unwrap_or_default(),
+            password.unwrap_or_default(),
+        ))
+    })
+    .await
+}
+
+const PAGES: [&str; 9] = [
+    "profiles",
+    "proxies",
+    "routing",
+    "logs",
+    "traffic_stats",
+    "developer_tools",
+    "cloud_sync",
+    "settings",
+    "dashboard",
+];
+
+#[tauri::command]
+fn test_step(window: WebviewWindow, d: State<'_, Desktop>, page: String) -> Result<(), String> {
+    trusted(&window)?;
+    if !d.test || !window.is_visible().unwrap_or(false) {
+        return Err("未在测试模式".into());
+    }
+    let index = d.steps.load(Ordering::Acquire);
+    if PAGES.get(index) != Some(&page.as_str()) {
+        return Err("页面顺序异常".into());
+    }
+    d.steps.fetch_add(1, Ordering::AcqRel);
+    eprintln!("Rendered {}", PAGES[index]);
+    Ok(())
+}
+
+fn reopen_test(app: &AppHandle) -> Result<u32, String> {
+    let win = app.get_webview_window("main").ok_or("窗口不可用")?;
+    let d = app.state::<Desktop>();
+    let pid = d.session.lock().unwrap().as_ref().ok_or("未连接")?.pid;
+    let check = || d.client()?.request("state/get", json!({}));
+    let initial = check()?;
+    if app.tray_by_id("desktop").is_none()
+        || initial["profiles"].as_array().is_none_or(|p| p.len() != 3)
+    {
+        return Err("未就绪".into());
+    }
+    for _ in 0..3 {
+        win.close().map_err(|_| "窗口未关闭")?;
+        let until = Instant::now() + Duration::from_secs(2);
+        while win.is_visible().unwrap_or(true) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(25));
+        }
+        if win.is_visible().unwrap_or(true) {
+            return Err("窗口未隐藏".into());
+        }
+        native::show(app);
+        thread::sleep(Duration::from_millis(125));
+        let current = check()?;
+        if !win.is_visible().unwrap_or(false)
+            || current["serverInstanceId"] != initial["serverInstanceId"]
+            || current["status"]["state"] != "STOPPED"
+        {
+            return Err("窗口未复用".into());
+        }
+    }
+    Ok(pid)
+}
+
+#[tauri::command]
+fn finish_test(
+    window: WebviewWindow,
+    app: AppHandle,
+    d: State<'_, Desktop>,
+    success: bool,
+) -> Result<(), String> {
+    trusted(&window)?;
+    if !d.test || d.done.swap(true, Ordering::AcqRel) {
+        return Err("未在测试模式".into());
+    }
+    let complete = success && d.steps.load(Ordering::Acquire) == PAGES.len();
+    thread::spawn(move || {
+        if complete && let Ok(pid) = reopen_test(&app) {
+            println!(
+                "{}",
+                json!({"ready":true,"pages":PAGES.len(),"reopens":3,"pid":pid,"tray":true})
+            );
+            app.exit(0);
+        } else {
+            eprintln!("Desktop smoke failed");
+            app.exit(1);
+        }
+    });
+    Ok(())
+}
+
+fn build_window(app: &AppHandle, hidden: bool, test: bool) -> tauri::Result<()> {
+    WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+        .incognito(test)
+        .visible(!hidden)
+        .on_navigation(local)
+        .on_page_load(|win, _| invalidate(win.app_handle()))
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .build()
+        .map(|_| ())
+}
+
+fn main() {
+    let test = std::env::args().nth(1).as_deref() == Some("--smoke-test");
+    #[cfg(feature = "updater")]
+    if !test {
+        if let Err(code) = install::startup() {
+            eprintln!("{code}");
+            std::process::exit(1);
+        }
+        #[cfg(feature = "qa-updater")]
+        if install::relaunching() && option_env!("BARIUM_QA_FAIL_BOOT") == Some("1") {
+            std::process::exit(78);
+        }
+    }
+    let temp = test.then(|| {
+        tempfile::Builder::new()
+            .prefix("barium-rust-desktop-")
+            .tempdir()
+            .expect("Cannot create isolated test home")
+    });
+    let test_home = temp.as_ref().map(|dir| {
+        let root = dir.path().canonicalize().expect("test home");
+        if cfg!(feature = "network") {
+            root.join("io.github.beargrandfather.boreallab.rust.network")
+        } else {
+            root
+        }
+    });
+    let app = tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            desktop_rpc,
+            environment,
+            retry_core,
+            native_action,
+            backup,
+            #[cfg(feature = "updater")]
+            update_flow::update,
+            #[cfg(feature = "updater")]
+            update_flow::update_ready,
+            tray::menu_state,
+            tray::menu_ready,
+            #[cfg(feature = "network")]
+            tray::idle::idle_ready,
+            test_step,
+            finish_test
+        ])
+        .setup(move |app| {
+            let root = test_home.unwrap_or(app.path().app_data_dir()?);
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&root)?;
+            if root.is_symlink() {
+                return Err("Invalid Lab home".into());
+            }
+            #[cfg(feature = "network")]
+            if !test && !lifecycle::consent(app.handle(), &root)? {
+                app.handle().exit(0);
+                return Ok(());
+            }
+            #[cfg(feature = "network")]
+            if !test {
+                lifecycle::install_quit_handler(app.handle())?;
+            }
+            let home = core::private_dir(&root, "Private")?;
+            app.manage(Desktop {
+                session: Mutex::new(None),
+                startup_error: Mutex::new(None),
+                home,
+                test,
+                steps: AtomicUsize::new(0),
+                done: AtomicBool::new(false),
+                #[cfg(feature = "network")]
+                closing: AtomicBool::new(false),
+                #[cfg(feature = "network")]
+                exit_ready: AtomicBool::new(false),
+                vault: Arc::default(),
+            });
+            let d = app.state::<Desktop>();
+            if let Err(err) = d.connect(app.handle()) {
+                if err == "该实验目录已在使用" {
+                    app.handle().exit(0);
+                    return Ok(());
+                }
+                if test {
+                    return Err(err.into());
+                }
+            }
+            let (hidden, autoconnect) = d
+                .session
+                .lock()
+                .unwrap()
+                .as_mut()
+                .map(|s| (s.hidden, s.connect_on_start.take()))
+                .unwrap_or_default();
+            #[cfg(feature = "updater")]
+            let (hidden, autoconnect) = {
+                if !test {
+                    update_flow::setup(app.handle(), &d)?;
+                }
+                if install::relaunching() {
+                    (false, None)
+                } else {
+                    (hidden, autoconnect)
+                }
+            };
+            #[cfg(feature = "network")]
+            if !test {
+                lifecycle::observe(app.handle().clone());
+            }
+            tray::install(app)?;
+            build_window(app.handle(), hidden, test)?;
+            #[cfg(feature = "network")]
+            tray::idle::visibility(app.handle(), hidden);
+            if let Some(params) = autoconnect
+                && let Ok(client) = d.client()
+            {
+                let handle = app.handle().clone();
+                thread::spawn(move || {
+                    if client.request("core/start", params).is_err() {
+                        native::show(&handle);
+                    }
+                });
+            }
+            if test {
+                let handle = app.handle().clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_secs(45));
+                    eprintln!("Desktop smoke timeout");
+                    handle.exit(2);
+                });
+            }
+            Ok(())
+        })
+        .on_window_event(|w, ev| match ev {
+            WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                invalidate(w.app_handle());
+                let d = w.state::<Desktop>();
+                if d.test || d.client().is_ok_and(|c| c.close_to_tray()) {
+                    let _ = w.hide();
+                    #[cfg(feature = "network")]
+                    tray::idle::visibility(w.app_handle(), true);
+                } else {
+                    w.app_handle().exit(0);
+                }
+            }
+            WindowEvent::Destroyed => invalidate(w.app_handle()),
+            WindowEvent::Resized(_) => {
+                let _ = w.emit("lab-window", w.is_maximized().unwrap_or(false));
+                #[cfg(feature = "network")]
+                let _ = w.emit("lab-fullscreen", w.is_fullscreen().unwrap_or(false));
+            }
+            _ => (),
+        })
+        .build(tauri::generate_context!())
+        .expect("Cannot initialize Rust Desktop Lab");
+    let code = app.run_return(|app, event| match event {
+        RunEvent::Reopen { .. } => native::show(app),
+        #[cfg(feature = "network")]
+        RunEvent::ExitRequested { api, code, .. } => {
+            if code.is_none() && tray::idle::suppress_destroy_exit(app) {
+                api.prevent_exit();
+            } else {
+                lifecycle::exit_requested(app, api)
+            }
+        }
+        RunEvent::Exit => {
+            #[cfg(feature = "updater")]
+            if let Some(u) = app.try_state::<updater::Updater>() {
+                u.shutdown();
+            }
+            if let Some(d) = app.try_state::<Desktop>() {
+                d.vault.clear();
+                drop(d.session.lock().unwrap().take());
+            }
+        }
+        _ => (),
+    });
+    drop(temp);
+    std::process::exit(code)
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+    #[test]
+    fn only_own_main_document() {
+        for url in ["tauri://localhost/", "tauri://localhost/index.html"] {
+            assert!(local(&tauri::Url::parse(url).unwrap()));
+        }
+        for url in [
+            "https://localhost/",
+            "tauri://elsewhere/",
+            "tauri://localhost/file",
+            "tauri://localhost/#tray",
+            "tauri://localhost:81/",
+            "tauri://localhost/?custom=1",
+        ] {
+            assert!(!local(&tauri::Url::parse(url).unwrap()));
+        }
+    }
+}

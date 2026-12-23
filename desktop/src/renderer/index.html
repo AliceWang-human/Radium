@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Barium</title>
+    <script>
+      if (window.location.hash === '#tray') document.documentElement.classList.add('hb-tray-mode')
+    </script>
+    <style>
+      html, body, #root { background: #F3F4F8; margin: 0; padding: 0; height: 100%; overflow: hidden; }
+      @media (prefers-color-scheme: dark) { html:not([data-theme="light"]), html:not([data-theme="light"]) body, html:not([data-theme="light"]) #root { background: #0A0A0B; } }
+      html.hb-tray-mode, html.hb-tray-mode body, html.hb-tray-mode #root { background: transparent !important; height: auto; color-scheme: normal; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

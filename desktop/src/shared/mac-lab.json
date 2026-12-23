@@ -1,0 +1,11 @@
+{
+  "edition": "lab",
+  "productName": "Barium Lab",
+  "dataName": "Boreal Lab",
+  "iconName": "barium-lab",
+  "appId": "io.github.beargrandfather.boreallab",
+  "coreName": "boreal-lab-core",
+  "defaultMixedPort": 17890,
+  "syncFolder": "BorealLab",
+  "syncFileName": "boreal-lab-sync-v1.json"
+}

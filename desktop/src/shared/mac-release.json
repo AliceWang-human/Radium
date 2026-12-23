@@ -1,0 +1,11 @@
+{
+  "edition": "release",
+  "productName": "Barium",
+  "dataName": "Boreal",
+  "iconName": "barium",
+  "appId": "io.github.beargrandfather.boreal",
+  "coreName": "boreal-core",
+  "defaultMixedPort": 17891,
+  "syncFolder": "Boreal",
+  "syncFileName": "boreal-sync-v1.json"
+}

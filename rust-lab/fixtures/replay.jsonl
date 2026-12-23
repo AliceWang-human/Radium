@@ -1,0 +1,5 @@
+{"jsonrpc":"2.0","id":1,"result":{"pong":true,"version":"sing-box 1.14.6 (go1.26.12 darwin/arm64)"}}
+{"jsonrpc":"2.0","id":2,"result":{"enabled":true}}
+{"jsonrpc":"2.0","id":3,"result":{"snapshotRevision":1,"serverInstanceId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","profiles":[{},{},{}],"groups":[{},{}],"rules":[{}],"status":{"serverInstanceId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusRevision":1,"state":"STOPPED","macNetwork":{"edition":"lab","perApp":false,"systemProxy":false,"tun":false},"systemProxyActive":false,"tunActive":false,"runningAsService":false}}}
+{"jsonrpc":"2.0","method":"event/stateSync","params":{"snapshotRevision":2,"serverInstanceId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","profiles":[{},{},{}],"groups":[{},{}],"rules":[{}],"status":{"serverInstanceId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","statusRevision":2,"state":"STOPPED","macNetwork":{"edition":"lab","perApp":false,"systemProxy":false,"tun":false},"systemProxyActive":false,"tunActive":false,"runningAsService":false}}}
+{"jsonrpc":"2.0","method":"event/log","params":{"id":1,"timestampMs":1,"level":3,"message":"synthetic Lab log"}}

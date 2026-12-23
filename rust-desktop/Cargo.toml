@@ -1,0 +1,36 @@
+[package]
+name = "barium-rust-desktop"
+version = "1.0.1"
+edition = "2024"
+rust-version = "1.89"
+license = "GPL-3.0-or-later"
+publish = false
+default-run = "barium-rust-desktop"
+
+[features]
+network = ["dep:sha2"]
+updater = ["network"]
+qa-updater = ["updater"]
+
+[[bin]]
+name = "barium-swap"
+path = "src/bin/barium-swap.rs"
+required-features = ["updater"]
+
+[dependencies]
+sha2 = { version = "0.10", optional = true }
+base64 = "0.22"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["time"] }
+uuid = { version = "1", features = ["v4"] }
+tauri = { version = "2", default-features = false, features = ["wry", "custom-protocol", "compression", "tray-icon"] }
+
+[build-dependencies]
+cc = "1"
+tauri-build = "2"
+
+[profile.release]
+strip = true
