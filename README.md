@@ -1,20 +1,35 @@
 <div align="center">
-  <img src="rust-desktop/icons/radium.png" width="108" alt="天空蓝雨燕">
+  <img src="rust-desktop/icons/radium.png" width="80" alt="天空蓝雨燕">
   <h1>Radium</h1>
-  <p><strong>在 Mac 上，为每个网站和应用选一条合适的线路。</strong></p>
-  <p>Apple Silicon &nbsp; · &nbsp; macOS 14 &nbsp; · &nbsp; Rust + WebKit &nbsp; · &nbsp; sing-box</p>
-  <p><a href="RADIUM.md">使用手册</a> &nbsp; · &nbsp; <a href="rust-desktop/UPDATES.md">从源码构建</a> &nbsp; · &nbsp; <a href="docs/releases/v1.0.1.md">版本说明</a> &nbsp; · &nbsp; <a href="README.en.md">English</a></p>
+  <p><strong>按应用和网站分流的开源 macOS 代理客户端</strong></p>
+  <p>
+    <a href="docs/index.md"><img src="docs/badges/website.svg" alt="Website · Radium" height="20"></a>
+    <a href="https://github.com/AliceWang-human/Radium/releases/latest"><img src="docs/badges/release.svg" alt="release · v1.0.1" height="20"></a>
+    <a href="#开始使用"><img src="docs/badges/platform.svg" alt="Platform · macOS 14" height="20"></a>
+    <a href="https://github.com/SagerNet/sing-box"><img src="docs/badges/core.svg" alt="Core · sing-box" height="20"></a>
+    <a href="#云端同步"><img src="docs/badges/cloud.svg" alt="Cloud · WebDAV" height="20"></a>
+    <a href="LICENSE"><img src="docs/badges/license.svg" alt="License · GPL-3.0-or-later" height="20"></a>
+  </p>
+  <p><strong>简体中文</strong> &nbsp;|&nbsp; <a href="README.en.md">English</a> &nbsp;|&nbsp; <a href="docs/index.md">项目主页</a></p>
+  <p>
+    <a href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.1/Radium-v1.0.1-macos-arm64.dmg"><img src="docs/badges/download-zh.svg" width="278" alt="下载 Radium · Apple 芯片 Mac (DMG)"></a>
+  </p>
+  <p>
+    <a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.1">v1.0.1 正式版</a> · DMG · 34.1 MB &nbsp;|&nbsp;
+    <a href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.1/SHA256SUMS">SHA-256</a> &nbsp;|&nbsp;
+    <a href="docs/releases/v1.0.1.md#简体中文">更新日志</a>
+  </p>
 </div>
+
+> 适用于搭载 Apple 芯片的 Mac，已在 macOS 14 验证。安装包采用本地签名，未经 Apple 公证。请自备节点或订阅。
+
+## 项目介绍
+
+在浏览器里看视频时走直连，终端拉取代码时走代理，访达照常访问家里的 NAS。用 Radium 把这些选择存成一套路由方案，切换节点时也能沿用。遇到打不开的网页，可以在「活跃连接」里查看请求走了哪条线路、命中了哪条规则。
 
 ![Radium 的路由方案，规则按顺序匹配，可单独开关](docs/images/routing.png)
 
-浏览器正在看视频，终端在拉取代码，访达还连着家里的 NAS。你希望视频走直连，开发工具使用代理，局域网里的文件照常打开。
-
-**Radium 是一款开源的 macOS 代理客户端。** 你可以把这些选择存成一套路由方案。下次打开 Mac，选好节点就能用。遇到打不开的网页，还能查到请求走了哪条线路、为什么走这条线路。
-
-**[下载 Radium v1.0.1 · Apple 芯片 Mac](https://github.com/AliceWang-human/Radium/releases/download/v1.0.1/Radium-v1.0.1-macos-arm64.dmg)**　·　[发布记录与 SHA-256](https://github.com/AliceWang-human/Radium/releases/tag/v1.0.1)
-
-> **v1.0.1 正式版** · 安装包采用本地签名，未经 Apple 公证。Radium 不提供节点或订阅，请使用自己信任的配置。下图均为 macOS 14 实拍，使用虚构的演示节点。
+_截图来自 macOS 14 虚拟机，使用虚构的演示节点。_
 
 ## 从连接到分流
 
@@ -53,9 +68,15 @@
   <a href="docs/images/qr.png"><img src="docs/images/qr.png" width="49%" alt="四个虚构节点逐个扫码，当前为第一张"></a>
 </p>
 
-二维码在本机生成，可以保存为 PNG 或从图片导入。链接、TXT 和二维码都可能包含明文凭据，请勿公开。订阅地址还可能带来后续访问权限。若在多台设备间同步，可在「工具 → 云端同步」配置自己的 WebDAV 服务。
+二维码在本机生成，可以保存为 PNG 或从图片导入。链接、TXT 和二维码都可能包含明文凭据，请勿公开。订阅地址还可能带来后续访问权限。
+
+### 云端同步
+
+在 **工具 → 云端同步** 中连接自己的 WebDAV 服务，即可在多台 Mac 之间同步配置。
 
 ## 开始使用
+
+[使用手册](RADIUM.md) · [从源码构建](rust-desktop/UPDATES.md)
 
 1. 将 Radium 拖入「应用程序」。同一台 Mac 上，请先确认没有其他代理核心占用端口或接管系统网络。
 2. 在「订阅配置」添加订阅，或在「代理节点」导入链接，选择节点。可用并发测速缩小选择范围。

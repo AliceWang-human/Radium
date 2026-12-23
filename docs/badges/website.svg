@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="104" height="20" viewBox="0 0 104 20" role="img" aria-label="Website · Radium">
+  <title>Website · Radium</title>
+  <path fill="#495362" d="M0 0h54v20H0z"/>
+  <path fill="#087BC1" d="M54 0h50v20H54z"/>
+  <g fill="white" text-anchor="middle" font-family="Verdana,DejaVu Sans,sans-serif" font-size="11">
+    <text x="27" y="14">Website</text>
+    <text x="79" y="14">Radium</text>
+  </g>
+</svg>
