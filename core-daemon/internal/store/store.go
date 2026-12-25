@@ -23,6 +23,7 @@ import (
 )
 
 type persistedData struct {
+	SyncBases map[string]string `json:"syncBases,omitempty"`
 	// Resolves an interrupted two-file restore. Never copied from a backup.
 	TrafficRestoreID string `json:"trafficRestoreId,omitempty"`
 	// Local consent is deliberately absent from snapshots, sync and backups.
@@ -42,6 +43,8 @@ type persistedData struct {
 }
 
 type Store struct {
+	probeRuns      map[int64]string
+	cleanup        map[int64]string
 	seal           *stateSeal
 	mu             sync.RWMutex
 	staged         bool
@@ -55,6 +58,7 @@ type Store struct {
 }
 
 type StoreSnapshot struct {
+	ConfigRevision  uint64
 	Settings        model.AppSettings
 	Groups          []model.ProxyGroup
 	Profiles        []model.ProxyProfile
@@ -139,6 +143,7 @@ func (s *Store) SnapshotWithRev(readRev func() uint64) (StoreSnapshot, uint64) {
 	})
 
 	return StoreSnapshot{
+		ConfigRevision:  s.configRevision,
 		Settings:        cloneSettings(s.data.Settings),
 		Groups:          groups,
 		Profiles:        profiles,
@@ -523,6 +528,7 @@ func (s *Store) PrepareSubscription() (*Store, func() error) {
 	revision := s.configRevision
 	baseSnapshot := clonePersistedData(s.data)
 	view := &Store{data: clonePersistedData(s.data), staged: true, stageRevision: revision, stageBase: &baseSnapshot}
+	view.probeRuns = maps.Clone(s.probeRuns)
 	s.mu.RUnlock()
 	baseByID := make(map[int64]model.ProxyProfile, len(baseSnapshot.Profiles))
 	for _, p := range baseSnapshot.Profiles {
@@ -546,6 +552,12 @@ func (s *Store) PrepareSubscription() (*Store, func() error) {
 			profile := &s.data.Profiles[i]
 			live[profile.ID] = profile
 		}
+		for id, run := range view.cleanup {
+			p := live[id]
+			if p == nil || s.probeRuns[id] != run || p.Measurement.Run != run || p.Measurement.Reason != "timeout" || p.LatencyMs != 0 {
+				return ErrStagedRevisionConflict
+			}
+		}
 		for i := range next.Profiles {
 			profile := &next.Profiles[i]
 			base, hadBase := baseByID[profile.ID]
@@ -553,8 +565,8 @@ func (s *Store) PrepareSubscription() (*Store, func() error) {
 			if !hadBase || current == nil || !sameProfileEndpoint(base, *profile) {
 				continue
 			}
-			if current.LatencyMs != base.LatencyMs && profile.LatencyMs == base.LatencyMs {
-				profile.LatencyMs = current.LatencyMs
+			if (current.LatencyMs != base.LatencyMs || current.Measurement != base.Measurement) && profile.LatencyMs == base.LatencyMs && profile.Measurement == base.Measurement {
+				profile.LatencyMs, profile.Measurement = current.LatencyMs, current.Measurement
 			}
 			if txDelta := current.TxBytes - base.TxBytes; txDelta > 0 {
 				profile.TxBytes += txDelta
@@ -683,6 +695,7 @@ func cloneProxyProfiles(in []model.ProxyProfile) []model.ProxyProfile {
 
 func clonePersistedData(in persistedData) persistedData {
 	cp := in
+	cp.SyncBases = maps.Clone(in.SyncBases)
 	cp.AcceptedSubscriptions = maps.Clone(in.AcceptedSubscriptions)
 	cp.Settings = cloneSettings(in.Settings)
 	cp.Groups = append([]model.ProxyGroup(nil), in.Groups...)
@@ -1006,6 +1019,7 @@ func (s *Store) SaveProfile(p model.ProxyProfile) (model.ProxyProfile, error) {
 	prev := clonePersistedData(s.data)
 	p.GroupID = s.ensureTargetGroupLocked(p.GroupID)
 	if p.ID <= 0 {
+		p.TxBytes, p.RxBytes, p.Measurement = 0, 0, model.Measurement{}
 		p.ID = s.data.NextProfileID
 		s.data.NextProfileID++
 		p.CreatedAt = model.NowMs()
@@ -1020,7 +1034,12 @@ func (s *Store) SaveProfile(p model.ProxyProfile) (model.ProxyProfile, error) {
 		updated := false
 		for i := range s.data.Profiles {
 			if s.data.Profiles[i].ID == p.ID {
-				p.CreatedAt = s.data.Profiles[i].CreatedAt
+				old := s.data.Profiles[i]
+				p.CreatedAt, p.TxBytes, p.RxBytes, p.OrderIndex = old.CreatedAt, old.TxBytes, old.RxBytes, old.OrderIndex
+				p.LatencyMs, p.Measurement = old.LatencyMs, old.Measurement
+				if !sameProfileEndpoint(old, p) {
+					p.LatencyMs, p.Measurement = -1, model.Measurement{}
+				}
 				s.data.Profiles[i] = cloneProxyProfile(p)
 				updated = true
 				break
@@ -1448,6 +1467,8 @@ func (s *Store) UpdateProfileLatency(id int64, latencyMs int) error {
 	for i := range s.data.Profiles {
 		if s.data.Profiles[i].ID == id {
 			s.data.Profiles[i].LatencyMs = latencyMs
+			s.data.Profiles[i].Measurement = model.Measurement{}
+			delete(s.probeRuns, id)
 			return s.saveLocked()
 		}
 	}
@@ -1462,6 +1483,8 @@ func (s *Store) SetProfileLatencyMemory(id int64, latencyMs int) {
 	for i := range s.data.Profiles {
 		if s.data.Profiles[i].ID == id {
 			s.data.Profiles[i].LatencyMs = latencyMs
+			s.data.Profiles[i].Measurement = model.Measurement{}
+			delete(s.probeRuns, id)
 			changed = true
 			break
 		}
@@ -1486,23 +1509,41 @@ func (s *Store) ClearGroupLatencies(groupID int64) error {
 	for i := range s.data.Profiles {
 		if groupID <= 0 || s.data.Profiles[i].GroupID == groupID {
 			s.data.Profiles[i].LatencyMs = -1
+			s.data.Profiles[i].Measurement = model.Measurement{}
+			delete(s.probeRuns, s.data.Profiles[i].ID)
 		}
 	}
 	return s.saveOrRollbackLocked(prev)
 }
 
-func (s *Store) DeleteTimedOutProfiles(groupID int64) (int, error) {
+func (s *Store) DeleteTimedOutProfiles(groupID int64, ids []int64, run string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	prev := clonePersistedData(s.data)
+	if groupID <= 0 || len(ids) == 0 || run == "" {
+		return 0, errors.New("profile_no_timeouts")
+	}
+	selected := make(map[int64]string, len(ids))
+	for _, id := range ids {
+		selected[id] = run
+	}
+	kept := make([]model.ProxyProfile, 0, len(s.data.Profiles))
 	removed := 0
-	kept := s.data.Profiles[:0]
 	for _, p := range s.data.Profiles {
-		if (groupID <= 0 || p.GroupID == groupID) && p.LatencyMs == 0 {
-			removed++
+		if _, ok := selected[p.ID]; !ok {
+			kept = append(kept, p)
 			continue
 		}
-		kept = append(kept, p)
+		if p.GroupID != groupID || p.LatencyMs != 0 || p.Measurement.Reason != "timeout" || p.Measurement.Run != run || s.probeRuns[p.ID] != run {
+			return 0, ErrStagedRevisionConflict
+		}
+		removed++
+	}
+	if removed != len(ids) {
+		return 0, ErrStagedRevisionConflict
+	}
+	prev := clonePersistedData(s.data)
+	if s.staged {
+		s.cleanup = selected
 	}
 	s.data.Profiles = kept
 
@@ -2447,6 +2488,7 @@ func (s *Store) ExportBackupJSON() (string, error) {
 	defer s.mu.RUnlock()
 	backup := s.data
 	backup.AcceptedSubscriptions = nil
+	backup.SyncBases = nil
 	backup.TrafficRestoreID = ""
 	if runtime.GOOS == "darwin" {
 		return exportMacBackup(backup)
@@ -2480,6 +2522,7 @@ func (s *Store) ImportBackupJSON(raw string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d.AcceptedSubscriptions = nil
+	d.SyncBases = nil
 	d.TrafficRestoreID = s.data.TrafficRestoreID
 	// The decoded state is independent. Keep the original intact for rollback.
 	prev := s.data
@@ -2601,6 +2644,7 @@ func (s *Store) SavePolicyGroup(g model.PolicyGroup) (model.PolicyGroup, error) 
 	}
 	prev := clonePersistedData(s.data)
 	if g.ID <= 0 {
+		g.UserManaged = g.OriginGroupId > 0
 		g.ID = s.data.NextPolicyGroupID
 		s.data.NextPolicyGroupID++
 		if g.OrderIndex == 0 && len(s.data.PolicyGroups) > 0 {
@@ -2615,6 +2659,7 @@ func (s *Store) SavePolicyGroup(g model.PolicyGroup) (model.PolicyGroup, error) 
 				if old.OriginGroupId != g.OriginGroupId {
 					return model.PolicyGroup{}, errors.New("cannot change policy group ownership")
 				}
+				g.UserManaged = old.UserManaged
 				g.SelectedByDefault = old.SelectedByDefault && old.Selected == g.Selected
 				s.data.PolicyGroups[i] = g
 				if old.Tag != g.Tag {
@@ -2760,9 +2805,21 @@ func (s *Store) ReplaceSubscriptionFullConfigWithFinal(
 	prev := clonePersistedData(s.data)
 
 	prevSelected := make(map[string]string)
+	var manual []model.PolicyGroup
+	incoming := map[string]bool{}
+	for _, pg := range policyGroups {
+		incoming[pg.Tag] = true
+	}
 	keptPGs := make([]model.PolicyGroup, 0, len(s.data.PolicyGroups))
 	for _, pg := range s.data.PolicyGroups {
 		if pg.OriginGroupId == groupID {
+			if pg.UserManaged {
+				if incoming[pg.Tag] {
+					return errors.New("subscription_policy_conflict")
+				}
+				manual = append(manual, pg)
+				continue
+			}
 			if pg.Selected != "" && !pg.SelectedByDefault {
 				prevSelected[pg.Tag] = pg.Selected
 			}
@@ -2787,6 +2844,10 @@ func (s *Store) ReplaceSubscriptionFullConfigWithFinal(
 		if pg.SourceGroupIds == nil {
 			pg.SourceGroupIds = []int64{}
 		}
+		keptPGs = append(keptPGs, pg)
+	}
+	for i, pg := range manual {
+		pg.OrderIndex = len(policyGroups) + i
 		keptPGs = append(keptPGs, pg)
 	}
 	s.data.PolicyGroups = keptPGs
@@ -3033,9 +3094,10 @@ func (s *Store) EffectiveRulesForSub(groupID int64) []model.RoutingRule {
 func (s *Store) PrepareDefaultPolicyGroups(language string) (*Store, func() error) {
 	s.mu.RLock()
 	before := clonePersistedData(s.data)
+	rev := s.configRevision
 	s.mu.RUnlock()
 
-	view := &Store{data: clonePersistedData(before)}
+	view := &Store{data: clonePersistedData(before), stageRevision: rev, stageBase: &before}
 	applyDefaultPolicyGroups(&view.data, language)
 	commit := func() error {
 		s.mu.Lock()

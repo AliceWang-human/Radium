@@ -8,12 +8,36 @@ use std::{
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 unsafe extern "C" {
+    #[cfg(feature = "network")]
+    fn radium_refresh_installed_icon();
+    #[cfg(feature = "network")]
+    fn radium_dock_connected(connected: bool);
+    #[cfg(feature = "network")]
+    fn radium_restore_dock_icon();
     #[cfg(feature = "updater")]
     fn confirm_update(version: *const c_char) -> bool;
     fn lab_choose(action: i32) -> *mut c_char;
     fn lab_clipboard(image: i32) -> *mut c_char;
     fn lab_login(desired: i32) -> i32;
     fn lab_action(action: i32, value: *const c_char) -> i32;
+}
+
+#[cfg(feature = "network")]
+pub fn refresh_installed_icon() {
+    // The native side only considers the main bundle in Applications.
+    unsafe { radium_refresh_installed_icon() }
+}
+
+#[cfg(feature = "network")]
+pub fn dock_connected(connected: bool) {
+    // AppKit dispatches asynchronously onto the main queue.
+    unsafe { radium_dock_connected(connected) }
+}
+
+#[cfg(feature = "network")]
+pub fn restore_dock_icon() {
+    // RunEvent::Exit is the last chance to update this tile on the UI thread.
+    unsafe { radium_restore_dock_icon() }
 }
 
 #[cfg(feature = "updater")]

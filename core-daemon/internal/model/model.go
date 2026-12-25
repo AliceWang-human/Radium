@@ -200,6 +200,9 @@ const (
 )
 
 type ProxyGroup struct {
+	QuotaReported        bool      `json:"quotaReported,omitempty"`
+	ExpiryReported       bool      `json:"expiryReported,omitempty"`
+	UsageReported        bool      `json:"usageReported,omitempty"`
 	EditRevision         string    `json:"editRevision,omitempty"` // RPC projection only
 	ID                   int64     `json:"id"`
 	Name                 string    `json:"name"`
@@ -220,17 +223,26 @@ type ProxyGroup struct {
 	RoutingProfileID     string    `json:"routingProfileId,omitempty"`
 }
 
+// Measurement describes the most recent completed probe, independent of the legacy latency sentinel.
+type Measurement struct {
+	Run         string `json:"run,omitempty"`
+	At          int64  `json:"at"`
+	Reason      string `json:"reason,omitempty"`
+	LastSuccess int    `json:"lastSuccess,omitempty"`
+}
+
 type ProxyProfile struct {
-	ID         int64         `json:"id"`
-	GroupID    int64         `json:"groupId"`
-	Name       string        `json:"name"`
-	Protocol   ProxyProtocol `json:"protocol"`
-	Config     ProxyConfig   `json:"config"`
-	LatencyMs  int           `json:"latencyMs"`
-	OrderIndex int           `json:"orderIndex"`
-	CreatedAt  int64         `json:"createdAt"`
-	TxBytes    int64         `json:"txBytes"`
-	RxBytes    int64         `json:"rxBytes"`
+	Measurement Measurement   `json:"measurement,omitzero"`
+	ID          int64         `json:"id"`
+	GroupID     int64         `json:"groupId"`
+	Name        string        `json:"name"`
+	Protocol    ProxyProtocol `json:"protocol"`
+	Config      ProxyConfig   `json:"config"`
+	LatencyMs   int           `json:"latencyMs"`
+	OrderIndex  int           `json:"orderIndex"`
+	CreatedAt   int64         `json:"createdAt"`
+	TxBytes     int64         `json:"txBytes"`
+	RxBytes     int64         `json:"rxBytes"`
 }
 
 type RoutingRule struct {
@@ -269,10 +281,11 @@ type RoutingProfile struct {
 }
 
 type PolicyGroup struct {
-	ID       int64  `json:"id"`
-	Tag      string `json:"tag"`
-	Type     string `json:"type"` // "selector" | "urltest" | "fallback"
-	Selected string `json:"selected"`
+	UserManaged bool   `json:"userManaged,omitempty"`
+	ID          int64  `json:"id"`
+	Tag         string `json:"tag"`
+	Type        string `json:"type"` // "selector" | "urltest" | "fallback"
+	Selected    string `json:"selected"`
 	// Previously stored selections have no marker and are treated as user choices.
 	SelectedByDefault         bool     `json:"selectedByDefault,omitempty"`
 	MemberRefs                []string `json:"memberRefs"`
@@ -774,6 +787,9 @@ type PrivilegeStatus struct {
 }
 
 type StateSnapshot struct {
+	ConfigRevision            uint64                  `json:"configRevision"`
+	UndoToken                 string                  `json:"undoToken,omitempty"`
+	UndoKind                  string                  `json:"undoKind,omitempty"`
 	SyncEncryptionPasswordSet bool                    `json:"syncEncryptionPasswordSet,omitempty"`
 	WebdavPasswordSet         bool                    `json:"webdavPasswordSet,omitempty"`
 	DeferredSubscriptionIDs   []int64                 `json:"deferredSubscriptionIds,omitempty"`

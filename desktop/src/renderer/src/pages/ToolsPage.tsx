@@ -102,7 +102,7 @@ export const ToolsPage: React.FC = () => {
       case 'logs':
         return <LogsPage embedded />
       case 'singbox_dashboard':
-        return <SingBoxDashboardPage embedded />
+        return isRustNetworkLab ? null : <SingBoxDashboardPage embedded />
       case 'routing':
         return <RoutingPage embedded />
       case 'tailscale':
@@ -143,7 +143,7 @@ export const ToolsPage: React.FC = () => {
             onClick?: () => void
           }
 
-          const nativeDashboardEnabled = Boolean(
+          const nativeDashboardEnabled = !isRustNetworkLab && Boolean(
             settings?.externalController?.native?.enabled && settings?.externalController?.native?.dashboard
           )
           const nativePort = settings?.externalController?.native?.port || 9091
@@ -237,7 +237,10 @@ export const ToolsPage: React.FC = () => {
               id: 'developer_tools',
               glyph: 'Code' as const,
               title: developerToolsTitle(settings?.language || 'ZH_CN'),
-              valueText: localPort && !coreDisconnected ? `127.0.0.1:${localPort}` : undefined,
+              valueText: [
+                window.hacbox.isolatedToolHome && (isRustNetworkLab ? 'Radium/Private' : 'Lab/Private'),
+                localPort && !coreDisconnected && '127.0.0.1:' + localPort
+              ].filter(Boolean).join(' · ') || undefined,
               selected: isSplit && (toolsDetail === 'developer_tools' || (toolsDetail === 'app_proxy' && !canEditPerApp)),
               onClick: () => handleSelect('developer_tools', isSplit)
             }] : []),

@@ -144,6 +144,7 @@ test('Radium uses its own sidebar artwork and complete display name', () => {
   const f = desktop('release', 1120, true)
   f.render()
   assert.equal(f.nodes.find(n => n.tag === 'img').src, 'radium.png')
+  assert.equal(f.nodes.find(n => n.tag === 'img').className, 'radium-artwork')
   assert.equal(f.nodes.find(n => n.title === 'Radium').children, 'Radium')
 })
 

@@ -21,7 +21,31 @@ export interface BackupSelection {
   encrypted: boolean
 }
 
+export interface RuleDependency {
+  tag: string
+  digest: string
+  source: string
+  rules: string[]
+  included: boolean
+}
+
+export function missingRuleFiles(items?: RuleDependency[]) {
+  return !!items?.some(item => !item.included && item.rules.length)
+}
+
+export function describeRuleFiles(items: RuleDependency[], t: (cn: string, tw: string, en: string) => string) {
+  return items.map(item => [
+    item.tag,
+    item.included ? t('确认后恢复离线副本', '確認後還原離線副本', 'Restore offline copy upon confirmation')
+      : t('缺失，请先在规则集页补齐', '缺少，請先在規則集頁補齊', 'Missing. Install in Rule Sets first'),
+    item.source || t('来源未知', '來源未知', 'Unknown source'),
+    item.digest ? 'SHA-256 ' + item.digest : '',
+    item.rules.join(', ')
+  ].filter(Boolean).join(' · ')).join('\n')
+}
+
 export interface BackupCounts {
+  ruleDependencies?: RuleDependency[]
   profiles: number
   groups: number
   rules: number

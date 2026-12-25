@@ -50,8 +50,23 @@ type Envelope struct {
 	RuleCount     int          `json:"ruleCount"`
 }
 
+// Portable caches are optional. Missing files are listed at preview time.
+type RuleFile struct {
+	Digest string `json:"sha256"`
+	Data   []byte `json:"data,omitempty"`
+}
+type RuleDependency struct {
+	Tag      string   `json:"tag"`
+	Source   string   `json:"source"`
+	Digest   string   `json:"digest"`
+	Rules    []string `json:"rules"`
+	Included bool     `json:"included"`
+}
+
 // SyncPayload is the portable cross-platform configuration payload.
 type SyncPayload struct {
+	CustomRuleSets    []model.RuleSetEntry       `json:"customRuleSets,omitempty"`
+	RuleFiles         map[string]RuleFile        `json:"ruleFiles,omitempty"`
 	SchemaVersion     int                        `json:"schemaVersion"`
 	UpdatedAtMs       int64                      `json:"updatedAtMs"`
 	DeviceName        string                     `json:"deviceName"`
@@ -113,16 +128,17 @@ type DesktopPlatformSnapshot struct {
 }
 
 type RemoteMeta struct {
-	Token        string `json:"token,omitempty"`
-	Exists       bool   `json:"exists"`
-	Encrypted    bool   `json:"encrypted"`
-	UpdatedAtMs  int64  `json:"updatedAtMs"`
-	DeviceName   string `json:"deviceName"`
-	Platform     string `json:"platform"`
-	GroupCount   int    `json:"groupCount"`
-	ProfileCount int    `json:"profileCount"`
-	RuleCount    int    `json:"ruleCount"`
-	SizeBytes    int64  `json:"sizeBytes"`
+	RuleDependencies []RuleDependency `json:"ruleDependencies,omitempty"`
+	Token            string           `json:"token,omitempty"`
+	Exists           bool             `json:"exists"`
+	Encrypted        bool             `json:"encrypted"`
+	UpdatedAtMs      int64            `json:"updatedAtMs"`
+	DeviceName       string           `json:"deviceName"`
+	Platform         string           `json:"platform"`
+	GroupCount       int              `json:"groupCount"`
+	ProfileCount     int              `json:"profileCount"`
+	RuleCount        int              `json:"ruleCount"`
+	SizeBytes        int64            `json:"sizeBytes"`
 }
 
 func EncodeEnvelope(payload SyncPayload, passphrase string) ([]byte, error) {

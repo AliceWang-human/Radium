@@ -64,6 +64,7 @@ pub fn allowed(method: &str, test: bool) -> bool {
         | "rule/save"
         | "rule/delete"
         | "rule/resetDefaults"
+        | "config/undo"
         | "routingProfile/save"
         | "routingProfile/duplicate"
         | "routingProfile/delete"
@@ -155,6 +156,9 @@ fn safe_error(message: &str) -> String {
         }
         _ => (),
     }
+    if message == "tailscale_exit_restore_failed" {
+        return "切换出口后写入与恢复均失败，请核对当前出口。".into();
+    }
     if message == "this node cannot be exported as a portable share link" {
         return "profile_not_portable".into();
     }
@@ -218,8 +222,21 @@ struct Origin {
     id: String,
     revision: u64,
     background: bool,
+    running: bool,
+    on_running: Option<fn(bool)>,
 }
 impl Origin {
+    // Only accepted core frames can change this signal. The webview can be
+    // asleep or destroyed while the app and its Dock tile are still alive.
+    fn set_running(&mut self, running: bool) {
+        if self.running != running {
+            self.running = running;
+            if let Some(notify) = self.on_running {
+                notify(running);
+            }
+        }
+    }
+
     fn snapshot(&mut self, s: &Value, initial: bool) -> Result<bool, String> {
         let status = &s["status"];
         let id = s["serverInstanceId"].as_str().ok_or(INVALID)?;
@@ -243,6 +260,7 @@ impl Origin {
             return Ok(false);
         }
         self.revision = rev;
+        self.set_running(status["state"] == "RUNNING");
         Ok(true)
     }
     fn accepts(&mut self, event: &str, v: &Value) -> Result<bool, String> {
@@ -263,6 +281,7 @@ impl Origin {
                     return Ok(false);
                 }
                 self.revision = rev;
+                self.set_running(v["state"] == "RUNNING");
                 Ok(true)
             }
             "event/stats"
@@ -685,6 +704,8 @@ impl Session {
         session.workers.push(thread::spawn(move || {
             let mut origin = Origin {
                 background,
+                #[cfg(feature = "network")]
+                on_running: Some(crate::native::dock_connected),
                 ..Default::default()
             };
             while let Ok(bytes) = line(&mut out, MAX) {
@@ -695,6 +716,7 @@ impl Session {
                     break;
                 }
             }
+            origin.set_running(false);
             let notify = !shared.closed.load(Ordering::Acquire);
             shared.close();
             if notify {
@@ -908,6 +930,42 @@ mod tests {
         rx
     }
     #[test]
+    fn dock_follows_accepted_transitions_and_clears_on_transport_loss() {
+        static CHANGES: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+        let mut origin = Origin {
+            background: true,
+            on_running: Some(|running| CHANGES.lock().unwrap().push(running)),
+            ..Default::default()
+        };
+        let mut start = snapshot(3);
+        start["status"]["state"] = json!("RUNNING");
+        // Reattaching to a background core can start with a running snapshot.
+        assert!(origin.snapshot(&start, true).unwrap());
+        assert!(origin.accepts("event/coreState", &start["status"]).unwrap());
+        assert!(!origin.accepts("event/stateSync", &snapshot(2)).unwrap());
+        let mut foreign = snapshot(9);
+        foreign["status"]["serverInstanceId"] = json!("another");
+        assert!(
+            !origin
+                .accepts("event/coreState", &foreign["status"])
+                .unwrap()
+        );
+        assert_eq!(*CHANGES.lock().unwrap(), [true]);
+        let mut ending = snapshot(4);
+        ending["status"]["state"] = json!("STOPPING");
+        assert!(
+            origin
+                .accepts("event/coreState", &ending["status"])
+                .unwrap()
+        );
+        assert!(origin.accepts("event/stateSync", &snapshot(5)).unwrap());
+        let mut next = snapshot(6);
+        next["status"]["state"] = json!("RUNNING");
+        assert!(origin.accepts("event/coreState", &next["status"]).unwrap());
+        origin.set_running(false);
+        assert_eq!(*CHANGES.lock().unwrap(), [true, false, true, false]);
+    }
+    #[test]
     fn out_of_order_acknowledgements_and_disconnect() {
         let s = State::default();
         let mut o = Origin::default();
@@ -974,6 +1032,20 @@ mod tests {
         assert_eq!(frame["method"], "urltest/cancel");
         state.close();
         assert!(join.join().unwrap().is_err());
+    }
+    #[test]
+    fn subscription_codes_preserve_only_safe_labels() {
+        for code in [
+            "subscription_busy",
+            "subscription_timeout",
+            "subscription_empty",
+            "subscription_reload_failed",
+            "subscription_preserved",
+            "subscription_policy_conflict",
+        ] {
+            assert_eq!(safe_error(code), code);
+            assert!(!safe_error(&format!("{code}: /private/example")).contains("private"));
+        }
     }
     #[test]
     fn line_bounds_and_startup_errors() {

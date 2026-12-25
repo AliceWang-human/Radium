@@ -1,11 +1,11 @@
 import { macText } from '@/utils/macAccess'
 import type { AppLanguage } from '@shared/types'
-import firstRelease from '../../../../../docs/releases/v1.0.1.md?raw'
+import currentRelease from '../../../../../docs/releases/v1.0.2.md?raw'
 
 // Keep the original body in update state. Changing the UI language must not
 // require another network request or reuse the previous language's text.
 export function radiumNotes(language: AppLanguage, body?: string, installed?: string) {
-  const source = body ?? (installed === '1.0.1' ? firstRelease : '')
+  const source = body ?? (installed === '1.0.2' ? currentRelease : '')
   const wanted = macText(language)('简体中文', '繁體中文', 'English')
   const blocks = source.replace(/\r\n?/g, '\n').split(/^##[ \t]+/m).slice(1)
   const matches = blocks.filter(block => block.split('\n', 1)[0].trim() === wanted)

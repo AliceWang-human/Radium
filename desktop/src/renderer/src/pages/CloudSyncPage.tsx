@@ -16,6 +16,7 @@ import {
 } from '@/prism/PrismKit'
 import { useAppStore } from '@/store/useAppStore'
 import { formatRelativeDate } from '@/utils/format'
+import { missingRuleFiles, describeRuleFiles } from '@shared/mac-backup'
 import type { CloudRemoteMeta, StateSnapshot } from '@shared/types'
 
 type CloudAction = 'push' | 'pull' | 'inspect' | 'test' | 'save'
@@ -51,6 +52,8 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
   const [busy, setBusy] = useState<CloudAction | null>(null)
   const pending = useRef(false)
   const [remoteMeta, setRemoteMeta] = useState<CloudRemoteMeta | null>(null)
+  type PushPreview = { conflict: true; token: string; profileCount: number; ruleCount: number; groupCount: number; localGroups: number; localProfiles: number; localRules: number }
+  const [pushPreview, setPushPreview] = useState<PushPreview | null>(null)
   const [confirmPullOpen, setConfirmPullOpen] = useState(false)
   const [passDialogOpen, setPassDialogOpen] = useState(false)
   const [passDraft, setPassDraft] = useState('')
@@ -66,6 +69,7 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
 
   useEffect(() => {
     // A preview belongs to one file on one account and to the issuing core.
+    setPushPreview(null)
     setRemoteMeta(null)
     setConfirmPullOpen(false)
   }, [epoch, settings?.webdavUrl, settings?.webdavUsername, settings?.syncFileName])
@@ -126,6 +130,11 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
     return !current.coreDisconnected && current.status?.state === 'STOPPED' && !current.status.proxyRecoveryPending
   }
   const syncError = (error: unknown) => {
+    if (String(error).includes('sync_no_etag')) return toast(t('服务器未提供可靠版本标识，请更换云端文件名另存。','伺服器未提供可靠版本識別，請更換雲端檔名另存。','No strong version tag. Save under a new backup filename.'), 'error')
+    if (String(error).includes('sync_remote_conflict') || String(error).includes('backup_stale')) {
+      setPushPreview(null)
+      return toast(t('快照已变化，请重新预览。','快照已變更，請重新預覽。','Snapshot changed. Review it again.'), 'error')
+    }
     const message = typeof (error as Error)?.message === 'string' ? (error as Error).message : ''
     if (!isMacDesktop) return toast(message, 'error')
     const issue = macStateError(message, lang)
@@ -215,7 +224,7 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
     }
   }
 
-  const handlePush = async () => {
+  const handlePush = async (token?: string) => {
     if (!canPush || (isMacDesktop && !useAppStore.getState().syncEncryptionPasswordSet) || !begin('push')) return
     try {
       await ensureWebDavSaved()
@@ -227,8 +236,14 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
         ruleCount: number
         encrypted: boolean
         state: StateSnapshot
-      }>('sync/push')
+      } | PushPreview>('sync/push', token ? { token } : undefined)
       if (!sameTarget()) return
+      if ('conflict' in res) {
+        setPushPreview(res)
+        return
+      }
+      if (!res.ok) throw new Error('sync_failed')
+      setPushPreview(null)
       if (res.state) applySnapshot(res.state)
       setRemoteMeta({
         exists: true,
@@ -433,6 +448,17 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
         </PrismGroupedCard>
       </div>
 
+      {pushPreview && <PrismDialog open title={t('确认替换云端快照？','確認取代雲端快照？','Replace cloud backup?')} onClose={() => setPushPreview(null)}>
+        <p>{t('云端快照尚未同步到本机。取消可保留两份并改名另存。','雲端快照尚未同步到本機。取消可保留兩份並改名另存。','This remote version is new to this Mac. Cancel to keep both and choose another filename.')}</p>
+        <p className="my-3">{t('分组 / 节点 / 规则','群組 / 節點 / 規則','Groups / nodes / rules')}</p>
+        <p>{t('云端','雲端','Cloud')}　{pushPreview.groupCount} / {pushPreview.profileCount} / {pushPreview.ruleCount}</p>
+        <p>{t('本机','本機','Local')}　{pushPreview.localGroups} / {pushPreview.localProfiles} / {pushPreview.localRules}</p>
+        <div className="mt-4 flex justify-end gap-2">
+          <PrismPillButton variant="ghost" onClick={() => setPushPreview(null)}>{strings.cancel}</PrismPillButton>
+          <PrismPillButton disabled={!!busy || !canPush} onClick={() => void handlePush(pushPreview.token)}>{t('替换云端','取代雲端','Replace remote')}</PrismPillButton>
+        </div>
+      </PrismDialog>}
+
       {/* Confirm Restore Dialog */}
       <PrismDialog
         open={confirmPullOpen}
@@ -460,11 +486,14 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
               {remoteMeta.ruleCount} {t('规则', '規則', 'rules')})
             </div>
           )}
+          {!!remoteMeta?.ruleDependencies?.length && <p className="text-xs max-h-40 overflow-auto whitespace-pre-wrap break-words">
+            {describeRuleFiles(remoteMeta.ruleDependencies, t)}
+          </p>}
           <div className="flex justify-end gap-2">
             <PrismPillButton size="sm" variant="ghost" onClick={closePull}>
               {strings.cancel}
             </PrismPillButton>
-            <PrismPillButton size="sm" variant="primary" disabled={!canRestore} onClick={() => void handleConfirmPull()}>
+            <PrismPillButton size="sm" variant="primary" disabled={!canRestore || missingRuleFiles(remoteMeta?.ruleDependencies)} onClick={() => void handleConfirmPull()}>
               {isEn ? 'Restore' : '确认恢复'}
             </PrismPillButton>
           </div>

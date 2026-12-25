@@ -12,7 +12,7 @@ version="$(plutil -extract version raw "$config")"
 build_number=3
 case "${1:-}" in
   '') [[ "$#" == 0 ]] ;;
-  --updater) [[ "$#" == 1 ]]; features=updater; build_number=16 ;;
+  --updater) [[ "$#" == 1 ]]; features=updater; build_number=28 ;;
   --qa-updater)
     [[ "$#" == 2 && "$2" =~ ^1\.0\.[05678]$ && "${BARIUM_QA_FEED_SHA256:-}" =~ ^[0-9a-f]{64}(,[0-9a-f]{64})*$ ]]
     features=qa-updater; version="$2"; build_number="$2" ;;
@@ -71,21 +71,9 @@ BARIUM_RUST_NETWORK=1 node "$crate/ui/build.mjs"
 )
 cp app/src/main/assets/rulesets/*.srs "$resources/rulesets/"
 cp LICENSE NOTICE COPYRIGHT.md THIRD_PARTY_NOTICES.txt "$resources/"
-mkdir -p "$build/Radium.iconset"
 cp "$crate/icons/SOURCE.md" "$resources/icon-source.md"
-for size in 16 32 128 256 512; do
-  for scale in 1 2; do
-    suffix=""
-    if [[ "$scale" == 2 ]]; then suffix="@2x"; fi
-    dst="$build/Radium.iconset/icon_${size}x${size}${suffix}.png"
-    if (( size * scale == 1024 )); then
-      cp "$crate/icons/radium.png" "$dst"
-    else
-      sips -Z "$((size * scale))" "$crate/icons/radium.png" --out "$dst" >/dev/null
-    fi
-  done
-done
-iconutil -c icns "$build/Radium.iconset" -o "$resources/Radium.icns"
+# Distinguish the transparent artwork from the old cached icon resource.
+cp "$crate/icons/Radium.icns" "$resources/RadiumRounded.icns"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -93,7 +81,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleName</key><string>$name</string>
 <key>CFBundleDisplayName</key><string>$name</string>
 <key>CFBundleExecutable</key><string>$exe</string>
-<key>CFBundleIconFile</key><string>Radium.icns</string>
+<key>CFBundleIconFile</key><string>RadiumRounded.icns</string>
 <key>CFBundleIdentifier</key><string>$identifier</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>$build_number</string>

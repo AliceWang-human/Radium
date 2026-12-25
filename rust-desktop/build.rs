@@ -16,6 +16,7 @@ fn main() {
         "AppKit",
         "CoreImage",
         "CoreGraphics",
+        "CoreServices",
         "ServiceManagement",
         "UniformTypeIdentifiers",
     ] {

@@ -3,6 +3,95 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #ifdef BARIUM_NETWORK
+#import <CoreServices/CoreServices.h>
+
+// An NSDockTile view covers the running app only. Refresh this installation's
+// system registration as well, including a same-version reinstall at a new inode.
+void radium_refresh_installed_icon(void) {
+    NSBundle *bundle = NSBundle.mainBundle;
+    NSURL *url = bundle.bundleURL;
+    if (![url.path isEqualToString:@"/Applications/Radium.app"]) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:url.path error:NULL];
+        NSString *build = [bundle objectForInfoDictionaryKey:@"CFBundleVersion"];
+        NSString *name = [bundle objectForInfoDictionaryKey:@"CFBundleIconFile"];
+        if (!attrs || !build.length || !name.length) return;
+        NSArray *stamp = @[build, name, @(attrs.fileSystemNumber), @(attrs.fileSystemFileNumber)];
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        NSString *key = @"RadiumRegisteredAppIcon";
+        if ([[defaults arrayForKey:key] isEqualToArray:stamp]) return;
+        if (LSRegisterURL((__bridge CFURLRef)url, true) != noErr) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [NSWorkspace.sharedWorkspace noteFileSystemChanged:url.path];
+            [defaults setObject:stamp forKey:key];
+        });
+    });
+}
+
+// Paint both states from this bundle. After an in-place upgrade the Dock
+// may keep the old square artwork even though Finder shows the new ICNS.
+@interface RadiumDockTile : NSView
+@property (nonatomic, strong) NSImage *artwork;
+@property (nonatomic) BOOL connected;
+@end
+
+@implementation RadiumDockTile
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSRect bounds = self.bounds;
+    [self.artwork drawInRect:bounds fromRect:NSZeroRect
+                  operation:NSCompositingOperationCopy fraction:1];
+    if (!self.connected) return;
+    CGFloat side = MIN(NSWidth(bounds), NSHeight(bounds));
+    CGFloat diameter = side * 0.235;
+    NSRect ring = NSMakeRect(NSMaxX(bounds) - side * 0.292, NSMinY(bounds) + side * 0.057,
+                             diameter, diameter);
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *shadow = [NSShadow new];
+    shadow.shadowColor = [NSColor colorWithWhite:0 alpha:0.32];
+    shadow.shadowBlurRadius = side * 0.035;
+    shadow.shadowOffset = NSMakeSize(0, -side * 0.012);
+    [shadow set];
+    [NSColor.whiteColor setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:ring] fill];
+    [NSGraphicsContext restoreGraphicsState];
+    [[NSColor colorWithSRGBRed:0.07 green:0.77 blue:0.32 alpha:1] setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(ring, side * 0.026, side * 0.026)] fill];
+}
+@end
+
+// Initial setup and subsequent core transitions share the main queue.
+void radium_dock_connected(bool connected) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSDockTile *tile = NSApp.dockTile;
+        RadiumDockTile *view = (RadiumDockTile *)tile.contentView;
+        if (![view isKindOfClass:RadiumDockTile.class]) {
+            NSBundle *bundle = NSBundle.mainBundle;
+            NSString *name = [bundle objectForInfoDictionaryKey:@"CFBundleIconFile"];
+            NSURL *url = name.length ? [bundle URLForResource:name withExtension:nil] : nil;
+            NSImage *icon = url ? [[NSImage alloc] initWithContentsOfURL:url] : nil;
+            if (icon.isValid) NSApp.applicationIconImage = icon;
+            view = [[RadiumDockTile alloc] initWithFrame:(NSRect){NSZeroPoint, tile.size}];
+            view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            view.artwork = icon.isValid ? icon : NSApp.applicationIconImage;
+            tile.contentView = view;
+        }
+        view.connected = connected;
+        [tile display];
+    });
+}
+
+// Hand the tile back to AppKit only after shutdown succeeds. In particular,
+// never leave the last connected rendering as our final application icon.
+void radium_restore_dock_icon(void) {
+    if (!NSThread.isMainThread) return;
+    NSDockTile *tile = NSApp.dockTile;
+    if (![tile.contentView isKindOfClass:RadiumDockTile.class]) return;
+    tile.contentView = nil;
+    NSApp.applicationIconImage = nil;
+    [tile display];
+}
+
 bool confirm_update(const char *version) {
     @autoreleasepool {
         NSAlert *dialog = [NSAlert new];
@@ -129,6 +218,23 @@ int lab_action(int action, const char *value) {
 }
 
 #ifdef BARIUM_NETWORK
+void radium_install_location_notice(void) {
+    @autoreleasepool {
+        NSString *locale = NSLocale.preferredLanguages.firstObject.lowercaseString;
+        BOOL zh = [locale hasPrefix:@"zh"];
+        BOOL trad = [locale hasPrefix:@"zh-hant"] || [locale hasPrefix:@"zh-tw"] || [locale hasPrefix:@"zh-hk"];
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = trad ? @"請先安裝 Radium" : zh ? @"请先安装 Radium" : @"Install Radium first";
+        alert.informativeText = trad ?
+            @"請將 Radium 拖到系統的「應用程式」資料夾，再從 /Applications/Radium.app 開啟。" : zh ?
+            @"请将 Radium 拖到系统的“应用程序”文件夹，再从 /Applications/Radium.app 打开。" :
+            @"Drag Radium to the system Applications folder, then open /Applications/Radium.app.";
+        [alert addButtonWithTitle:zh ? @"退出" : @"Quit"];
+        [NSApp activateIgnoringOtherApps:YES];
+        [alert runModal];
+    }
+}
+
 bool network_notice(void) {
     @autoreleasepool {
         NSURL *file = [NSBundle.mainBundle URLForResource:@"network-notice" withExtension:@"json"];

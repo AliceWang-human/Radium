@@ -35,7 +35,7 @@ import {
 } from '@/store/useAppStore'
 import { macText } from '@/utils/macAccess'
 import { formatBytes, formatRelativeDate } from '@/utils/format'
-import type { ProxyGroup } from '@shared/types'
+import { manualDestination, type ProxyGroup } from '@shared/types'
 
 export const ProfilesPage: React.FC = () => {
   const [share,setShare] = useState<ShareTarget | null>(null)
@@ -49,6 +49,8 @@ export const ProfilesPage: React.FC = () => {
   const addSubscription = useAppStore((s) => s.addSubscription)
   const importRawFullConfig = useAppStore((s) => s.importRawFullConfig)
   const refreshSubscription = useAppStore((s) => s.refreshSubscription)
+  const progress = useAppStore(s => s.refreshProgress)
+  const stopRefresh = useAppStore(s => s.stopRefresh)
   const refreshAllSubscriptions = useAppStore((s) => s.refreshAllSubscriptions)
   const saveGroup = useAppStore((s) => s.saveGroup)
   const deleteGroup = useAppStore((s) => s.deleteGroup)
@@ -58,6 +60,7 @@ export const ProfilesPage: React.FC = () => {
   const setTab = useAppStore((s) => s.setTab)
   const toast = useAppStore((s) => s.toast)
 
+  const localTarget = manualDestination(groups,profiles,settings)
   const strings = resolveStrings(settings?.language || 'ZH_CN')
   const isDirectMode = settings?.outboundMode === 'DIRECT'
   const activeGroupId = resolveActiveGroupId(groups, profiles, settings)
@@ -155,7 +158,7 @@ export const ProfilesPage: React.FC = () => {
             'success'
           )
         } else {
-          const n = await importText(pasteRaw.trim(), 0, groupName.trim() || undefined)
+          const n = await importText(pasteRaw.trim(), groupName.trim() ? 0 : localTarget?.id || 0, groupName.trim() || undefined)
           toast(strings.importedNodes(n), 'success')
         }
       } else {
@@ -208,7 +211,7 @@ export const ProfilesPage: React.FC = () => {
       setReport((current) => current && updateRefreshRows(current, [{ groupId, status: 'success', count: n }]))
       toast(strings.subUpdatedMsg(n), 'success')
     } catch (err) {
-      const busy = String(err).includes('subscription is already refreshing')
+      const busy = /subscription_busy|subscription is already refreshing/.test(String(err))
       setReport((current) => current && updateRefreshRows(current, [{
         groupId, status: 'failed', reasonCode: busy ? 'busy' : 'failed'
       }]))
@@ -262,6 +265,9 @@ export const ProfilesPage: React.FC = () => {
         <div className="flex items-center gap-2">
           {window.hacbox.macShare && <PrismPillButton size="sm" glyph="Folder" onClick={()=>setConfigOpen(true)}>
             {t('完整配置','完整設定','Full configuration')}
+          </PrismPillButton>}
+          {progress && progress.total > 1 && <PrismPillButton size="sm" disabled={progress.stopping} onClick={stopRefresh}>
+            {progress.done}/{progress.total} · {t('本组后停止','此組後停止','Stop after current')}
           </PrismPillButton>}
           {hasSubs && (
             <PrismTopIconButton
@@ -327,7 +333,7 @@ export const ProfilesPage: React.FC = () => {
             const isActive = !isDirectMode && g.id === activeGroupId
             const used = Math.max(0, (g.uploadBytes || 0) + (g.downloadBytes || 0))
             const total = g.totalBytes || 0
-            const hasQuota = total > 0
+            const hasQuota = total > 0 && !!g.usageReported
             const ratio = hasQuota ? used / total : 0
             const remaining = hasQuota ? Math.max(0, total - used) : 0
             const isRefreshing = Boolean(refreshingIds[g.id])
@@ -505,7 +511,7 @@ export const ProfilesPage: React.FC = () => {
                     <div className="space-y-1">
                       <div className="flex items-center justify-between gap-2 text-[12.5px] hb-mono">
                         <span className="font-semibold truncate">
-                          {hasQuota
+                          {!g.usageReported ? t('用量未知','用量未知','Usage unknown') : hasQuota
                             ? `${strings.usedLabel} ${formatBytes(used)} / ${formatBytes(total)}`
                             : `${strings.usedLabel} ${formatBytes(used)}`}
                         </span>
@@ -515,7 +521,7 @@ export const ProfilesPage: React.FC = () => {
                             color: !hasQuota && isActive ? 'var(--hb-primary)' : 'var(--hb-text-muted)'
                           }}
                         >
-                          {hasQuota ? `${strings.remainingLabel} ${formatBytes(remaining)}` : strings.unlimitedTraffic}
+                          {hasQuota ? `${strings.remainingLabel} ${formatBytes(remaining)}` : total > 0 ? formatBytes(total) : g.quotaReported ? t('服务商返回额度 0','服務商回報額度 0','Reported quota 0') : t('额度未知','額度未知','Quota unknown')}
                         </span>
                       </div>
                       <div
@@ -523,7 +529,7 @@ export const ProfilesPage: React.FC = () => {
                         style={{ color: 'var(--hb-text-faint)' }}
                       >
                         <span className="truncate">
-                          {g.expireMs > 0 ? `${strings.expirePrefix}${formatRelativeDate(g.expireMs)}` : strings.neverExpire}
+                          {g.expireMs > 0 ? `${strings.expirePrefix}${formatRelativeDate(g.expireMs)}` : g.expiryReported ? t('服务商返回有效期 0','服務商回報有效期 0','Reported expiry 0') : t('有效期未知','有效期未知','Expiry unknown')}
                         </span>
                         <span className="shrink-0">
                           {g.lastUpdatedMs > 0 ? `${strings.updatedPrefix}${formatRelativeDate(g.lastUpdatedMs)}` : ''}
@@ -698,6 +704,9 @@ export const ProfilesPage: React.FC = () => {
                   onChange={setPasteRaw}
                   placeholder={strings.pasteNodesPlaceholder}
                 />
+                {(!policyGroupsEnabled || importMode === 'NODES_ONLY') && <p className="text-xs mt-2">
+                  {t('本地节点将导入','本機節點將匯入','Local nodes will go to')} {groupName.trim() || localTarget?.name || 'Local'}
+                </p>}
               </div>
               {policyGroupsEnabled && (
                 <div className="space-y-1.5">

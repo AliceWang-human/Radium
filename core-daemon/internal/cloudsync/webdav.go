@@ -3,6 +3,7 @@ package cloudsync
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -150,7 +151,22 @@ func WebDAVTest(ctx context.Context, client *http.Client, cfg WebDAVConfig) erro
 	return fmt.Errorf("WebDAV server returned HTTP %d", resp.StatusCode)
 }
 
-func WebDAVDownload(ctx context.Context, client *http.Client, cfg WebDAVConfig) ([]byte, error) {
+var ErrRemoteConflict = errors.New("sync_remote_conflict")
+var ErrNoValidator = errors.New("sync_no_etag")
+
+func StrongETag(tag string) bool {
+	if len(tag) < 2 || tag[0] != '"' || tag[len(tag)-1] != '"' {
+		return false
+	}
+	for i := 1; i < len(tag)-1; i++ {
+		if tag[i] < 0x21 || tag[i] == '"' || tag[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func WebDAVDownload(ctx context.Context, client *http.Client, cfg WebDAVConfig, validator ...*string) ([]byte, error) {
 	_, fileURL, err := webdavFileURL(cfg)
 	if err != nil {
 		return nil, err
@@ -178,10 +194,13 @@ func WebDAVDownload(ctx context.Context, client *http.Client, cfg WebDAVConfig) 
 	if len(raw) > 32<<20 {
 		return nil, fmt.Errorf("WebDAV document too large")
 	}
+	if err == nil && len(validator) > 0 && len(resp.Header.Values("ETag")) == 1 {
+		*validator[0] = strings.TrimSpace(resp.Header.Get("ETag"))
+	}
 	return raw, err
 }
 
-func WebDAVUpload(ctx context.Context, client *http.Client, cfg WebDAVConfig, data []byte) error {
+func WebDAVUpload(ctx context.Context, client *http.Client, cfg WebDAVConfig, data []byte, match ...string) error {
 	baseURL, fileURL, err := webdavFileURL(cfg)
 	if err != nil {
 		return err
@@ -192,6 +211,14 @@ func WebDAVUpload(ctx context.Context, client *http.Client, cfg WebDAVConfig, da
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, fileURL, bytes.NewReader(data))
 	if err != nil {
 		return err
+	}
+	if len(match) == 0 || match[0] == "" {
+		req.Header.Set("If-None-Match", "*")
+	} else {
+		if !StrongETag(match[0]) {
+			return ErrNoValidator
+		}
+		req.Header.Set("If-Match", match[0])
 	}
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	applyWebDAVAuth(req, cfg)
@@ -205,6 +232,9 @@ func WebDAVUpload(ctx context.Context, client *http.Client, cfg WebDAVConfig, da
 		return fmt.Errorf("WebDAV authentication failed (HTTP %d)", resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusPreconditionFailed || resp.StatusCode == http.StatusConflict {
+			return ErrRemoteConflict
+		}
 		return fmt.Errorf("WebDAV upload failed (HTTP %d)", resp.StatusCode)
 	}
 	return nil

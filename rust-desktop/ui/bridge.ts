@@ -463,7 +463,7 @@ async function start() {
   if (updatesEnabled) confirmOnRender(store, env.appVersion)
   if (env.test) {
     const { smoke } = await import('./smoke')
-    await smoke(store, route)
+    await smoke(store, route, network)
   }
 }
 void start().catch(() => {

@@ -23,7 +23,7 @@ def smoke(app):
         env = dict(HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
                    PATH="/usr/bin:/bin:/usr/sbin:/sbin")
         run = subprocess.run([binary, "--smoke-test"], env=env, stdout=subprocess.PIPE,
-                             text=True, timeout=65, check=True)
+                             text=True, timeout=240, check=True)
         result = json.loads(run.stdout)
         pid = result.pop("pid")
         if (type(pid) is not int or pid <= 0 or

@@ -156,6 +156,10 @@ func (s *Server) macBackupRPC(method string, params json.RawMessage) (any, error
 		if err != nil {
 			return nil, errBackupFailed
 		}
+		raw, err = s.attachRuleFiles(raw)
+		if err != nil {
+			return nil, err
+		}
 		sealed, err := sealBackup(raw, p.Password)
 		if err != nil {
 			return nil, err
@@ -173,13 +177,24 @@ func (s *Server) macBackupRPC(method string, params json.RawMessage) (any, error
 	if err := view.ImportBackupJSON(plain); err != nil {
 		return nil, errBackupInvalid
 	}
+	var extra struct {
+		Files map[string]cloudsync.RuleFile `json:"ruleFiles"`
+	}
+	if json.Unmarshal([]byte(plain), &extra) != nil {
+		return nil, errBackupInvalid
+	}
+	plan, err := s.planRuleRestore(view.CustomRuleSets(), view.Rules(), extra.Files)
+	if err != nil {
+		return nil, err
+	}
 	if method == "backup/preview" {
 		return map[string]any{
-			"encrypted": encrypted, "profiles": len(view.Profiles()), "groups": len(view.Groups()),
+			"ruleDependencies": plan.dependencies,
+			"encrypted":        encrypted, "profiles": len(view.Profiles()), "groups": len(view.Groups()),
 			"rules": len(view.Rules()), "policyGroups": len(view.PolicyGroups()), "token": s.localPreview.issue(view, []byte(p.JSON)),
 		}, nil
 	}
-	return s.commitMacBackup(view, commit)
+	return s.commitMacBackup(view, commit, plan)
 }
 
 func (s *Server) macRestoreIdleLocked() bool {
@@ -189,8 +204,8 @@ func (s *Server) macRestoreIdleLocked() bool {
 
 // Neither backup path can stop, restart, reconfigure or take over a running core.
 // Do not automatically retry a conflict: the user approved one specific revision.
-func (s *Server) commitMacBackup(view *store.Store, commit func() error) (model.StateSnapshot, error) {
-	err := func() error {
+func (s *Server) commitMacBackup(view *store.Store, commit func() error, plan ruleRestore) (model.StateSnapshot, error) {
+	err := func() (result error) {
 		s.settingsMu.Lock()
 		defer s.settingsMu.Unlock()
 		s.opMu.Lock()
@@ -201,6 +216,15 @@ func (s *Server) commitMacBackup(view *store.Store, commit func() error) (model.
 		if !s.store.StageCurrent(view) {
 			return errBackupStale
 		}
+		undoFiles, err := plan.install(s.rules)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if result != nil && undoFiles() != nil {
+				result = errBackupFailed
+			}
+		}()
 		if len(view.Profiles()) == 0 && !strings.EqualFold(view.Settings().OutboundMode, "DIRECT") {
 			// A pristine installation can recover a rules-only or empty backup.
 			// Never replace usable proxy nodes with a non-runnable configuration.
@@ -313,6 +337,14 @@ func (s *Server) processMacRemoteBackup(raw []byte, view *store.Store, commit fu
 	if err != nil || validateMacCloudPayload(payload) != nil {
 		return nil, errBackupInvalid
 	}
+	entries := payload.CustomRuleSets
+	if entries == nil {
+		entries = view.CustomRuleSets()
+	}
+	plan, err := s.planRuleRestore(entries, payload.Rules, payload.RuleFiles)
+	if err != nil {
+		return nil, err
+	}
 	if !pulling {
 		meta, err := cloudsync.ParseRemoteMeta(raw)
 		if err != nil {
@@ -320,6 +352,7 @@ func (s *Server) processMacRemoteBackup(raw []byte, view *store.Store, commit fu
 		}
 		meta.GroupCount, meta.ProfileCount, meta.RuleCount = len(payload.Groups), len(payload.Profiles), len(payload.Rules)
 		meta.DeviceName, meta.UpdatedAtMs, meta.Platform = payload.DeviceName, payload.UpdatedAtMs, payload.Platform
+		meta.RuleDependencies = plan.dependencies
 		meta.Token = s.cloudPreview.issue(view, raw)
 		return meta, nil
 	}
@@ -327,7 +360,15 @@ func (s *Server) processMacRemoteBackup(raw []byte, view *store.Store, commit fu
 	if err := view.ReplaceSyncedDataWithRoutingProfiles(merged, payload.Groups, payload.Profiles, payload.Rules, payload.PolicyGroups, payload.RoutingProfiles); err != nil {
 		return nil, errBackupInvalid
 	}
-	snap, err := s.commitMacBackup(view, commit)
+	for _, entry := range payload.CustomRuleSets {
+		if _, err := view.SaveCustomRuleSet(portableRuleEntry(entry)); err != nil {
+			return nil, errBackupInvalid
+		}
+	}
+	if err := view.RecordRemoteBase(syncTarget(st), remoteVersion(raw)); err != nil {
+		return nil, err
+	}
+	snap, err := s.commitMacBackup(view, commit, plan)
 	if err != nil {
 		return nil, err
 	}
@@ -335,7 +376,16 @@ func (s *Server) processMacRemoteBackup(raw []byte, view *store.Store, commit fu
 		"groupCount": len(payload.Groups), "profileCount": len(payload.Profiles), "ruleCount": len(payload.Rules)}, nil
 }
 
-func (s *Server) macSyncWriteRPC(method string) (any, error) {
+func remoteVersion(raw []byte) string {
+	hash := sha256.Sum256(raw)
+	return base64.RawURLEncoding.EncodeToString(hash[:])
+}
+func syncTarget(st model.AppSettings) string {
+	fields, _ := json.Marshal([]string{st.WebdavUrl, st.WebdavUsername, st.SyncFileName})
+	return remoteVersion(fields)
+}
+
+func (s *Server) macSyncWriteRPC(method string, raw json.RawMessage) (any, error) {
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
 	if method == "sync/test" {
@@ -348,7 +398,16 @@ func (s *Server) macSyncWriteRPC(method string) (any, error) {
 	if strings.TrimSpace(s.store.Settings().SyncEncryptionPassword) == "" {
 		return nil, errBackupPassword
 	}
-	result, err := s.handleSyncPush()
+	var p struct {
+		Token string `json:"token"`
+	}
+	if len(raw) > 0 && json.Unmarshal(raw, &p) != nil {
+		return nil, errBackupStale
+	}
+	result, err := s.handleSyncPush(p.Token)
+	if errors.Is(err, cloudsync.ErrRemoteConflict) || errors.Is(err, cloudsync.ErrNoValidator) || errors.Is(err, errBackupStale) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, errors.New("encrypted WebDAV backup failed")
 	}

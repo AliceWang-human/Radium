@@ -44,6 +44,8 @@ function fixture(appName = 'Barium') {
     modules['@/utils/' + name] = modules['@/components/../utils/' + name]
   }
   const Notes = load('ReleaseNotesMarkdown')
+  modules['@/assets/Radium_512x512.png'] = 'Radium_512x512.png'
+  load('RadiumAnimatedIcon')
   const Dialog = load('StartupUpdateDialog')
   return {
     opened, links,
@@ -119,6 +121,13 @@ test('the startup dialog scrolls through the same rendered notes beyond line 12 
   assert.match(html, /max-h-\[176px\] overflow-y-auto/)
   assert.match(html, /<h2[^>]*>安装说明<\/h2>/)
   assert.match(startup('  \r\n '), /暂无说明/)
+})
+
+test('Radium update prompt keeps decorative motion and leaves the connection dot to the Dock', () => {
+  const { startup } = fixture('Radium')
+  assert.match(startup('', 'EN'), /radium-halo.*radium-logo.*radium-artwork.*Radium_512x512.png.*radium-ink.*radium-wave/)
+  assert.doesNotMatch(startup('', 'EN'), /radium-(status-dot|orbit|rim)/)
+  assert.doesNotMatch(fixture().startup('', 'EN'), /radium-icon-wrapper/)
 })
 
 test('Radium startup prompt never mixes release translations', () => {

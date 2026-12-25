@@ -12,7 +12,7 @@ import {
   PrismTextField
 } from '@/prism/PrismKit'
 import { useAppStore } from '@/store/useAppStore'
-import { isMacDesktop } from '@/utils/identity'
+import { isMacDesktop, isRustNetworkLab } from '@/utils/identity'
 import type { AppSettings, ControllerEndpoint, ExternalControllerSettings } from '@shared/types'
 
 const defaultPanel = 'https://d.metacubex.one'
@@ -412,7 +412,13 @@ const ApiSection: React.FC<{
               onClick={() => edit('secret')}
             />
             <PrismHairlineDivider startIndent={18} />
-            {native ? (
+            {native && isRustNetworkLab ? (
+              <p className="p-4 text-sm" role="note">
+                {settings.language === 'EN' ? 'Embedded dashboard unavailable in this build. Use Connections or the native API.'
+                  : settings.language === 'ZH_TW' ? '此版本不支援內嵌面板，請使用連線頁或原生 API。'
+                    : '此版本不支持内嵌面板，请使用连接页或原生 API。'}
+              </p>
+            ) : native ? (
               <PrismSwitchRow
                 title={strings.controllerNativePanel}
                 checked={control.native.dashboard}

@@ -470,7 +470,7 @@ export const PolicyGroupsPanel: React.FC<{
   timeoutLabel: string
   onSelectOutbound: (groupTag: string, targetTag: string) => void
   onTestGroup: (groupTag: string) => void
-  onApplyTemplate: () => void
+  onApplyTemplate?: () => void
   onCreateGroup: () => void
   onEditGroup: (g: PolicyGroup) => void
   onDeleteGroup: (g: PolicyGroup) => void
@@ -555,9 +555,9 @@ export const PolicyGroupsPanel: React.FC<{
           {isEnglish ? 'No Policy Groups' : '暂无策略组'}
         </div>
         <div className="flex justify-center gap-2.5">
-          <PrismPillButton variant="primary" glyph="Route" onClick={onApplyTemplate}>
+          {onApplyTemplate && <PrismPillButton variant="primary" glyph="Route" onClick={onApplyTemplate}>
             {isEnglish ? 'Use Preset' : '启用默认模板'}
-          </PrismPillButton>
+          </PrismPillButton>}
           <PrismPillButton glyph="Add" onClick={onCreateGroup}>
             {isEnglish ? 'New Group' : '新建策略组'}
           </PrismPillButton>

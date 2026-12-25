@@ -85,7 +85,13 @@ func subscriptionReply(result any, err error) (any, error) {
 	}
 	// The underlying errors can include a full subscription URL or server
 	// response. Only fixed labels may be shown or logged by the desktop.
-	if err != nil && !errors.Is(err, errAlreadyRefreshing) {
+	if errors.Is(err, errAlreadyRefreshing) {
+		return nil, errors.New("subscription_busy")
+	}
+	if err != nil && strings.Contains(err.Error(), "subscription_policy_conflict") {
+		return nil, errors.New("subscription_policy_conflict")
+	}
+	if err != nil {
 		for _, label := range []string{
 			"mac_keychain_unavailable", "mac_keychain_missing", "mac_state_invalid", "mac_state_busy", "mac_state_write_failed",
 			"mac_proxy_restore_failed", "mac_proxy_recovery_pending", "mac_tun_authorization_required",
@@ -93,10 +99,20 @@ func subscriptionReply(result any, err error) (any, error) {
 			"no valid proxy nodes", "context deadline exceeded", "timeout",
 		} {
 			if strings.Contains(err.Error(), label) {
+				switch label {
+				case "failed to reload running core":
+					return nil, errors.New("subscription_reload_failed")
+				case "existing configuration preserved", "existing nodes preserved":
+					return nil, errors.New("subscription_preserved")
+				case "no valid proxy nodes":
+					return nil, errors.New("subscription_empty")
+				case "context deadline exceeded", "timeout":
+					return nil, errors.New("subscription_timeout")
+				}
 				return nil, errors.New(label)
 			}
 		}
-		return nil, errors.New("subscription failed (" + subscription.ValidationReason(err.Error()) + ")")
+		return nil, errors.New("subscription_invalid")
 	}
 	return result, err
 }

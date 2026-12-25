@@ -335,6 +335,7 @@ func DownloadRaw(
 	ctx context.Context,
 	settings *model.AppSettings,
 	proxyDialer N.Dialer,
+	validator ...*string,
 ) ([]byte, error) {
 	if strings.TrimSpace(settings.WebdavUrl) == "" {
 		return nil, fmt.Errorf("configure a WebDAV server first")
@@ -346,10 +347,10 @@ func DownloadRaw(
 		FileName: settings.SyncFileName,
 	}
 	directClient := NewHTTPClient(nil, 20*time.Second)
-	raw, err := WebDAVDownload(ctx, directClient, cfg)
+	raw, err := WebDAVDownload(ctx, directClient, cfg, validator...)
 	if err != nil && !errors.Is(err, ErrRemoteNotFound) && proxyDialer != nil {
 		proxyClient := NewHTTPClient(proxyDialer, 25*time.Second)
-		if raw2, err2 := WebDAVDownload(ctx, proxyClient, cfg); err2 == nil || errors.Is(err2, ErrRemoteNotFound) {
+		if raw2, err2 := WebDAVDownload(ctx, proxyClient, cfg, validator...); err2 == nil || errors.Is(err2, ErrRemoteNotFound) {
 			return raw2, err2
 		}
 	}
@@ -361,6 +362,7 @@ func UploadRaw(
 	settings *model.AppSettings,
 	proxyDialer N.Dialer,
 	data []byte,
+	match ...string,
 ) error {
 	if strings.TrimSpace(settings.WebdavUrl) == "" {
 		return fmt.Errorf("configure a WebDAV server first")
@@ -372,10 +374,15 @@ func UploadRaw(
 		FileName: settings.SyncFileName,
 	}
 	directClient := NewHTTPClient(nil, 25*time.Second)
-	err := WebDAVUpload(ctx, directClient, cfg, data)
+	err := WebDAVUpload(ctx, directClient, cfg, data, match...)
+	if errors.Is(err, ErrRemoteConflict) || errors.Is(err, ErrNoValidator) {
+		return err
+	}
 	if err != nil && proxyDialer != nil {
 		proxyClient := NewHTTPClient(proxyDialer, 25*time.Second)
-		if err2 := WebDAVUpload(ctx, proxyClient, cfg, data); err2 == nil {
+		if err2 := WebDAVUpload(ctx, proxyClient, cfg, data, match...); errors.Is(err2, ErrRemoteConflict) || errors.Is(err2, ErrNoValidator) {
+			return err2
+		} else if err2 == nil {
 			return nil
 		}
 	}

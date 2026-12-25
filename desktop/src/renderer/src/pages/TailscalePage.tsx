@@ -267,7 +267,9 @@ export const TailscalePage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
     [peers, selectedPeerId]
   )
 
+  const pingGeneration = useRef(0)
   const handleOpenPeer = (peer: TailscalePeerStatus) => {
+    ++pingGeneration.current
     setSelectedPeerId(peer.stableId)
     setPingResult(null)
     setPingError('')
@@ -277,10 +279,12 @@ export const TailscalePage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
   const handlePingSelectedPeer = async () => {
     const ip = selectedPeer?.tailscaleIps?.[0]
     if (!ip || pinging) return
+    const generation = ++pingGeneration.current
     setPinging(true)
     setPingError('')
     try {
       const res = await pingTailscalePeer(ip, 8000)
+      if (generation !== pingGeneration.current) return
       if (res.error) {
         setPingResult(null)
         setPingError(res.error)
@@ -288,10 +292,11 @@ export const TailscalePage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
         setPingResult(res)
       }
     } catch (err) {
+      if (generation !== pingGeneration.current) return
       setPingResult(null)
       setPingError(String(err).includes('mac_probe_cancelled') ? '' : (err as Error).message)
     } finally {
-      setPinging(false)
+      if (generation === pingGeneration.current) setPinging(false)
     }
   }
 
@@ -771,7 +776,7 @@ export const TailscalePage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
       <PrismDialog
         open={Boolean(selectedPeer)}
         title={selectedPeer ? peerDisplayName(selectedPeer, tsStatus.magicDnsSuffix) : strings.tailscalePeerDetailTitle}
-        onClose={() => setSelectedPeerId(null)}
+        onClose={() => { ++pingGeneration.current; setSelectedPeerId(null) }}
         widthClass="max-w-md"
       >
         {selectedPeer && (

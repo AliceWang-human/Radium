@@ -174,6 +174,7 @@ export interface ProxyConfig {
 }
 
 export interface PolicyGroup {
+  userManaged?: boolean
   id: number
   tag: string
   type: 'selector' | 'urltest' | 'fallback' | string
@@ -206,6 +207,14 @@ export interface OutboundGroupSnapshot {
   delays?: Record<string, number>
 }
 
+export function manualDestination(groups: ProxyGroup[], profiles: ProxyProfile[], settings: AppSettings | null, requested = 0) {
+  for (const id of [requested, profiles.find(p => p.id === settings?.selectedProfileId)?.groupId, settings?.selectedGroupId]) {
+    const match = groups.find(group => group.id === id && group.type === 'MANUAL')
+    if (match) return match
+  }
+  return groups.find(group => group.type === 'MANUAL')
+}
+
 export type GroupType = 'MANUAL' | 'SUBSCRIPTION'
 
 export interface ProxyGroup {
@@ -220,6 +229,9 @@ export interface ProxyGroup {
   lastUpdatedMs: number
   uploadBytes: number
   downloadBytes: number
+  quotaReported?: boolean
+  expiryReported?: boolean
+  usageReported?: boolean
   totalBytes: number
   expireMs: number
   orderIndex: number
@@ -230,6 +242,7 @@ export interface ProxyGroup {
 }
 
 export interface ProxyProfile {
+  measurement?: { run?: string; at: number; reason?: string; lastSuccess?: number }
   id: number
   groupId: number
   name: string
@@ -453,6 +466,7 @@ export interface TailscalePingResult {
 }
 
 export interface CloudRemoteMeta {
+  ruleDependencies?: import('./mac-backup').RuleDependency[]
   token?: string
   exists: boolean
   encrypted: boolean
@@ -973,6 +987,9 @@ export function macGrantNeeded(edition: string | undefined, settings: AppSetting
 }
 
 export interface StateSnapshot {
+  configRevision?: number
+  undoToken?: string
+  undoKind?: string
   syncEncryptionPasswordSet?: boolean
   webdavPasswordSet?: boolean
   deferredSubscriptionIds?: number[]

@@ -408,45 +408,57 @@ func (m *RuleSetManager) DeleteLocalFile(tag string) error {
 	return nil
 }
 
+// Only expose the outcome of this run. Do not include source URLs, provider
+// responses or errors from an earlier attempt in the RPC result.
+type RuleSetUpdate struct {
+	Updated      int      `json:"updated"`
+	UpdatedTags  []string `json:"updatedTags"`
+	FailedTags   []string `json:"failedTags"`
+	SkippedTags  []string `json:"skippedTags"`
+	RetainedTags []string `json:"retainedTags"`
+}
+
 func (m *RuleSetManager) UpdateAll(
 	ctx context.Context,
 	source string,
 	proxyPort int,
 	customEntries ...model.RuleSetEntry,
-) (int, []model.RuleSetEntry, error) {
+) (RuleSetUpdate, []model.RuleSetEntry, error) {
+	out := RuleSetUpdate{UpdatedTags: []string{}, FailedTags: []string{}, SkippedTags: []string{}, RetainedTags: []string{}}
 	if err := os.MkdirAll(m.dataDir, 0o755); err != nil {
-		return 0, nil, err
+		return out, nil, err
 	}
-	updated := 0
-	for _, tag := range BundledRuleSetTags {
-		_, err := m.DownloadEntry(ctx, model.RuleSetEntry{
-			Tag:        tag,
-			SourceType: "BUNDLED",
-			Format:     "binary",
-		}, source, proxyPort)
-		if err == nil {
-			updated++
-		}
-	}
-	updatedCustom := make([]model.RuleSetEntry, 0, len(customEntries))
-	for _, entry := range customEntries {
-		if IsBundledRuleSetTag(entry.Tag) {
-			continue
-		}
-		res, err := m.DownloadEntry(ctx, entry, source, proxyPort)
-		if err == nil {
-			updated++
-			updatedCustom = append(updatedCustom, res)
+	update := func(entry model.RuleSetEntry) (model.RuleSetEntry, bool) {
+		attempted := ctx.Err() == nil
+		if !attempted {
+			out.SkippedTags = append(out.SkippedTags, entry.Tag)
 		} else {
-			failed := entry
-			failed.LastError = err.Error()
-			updatedCustom = append(updatedCustom, failed)
+			res, err := m.DownloadEntry(ctx, entry, source, proxyPort)
+			if err == nil {
+				out.Updated++
+				out.UpdatedTags = append(out.UpdatedTags, entry.Tag)
+				return res, true
+			}
+			out.FailedTags = append(out.FailedTags, entry.Tag)
+			entry.LastError = "update_failed"
+		}
+		if _, ready := m.LocalFileInfo(entry.Tag, entry.Format); ready {
+			out.RetainedTags = append(out.RetainedTags, entry.Tag)
+		}
+		return entry, attempted
+	}
+	for _, tag := range BundledRuleSetTags {
+		update(model.RuleSetEntry{Tag: tag, SourceType: "BUNDLED", Format: "binary"})
+	}
+	custom := make([]model.RuleSetEntry, 0, len(customEntries))
+	for _, entry := range customEntries {
+		if !IsBundledRuleSetTag(entry.Tag) {
+			if res, attempted := update(entry); attempted {
+				custom = append(custom, res)
+			}
 		}
 	}
-	if updated == 0 {
-		return 0, updatedCustom, fmt.Errorf("failed to download any rule-set")
-	}
-	return updated, updatedCustom, nil
+	return out, custom, nil
 }
 
 func (m *RuleSetManager) newHTTPClient(proxyPort int) *http.Client {

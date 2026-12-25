@@ -11,16 +11,18 @@ export function subscriptionFailure(err: unknown, action: 'import' | 'refresh', 
   const message = String(err)
   const stateError = macStateError(message, language)
   if (stateError) return stateError
-  if (message.includes('existing configuration preserved') || message.includes('existing nodes preserved')) {
+  if (message.includes('subscription_policy_conflict')) return t('策略组与本地组重名，请重命名本地组后重试。', '策略群組與本機群組同名，請重新命名後重試。', 'Rename the conflicting local policy group and retry.')
+  if (message.includes('subscription_busy')) return t('该订阅正在更新。', '該訂閱正在更新。', 'This subscription is busy.')
+  if (message.includes('subscription_preserved') || message.includes('existing configuration preserved') || message.includes('existing nodes preserved')) {
     return t('无法应用新订阅，已保留原配置。', '無法套用新訂閱，已保留原設定。', 'Cannot apply this subscription. The previous configuration was kept.')
   }
-  if (message.includes('failed to reload running core')) {
+  if (message.includes('subscription_reload_failed') || message.includes('failed to reload running core')) {
     return t('订阅已保存，运行中的内核重载失败。', '訂閱已儲存，執行中的核心重新載入失敗。', 'Subscription saved. The running core could not reload it.')
   }
-  if (/context deadline exceeded|timed? ?out/i.test(message)) {
+  if (/subscription_timeout|context deadline exceeded|timed? ?out/i.test(message)) {
     return t('订阅请求超时，请检查链接或网络。', '訂閱請求逾時，請檢查連結或網路。', 'Request timed out. Check your subscription URL or network.')
   }
-  if (message.includes('no valid proxy nodes')) {
+  if (message.includes('subscription_empty') || message.includes('no valid proxy nodes')) {
     return t('未找到有效节点，请检查订阅内容。', '未找到有效節點，請檢查訂閱內容。', 'No valid nodes found. Check the subscription content.')
   }
   return action === 'refresh'
@@ -144,6 +146,7 @@ function rowMessage(row: RefreshRow, language: AppLanguage) {
   if (row.status === 'success') return resolveStrings(language).subUpdatedMsg(row.count ?? 0)
   switch (row.reasonCode) {
     case 'missingURL': return t('已跳过，缺少订阅链接', '已跳過，缺少訂閱連結', 'Skipped, missing subscription URL')
+    case 'cancelled': return t('已停止，未刷新', '已停止，未更新', 'Stopped before refresh')
     case 'unavailable': return t('已跳过，订阅已移除', '已跳過，訂閱已移除', 'Skipped, subscription removed')
     case 'busy': return t('繁忙，正在更新', '忙碌中，正在更新', 'Busy, update already in progress')
     case 'blocked': return t('配置不兼容，已阻止更新', '設定不相容，已阻止更新', 'Blocked, incompatible configuration')

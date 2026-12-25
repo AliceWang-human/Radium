@@ -10,8 +10,63 @@ async function until(condition: () => boolean) {
   await new Promise<void>(ok => requestAnimationFrame(() => requestAnimationFrame(() => ok())))
 }
 
+// The smoke host disables the updater. Supply local renderer state only,
+// without an update source, a live session or a change to persisted settings.
+async function checkUpdateIcon(store: typeof useAppStore) {
+  const { updateState, updateTab, meta, subPage } = store.getState()
+  const wrapper = '.radium-update-hero .radium-icon-wrapper'
+  const artwork = () => document.querySelector<HTMLImageElement>(wrapper + ' .radium-artwork')
+  const motion = !matchMedia('(prefers-reduced-motion: reduce)').matches
+  function animated(selector: string) {
+    const el = document.querySelector(wrapper + ' ' + selector)
+    if (!el) throw new Error('missing ' + selector)
+    const style = getComputedStyle(el)
+    if (motion ? style.animationDuration !== '3s' || style.animationIterationCount !== 'infinite'
+      : style.animationName !== 'none') throw new Error('unexpected motion for ' + selector)
+    return el
+  }
+  try {
+    store.setState({ subPage: 'updates', updateTab: 'app', updateState: {
+      phase: 'IDLE', macAutomatic: false, currentVersion: meta?.appVersion ?? '', checkedAtMs: 0,
+      hasUpdate: false, release: null, downloadedBytes: 0, totalBytes: 0, speedBytesPerSec: 0,
+      readyFilePath: '', targetVersion: '', error: null
+    } })
+    await until(() => artwork()?.naturalWidth === 512 && (artwork()?.width ?? 0) > 0)
+    const clip = getComputedStyle(artwork()!).clipPath
+    if (!clip.startsWith('inset(10%') || !clip.includes('round')) throw new Error('square icon margin')
+    if (document.querySelector(wrapper + ' :is(.radium-status-dot, .radium-orbit)')) {
+      throw new Error('unexpected status dot or orbit')
+    }
+    const halo = animated('.radium-halo')
+    const logo = animated('.radium-logo')
+    const wave = animated('.radium-wave')
+    // Check actual WebKit frames with the proxy stopped, not just a CSS declaration.
+    if (motion) {
+      const ink = getComputedStyle(wave.parentElement!)
+      const mask = ink.getPropertyValue('-webkit-mask-image') || ink.maskImage
+      if (!mask.includes('radium-r-mask')) throw new Error('missing R mask')
+      const image = new Image()
+      image.src = mask.slice(4, -1).replace(/^["']|["']$/g, '')
+      await until(() => image.naturalWidth === 512 && wave.getBoundingClientRect().height > 0)
+      const opacity = () => Number(getComputedStyle(halo).opacity)
+      const width = logo.parentElement!.getBoundingClientRect().width
+      const scale = () => logo.getBoundingClientRect().width / width
+      const offset = () => new DOMMatrixReadOnly(getComputedStyle(wave).transform)
+      // The light crosses the letter diagonally during the bright plateau.
+      await until(() => opacity() < .2 && scale() < .98)
+      await until(() => opacity() > .7 && scale() > 1.05 && offset().e < -5 && offset().f < -3)
+      await until(() => opacity() > .7 && scale() > 1.05 && offset().e > 5 && offset().f > 3)
+      await until(() => opacity() < .05 && Math.abs(scale() - 1) < .01)
+    } else if (halo.getBoundingClientRect().width || wave.getBoundingClientRect().width) {
+      throw new Error('decorative lights visible with reduced motion')
+    }
+  } finally {
+    store.setState({ subPage, updateState, updateTab })
+  }
+}
+
 // Activated only by the native smoke-test mode, with a disposable synthetic store.
-export async function smoke(store: typeof useAppStore, route: (item: string) => void) {
+export async function smoke(store: typeof useAppStore, route: (item: string) => void, network: boolean) {
   const api = window.hacbox
   await until(() => store.getState().ready && store.getState().profiles.length === 3)
   const first = await api.rpc<StateSnapshot>('state/get')
@@ -26,6 +81,7 @@ export async function smoke(store: typeof useAppStore, route: (item: string) => 
     })
     await window.__TAURI__.core.invoke('test_step', { page })
   }
+  if (network) await checkUpdateIcon(store)
   // A synthetic mutation must reach the actual renderer through stateSync,
   // independently of the return value of the RPC.
   const saved = await api.rpc<{ profile: { id: number } }>('profile/save', {

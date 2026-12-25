@@ -41,10 +41,11 @@ func NormalizeStoredUserAgent(raw string) string {
 }
 
 type SubscriptionUserInfo struct {
-	Upload   int64
-	Download int64
-	Total    int64
-	ExpireMs int64
+	HasTotal, HasExpire, HasUpload, HasDownload bool
+	Upload                                      int64
+	Download                                    int64
+	Total                                       int64
+	ExpireMs                                    int64
 }
 
 type SubscriptionFetchResult struct {
@@ -216,17 +217,21 @@ func ParseUserInfoHeader(raw string) SubscriptionUserInfo {
 			continue
 		}
 		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-		if err != nil {
+		if err != nil || n < 0 {
 			continue
 		}
 		switch strings.ToLower(strings.TrimSpace(k)) {
 		case "upload":
+			info.HasUpload = true
 			info.Upload = n
 		case "download":
+			info.HasDownload = true
 			info.Download = n
 		case "total":
+			info.HasTotal = true
 			info.Total = n
 		case "expire":
+			info.HasExpire = true
 			if n > 0 && n < 10_000_000_000 {
 				info.ExpireMs = n * 1000
 			} else {

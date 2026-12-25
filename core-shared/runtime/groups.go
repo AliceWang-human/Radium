@@ -594,11 +594,20 @@ func TestSingleOutbound(
 	if err == nil && delay > 0 {
 		ms = int(delay)
 	}
-	SetOutboundDelay(boxCtx, instance, tag, ms)
+	if parentCtx.Value(deferHistoryKey{}) == nil {
+		SetOutboundDelay(boxCtx, instance, tag, ms)
+	}
 	if err != nil {
 		return 0, true, err
 	}
 	return ms, true, nil
+}
+
+// RPCs may need to verify probe ownership before publishing history.
+type deferHistoryKey struct{}
+
+func WithDeferredHistory(ctx context.Context) context.Context {
+	return context.WithValue(ctx, deferHistoryKey{}, true)
 }
 
 type groupProbeURLsKey struct{}
@@ -760,7 +769,7 @@ func TestGroupWithOptions(
 			if err == nil && delay > 0 {
 				ms = int(delay)
 			}
-			if history != nil {
+			if history != nil && parentCtx.Value(deferHistoryKey{}) == nil {
 				if ms > 0 {
 					history.StoreURLTestHistory(leaf.tag, &adapter.URLTestHistory{
 						Time:  time.Now(),

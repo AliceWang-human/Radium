@@ -692,28 +692,83 @@ html.hb-tray-mode #root {
   --hb-glass-indicator: rgba(255, 255, 255, 0.17);
 }
 
-/* Radium folds once per visit. The seamless image replaces the facets at rest. */
-.radium-assembly { position:relative; display:block; width:96px; height:96px; pointer-events:none }
-.radium-assembly img { position:absolute; inset:0; width:100%; height:100%; user-select:none }
-.radium-assembly img:not(:first-child) { opacity:0 }
+/* The blue R and its white rounded tile occupy the middle 80% of both PNGs. */
+.radium-artwork { clip-path: inset(10% round 19%) }
+.radium-icon-wrapper {
+  --icon-size: 124px;
+  --pulse-duration: 3s;
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: var(--icon-size);
+  height: var(--icon-size);
+  margin-bottom: 10px;
+  pointer-events: none;
+}
+.radium-logo {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 1px 1px rgb(0 22 55 / 22%)) drop-shadow(0 3px 5px rgb(0 25 60 / 7%));
+}
+.radium-logo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+}
+.radium-halo, .radium-ink { display: none }
 @media (prefers-reduced-motion: no-preference) {
-  .radium-assembly img:first-child { animation:radium-reveal 1060ms both }
-  .radium-assembly img:not(:first-child) { animation:radium-fold 1040ms cubic-bezier(.21,.76,.21,1) both }
-  @keyframes radium-reveal { 0%,85% { opacity:0 } 100% {opacity:1} }
-  @keyframes radium-fold {
-    0% { opacity:0; transform:translate(var(--x),var(--y)) rotate(var(--turn)) scale(.7) }
-    32%,98% { opacity:1 }
-    76%,100% { transform:none }
-    100% { opacity:0 }
+  /* One three-second cycle. A small dip precedes the bloom, then the
+     highlight crosses the ink while the tile is at its largest. */
+  .radium-halo {
+    display: block;
+    position: absolute;
+    inset: 0;
+    border-radius: 36%;
+    background: #0073ff;
+    filter: blur(calc(var(--icon-size) * .135));
+    animation: radium-halo-pulse var(--pulse-duration) linear infinite;
   }
-  .radium-assembly img:nth-child(2) { --x:-26px; --y:-18px; --turn:-18deg }
-  .radium-assembly img:nth-child(3) { --x:16px; --y:-25px; --turn:18deg }
-  .radium-assembly img:nth-child(4) { --x:39px; --y:-14px; --turn:20deg }
-  .radium-assembly img:nth-child(5) { --x:34px; --y:12px; --turn:-20deg }
-  .radium-assembly img:nth-child(6) { --x:23px; --y:24px; --turn:13deg }
-  .radium-assembly img:nth-child(7) { --x:-17px; --y:28px; --turn:-22deg }
-  .radium-assembly img:nth-child(8) { --x:-32px; --y:12px; --turn:16deg }
-  .radium-assembly img:nth-child(9) { --x:-40px; --y:-10px; --turn:-24deg }
+  .radium-logo {
+    animation: radium-icon-breathe var(--pulse-duration) infinite;
+  }
+  .radium-ink {
+    display: block;
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    -webkit-mask: url('../assets/radium-r-mask.png') center / contain no-repeat;
+    mask: url('../assets/radium-r-mask.png') center / contain no-repeat;
+  }
+  .radium-wave {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(124deg, transparent 38%, #5ebaff42 43%, #83e9ffb8 50%,
+      #6dceff58 56%, transparent 62%);
+    animation: radium-wave var(--pulse-duration) linear infinite;
+  }
+  @keyframes radium-icon-breathe {
+    0%, 14%, 100% { transform: scale(1) }
+    26% { transform: scale(.955); animation-timing-function: ease-in-out }
+    51% { transform: scale(1.068) }
+    86% { transform: scale(1.078); animation-timing-function: ease-in-out }
+  }
+  @keyframes radium-halo-pulse {
+    0%, 20%, 100% { opacity: 0; transform: scale(.82) }
+    33% { opacity: .28; transform: scale(.92) }
+    43% { opacity: .65; transform: scale(1) }
+    56%, 82% { opacity: .83; transform: scale(1.06) }
+    93% { opacity: .48; transform: scale(1.02) }
+  }
+  @keyframes radium-wave {
+    0%, 43% { transform: translate(-39%, -27%) }
+    93%, 100% { transform: translate(39%, 27%) }
+  }
 }
 
 /* Barium's three glass volumes, anchored to the update pane in WebKit.
@@ -735,7 +790,10 @@ html.hb-tray-mode #root {
   text-align: center;
 }
 .radium-update-hero > * + * { margin-top: 16px }
-.radium-update-hero .radium-assembly { margin-bottom: 5px; width: 104px; height: 104px }
+.radium-update-hero .radium-icon-wrapper {
+  --icon-size: clamp(124px, 22vh, 185px);
+  margin-bottom: 0;
+}
 .radium-update-hero h2 { line-height: 1.55; margin-bottom: 2px }
 .radium-update-hero button:only-child { width: 100%; height: 46px; font-size: 15px; font-weight: 600 }
 .radium-update-actions > button { flex: 1 1 auto }
@@ -750,6 +808,6 @@ html.hb-tray-mode #root {
 }
 @media (max-height: 650px) {
   .radium-update-hero { padding-top: 2px }
-  .radium-update-hero .radium-assembly { width: 78px; height: 78px; margin-bottom: 0 }
+  .radium-icon-wrapper, .radium-update-hero .radium-icon-wrapper { --icon-size: 102px }
   .radium-update-hero > * + * { margin-top: 10px }
 }

@@ -379,11 +379,15 @@ impl MenuState {
 #[cfg(feature = "network")]
 fn status_icon(status: &str) -> tauri::image::Image<'static> {
     // AppKit scales the Retina artwork to the menu bar's logical size.
+    let logo = tauri::include_image!("icons/radium-tray@2x.png");
     if status == "RUNNING" {
-        tauri::include_image!("icons/radium-active@2x.png")
-    } else {
-        tauri::include_image!("icons/radium-idle@2x.png")
+        return logo;
     }
+    let mut idle = logo.rgba().to_vec();
+    for pixel in idle.as_chunks_mut::<4>().0 {
+        pixel[3] /= 2;
+    }
+    tauri::image::Image::new_owned(idle, logo.width(), logo.height())
 }
 
 #[tauri::command]

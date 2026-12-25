@@ -8,6 +8,7 @@ import { PrismGridRows } from '@/prism/PrismGridRows'
 import { PrismFluidGrid, PrismPageShell, PrismToolbar } from '@/prism/PrismLayout'
 import {
   PrismCard,
+  PrismConfirmDialog,
   PrismDialog,
   PrismHairlineDivider,
   PrismPillButton,
@@ -31,7 +32,7 @@ import { resolveActiveGroupId, useAppStore } from '@/store/useAppStore'
 import { protocolShortTag } from '@/utils/format'
 import { customConfigObject } from '@/utils/configInputs'
 import { macText } from '@/utils/macAccess'
-import { subscriptionRules, type PolicyGroup, type ProxyConfig, type ProxyProfile, type ProxyProtocol } from '@shared/types'
+import { manualDestination, subscriptionRules, type PolicyGroup, type ProxyConfig, type ProxyProfile, type ProxyProtocol } from '@shared/types'
 
 const PROTOCOLS: ProxyProtocol[] = [
   'VLESS',
@@ -109,6 +110,9 @@ export const ProxiesPage: React.FC = () => {
   const importText = useAppStore((s) => s.importText)
   const testProfiles = useAppStore((s) => s.testProfiles)
   const profileBatch = useAppStore((s) => s.profileBatch)
+  const run = useAppStore(s => s.latestProbeRun)
+  const retryIds = useAppStore(s => s.retryProfileIds)
+  const [cleanup, setCleanup] = useState<{group: number; run: string; revision?: number; rows: ProxyProfile[]} | null>(null)
   const cancelProfileTests = useAppStore((s) => s.cancelProfileTests)
   const clearLatencies = useAppStore((s) => s.clearLatencies)
   const deleteTimedOut = useAppStore((s) => s.deleteTimedOut)
@@ -120,7 +124,13 @@ export const ProxiesPage: React.FC = () => {
   const selectPolicyOutbound = useAppStore((s) => s.selectPolicyOutbound)
   const rules = useAppStore((s) => s.rules)
   const routingProfiles = useAppStore((s) => s.routingProfiles)
-  const saveRule = useAppStore((s) => s.saveRule)
+  const revision = useAppStore(s => s.configRevision)
+  const undoKind = useAppStore(s => s.undoKind)
+  const undo = useAppStore(s => s.undoChange)
+  const [template, setTemplate] = useState<{ revision?: number; names: string[] } | null>(null)
+  const previewTemplate = () => setTemplate({revision, names: policyGroups.filter(g => !g.originGroupId).map(g => g.tag)})
+  const editRevision = useRef<number | undefined>(undefined)
+  const committing = useRef(false)
   const testPolicyGroup = useAppStore((s) => s.testPolicyGroup)
   const viewingGroupId = useAppStore((s) => s.viewingGroupId)
   const setViewingGroupId = useAppStore((s) => s.setViewingGroupId)
@@ -146,7 +156,12 @@ export const ProxiesPage: React.FC = () => {
   const [qrOpen, setQrOpen] = useState(false)
   const [chainDialogOpen, setChainDialogOpen] = useState(false)
   const [editingChain, setEditingChain] = useState<ProxyProfile | null>(null)
-  const [editingPolicy, setEditingPolicy] = useState<PolicyGroup | null>(null)
+  const [editingPolicy, setPolicyDraft] = useState<PolicyGroup | null>(null)
+  const setEditingPolicy = (value: PolicyGroup | null) => {
+    if (committing.current) return
+    editRevision.current = revision
+    setPolicyDraft(value)
+  }
 
   const newEmptyPolicyGroup = (originGroupId = 0): PolicyGroup => ({
     id: 0,
@@ -179,6 +194,9 @@ export const ProxiesPage: React.FC = () => {
         ? activeOutboundGroupId
         : groups[0]?.id || 1
 
+  const destination = manualDestination(groups, profiles, settings, activeGroupId)
+  const destinationId = destination?.id || 0
+  const localName = destination?.name || 'Local'
   const isDirectMode = settings?.outboundMode === 'DIRECT'
 
   const filtered = useMemo(() => {
@@ -206,6 +224,8 @@ export const ProxiesPage: React.FC = () => {
   }, [profiles, activeGroupId, query, settings?.proxySortMode])
 
   const anyTesting = filtered.some((p) => testingIds[p.id])
+  const retry = filtered.filter(p => retryIds?.includes(p.id)).map(p => p.id)
+  const timedOut = filtered.filter(p => run && p.latencyMs === 0 && p.measurement?.run === run && p.measurement.reason === 'timeout')
   const anyPolicyTesting = Object.keys(testingGroupTags).length > 0
   const invalidCustomIds = useMemo(() => new Set(
     profiles.filter(p => p.config.protocol === 'CUSTOM' && !customConfigObject(p.config.rawSingBoxJson)).map(p => p.id)
@@ -278,7 +298,7 @@ export const ProxiesPage: React.FC = () => {
         toast(strings.clipboardEmpty, 'info')
         return
       }
-      const n = await importText(txt, activeGroupId)
+      const n = await importText(txt, destinationId)
       toast(strings.importedNodes(n), 'success')
     } catch (err) {
       toast((err as Error).message, 'error')
@@ -330,18 +350,21 @@ export const ProxiesPage: React.FC = () => {
       title={strings.navProxies}
       actions={
         <div className="flex items-center gap-2">
+          {(undoKind === 'timeouts' || undoKind === 'policies') && <PrismPillButton size="sm" onClick={() => void undo()}>
+            {t('撤销上次操作','復原上次操作','Undo last change')}
+          </PrismPillButton>}
           {window.hacbox.macShare && <PrismPillButton glyph="Export" size="sm"
             disabled={!groups.some(g=>g.id===activeGroupId)} onClick={()=>setShare({groupId: activeGroupId})}>
             {t('分享','分享','Share')}
           </PrismPillButton>}
           <PrismTopIconButton
             glyph="QrCode"
-            title={strings.importQrCode}
+            title={strings.importQrCode + ' · ' + localName}
             onClick={() => setQrOpen(true)}
           />
           <PrismTopIconButton
             glyph="Clipboard"
-            title={strings.importClipboard}
+            title={strings.importClipboard + ' · ' + localName}
             onClick={() => void handleImportClipboard()}
           />
           <PrismTopIconButton
@@ -349,7 +372,7 @@ export const ProxiesPage: React.FC = () => {
             title={viewMode === 'POLICY' ? (isEnglish ? 'New Policy Group' : '新建策略组') : strings.addNode}
             onClick={() => {
               if (viewMode === 'POLICY') setEditingPolicy(newEmptyPolicyGroup(viewingPolicyOriginId))
-              else setEditing(emptyProfile(activeGroupId))
+              else setEditing(emptyProfile(destinationId))
             }}
           />
           <PrismTopIconButton
@@ -380,18 +403,19 @@ export const ProxiesPage: React.FC = () => {
                     {
                       label: strings.addNode,
                       glyph: 'Edit',
-                      onClick: () => setEditing(emptyProfile(activeGroupId))
+                      onClick: () => setEditing(emptyProfile(destinationId))
                     },
                     {
                       label: isEnglish ? 'Hide Leading Emoji' : '净化组名 Emoji',
                       glyph: stripEmojis ? 'Check' : undefined,
                       onClick: () => void updateSettings({ stripGroupEmojis: !stripEmojis }, false)
                     },
-                    {
-                      label: isEnglish ? 'Reset Preset' : '恢复默认模板',
-                      glyph: 'Sync',
-                      onClick: () => void applyPolicyTemplate()
-                    }
+                    ...(viewingSubEntity?.importMode === 'FULL_CONFIG' ? [] : [{
+                      label: t('重置全局策略组','重設全域策略群組','Reset global groups'),
+                      glyph: 'Sync' as const,
+                      danger: true,
+                      onClick: previewTemplate
+                    }])
                   ]
                 : [
                     {
@@ -432,18 +456,20 @@ export const ProxiesPage: React.FC = () => {
                       label: strings.deleteTimedOutNodes,
                       glyph: 'Delete',
                       danger: true,
-                      onClick: async () => {
-                        try {
-                          const n = await deleteTimedOut(activeGroupId)
-                          toast(strings.deletedTimedOut(n), 'info')
-                        } catch (err) {
-                          toast((err as Error).message, 'error')
+                      onClick: () => {
+                        if (!run || !timedOut.length || anyTesting) {
+                          toast(t('本次测速中没有可清理的超时节点', '本次測速中沒有可清理的逾時節點', 'No confirmed timeouts in the current test'), 'info')
+                          return
                         }
+                        setCleanup({group: activeGroupId, run, revision, rows: timedOut})
                       }
                     }
                   ]
             }
           />
+          {retry.length > 0 && !profileBatch && <PrismPillButton size="sm" onClick={() => void testProfiles(retry)}>
+            {t('重试未完成项','重試未完成項','Retry unfinished')} ({retry.length})
+          </PrismPillButton>}
           {profileBatch ? (
             <PrismPillButton
               size="sm"
@@ -560,7 +586,7 @@ export const ProxiesPage: React.FC = () => {
               void testProfiles(filtered.map((p) => p.id))
             }
           }}
-          onApplyTemplate={() => void applyPolicyTemplate()}
+          onApplyTemplate={viewingSubEntity?.importMode === 'FULL_CONFIG' ? undefined : previewTemplate}
           onCreateGroup={() => setEditingPolicy(newEmptyPolicyGroup(viewingPolicyOriginId))}
           onEditGroup={(g) => setEditingPolicy(g)}
           onDeleteGroup={(g) => void deletePolicyGroup(g.id)}
@@ -589,7 +615,7 @@ export const ProxiesPage: React.FC = () => {
             <PrismPillButton glyph="QrCode" onClick={() => setQrOpen(true)}>
               {strings.importQrCode}
             </PrismPillButton>
-            <PrismPillButton glyph="Add" onClick={() => setEditing(emptyProfile(activeGroupId))}>
+            <PrismPillButton glyph="Add" onClick={() => setEditing(emptyProfile(destinationId))}>
               {strings.addNode}
             </PrismPillButton>
           </div>
@@ -746,7 +772,8 @@ export const ProxiesPage: React.FC = () => {
                         <QuietLatencySpan
                           latencyMs={p.latencyMs}
                           testing={Boolean(testingIds[p.id])}
-                          timeoutLabel={strings.timeout}
+                          timeoutLabel={p.measurement?.reason === 'timeout' ? strings.timeout : p.measurement?.reason === 'configuration'
+                            ? t('配置错误','設定錯誤','Invalid config') : p.measurement?.reason === 'failed' ? t('失败','失敗','Failed') : '--'}
                           fallback="--"
                         />
                       </button>
@@ -800,7 +827,7 @@ export const ProxiesPage: React.FC = () => {
       <ChainEditorDialog
         open={chainDialogOpen}
         initial={editingChain}
-        groupId={viewMode === 'POLICY' ? activeOutboundGroupId : activeGroupId}
+        groupId={destinationId}
         policyGroupsEnabled={policyGroupsEnabled}
         subscriptionGroups={groups}
         allProfiles={profiles}
@@ -828,8 +855,8 @@ export const ProxiesPage: React.FC = () => {
           const nextTag = g.tag.trim()
           const primary = scopedPolicyGroups[0]
           const isPrimary = Boolean(primary && (primary.id === g.id || primary.tag === prevTag || primary.tag === nextTag))
-          const ok = await savePolicyGroup(g)
-          if (!ok) return false
+          if (committing.current) return false
+          const bindings: {id: number; previous: string; target: string}[] = []
           const targetRef = `pg:${nextTag}`
           const boundSet = new Set(boundRuleIds)
           for (const r of editableRules) {
@@ -842,21 +869,47 @@ export const ProxiesPage: React.FC = () => {
               (Boolean(prevTag) && (curOb === `pg:${prevTag}` || curOb === prevTag))
             const shouldBind = boundSet.has(r.id)
             if (shouldBind && curOb !== targetRef && !isDefaultProxy) {
-              await saveRule({ ...r, outbound: targetRef })
+              bindings.push({id: r.id, previous: r.outbound, target: targetRef})
             } else if (!shouldBind && wasBound) {
-              await saveRule({ ...r, outbound: isPrimary ? 'direct' : 'proxy' })
+              bindings.push({id: r.id, previous: r.outbound, target: isPrimary ? 'direct' : 'proxy'})
             }
           }
-          return true
+          committing.current = true
+          try { return await savePolicyGroup(g, bindings, editRevision.current) }
+          finally { committing.current = false }
         }}
       />
+      {cleanup && <PrismConfirmDialog open destructive
+        title={strings.deleteTimedOutNodes + ' (' + cleanup.rows.length + ')'}
+        confirmText={strings.deleteTimedOutNodes} cancelText={strings.cancel}
+        onClose={() => setCleanup(null)}
+        onConfirm={async () => {
+          setCleanup(null)
+          try {
+            const n = await deleteTimedOut(cleanup.group, cleanup.rows.map(p => p.id), cleanup.run, cleanup.revision)
+            toast(strings.deletedTimedOut(n), 'info')
+          } catch (err) { toast((err as Error).message, 'error') }
+        }}>
+        <p>{t('仅删除本次测速中超时的可见节点。','僅移除本次測速中逾時的可見節點。','Remove only visible nodes that timed out in this test.')}</p>
+        <ul className="max-h-48 overflow-auto break-words">{cleanup.rows.map(p =>
+          <li key={p.id}>{p.name} · {new Date(p.measurement!.at).toLocaleTimeString()}
+            {p.measurement?.lastSuccess ? ' · ' + t('上次成功','上次成功','Last success') + ' ' + p.measurement.lastSuccess + ' ms' : ''}</li>)}</ul>
+      </PrismConfirmDialog>}
+      {template && <PrismConfirmDialog open destructive
+        title={t('重置全局策略组？','重設全域策略群組？','Reset global groups?')}
+        confirmText={strings.resetDefaults} cancelText={strings.cancel}
+        onClose={() => setTemplate(null)}
+        onConfirm={() => { setTemplate(null); void applyPolicyTemplate(template.revision) }}>
+        <p>{t('将替换以下全局组并更新关联的服务规则。订阅组保留。','將取代以下全域群組並更新關聯服務規則。訂閱群組保留。','Replace global groups and update service rules. Subscription groups are kept.')} ({template.names.length})</p>
+        <div className="max-h-40 overflow-auto break-words">{template.names.join(' · ')}</div>
+      </PrismConfirmDialog>}
       {share && <ShareDialog target={share} close={()=>setShare(null)} />}
       <QrImportDialog
         open={qrOpen}
         isEnglish={isEnglish}
         onClose={() => setQrOpen(false)}
         onDecoded={async (text) => {
-          const n = await importText(text, activeGroupId)
+          const n = await importText(text, destinationId)
           toast(strings.importedNodes(n), 'success')
         }}
       />

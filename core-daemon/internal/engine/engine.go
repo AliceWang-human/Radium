@@ -843,6 +843,9 @@ func (e *Engine) TestOutboundGroupStream(
 	inst := e.box
 	boxCtx := e.ctx
 	e.mu.Unlock()
+	if onResult != nil {
+		parentCtx = coreruntime.WithDeferredHistory(parentCtx)
+	}
 	return coreruntime.TestGroupWithOptions(parentCtx, boxCtx, inst, groupTag, testURL, timeoutMs, concurrency, onResult)
 }
 
@@ -855,7 +858,7 @@ func (e *Engine) TestSingleOutbound(parentCtx context.Context, outboundTag, test
 	inst := e.box
 	boxCtx := e.ctx
 	e.mu.Unlock()
-	return coreruntime.TestSingleOutbound(parentCtx, boxCtx, inst, outboundTag, testURL, timeoutMs)
+	return coreruntime.TestSingleOutbound(coreruntime.WithDeferredHistory(parentCtx), boxCtx, inst, outboundTag, testURL, timeoutMs)
 }
 
 func (e *Engine) SetOutboundDelay(outboundTag string, delayMs int) {

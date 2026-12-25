@@ -90,7 +90,7 @@ export interface SubscriptionRefreshReport {
   results?: {
     groupId: number
     status: 'success' | 'failed' | 'skipped'
-    reasonCode?: 'busy' | 'failed' | 'blocked' | 'confirmation' | 'missingURL' | 'unavailable'
+    reasonCode?: 'busy' | 'failed' | 'blocked' | 'confirmation' | 'missingURL' | 'unavailable' | 'cancelled'
     warnings?: string[]
     count?: number
   }[]
@@ -128,6 +128,10 @@ interface AppStoreState {
   rules: RoutingRule[]
   routingProfiles: RoutingProfile[]
   ruleSetEntries: RuleSetEntry[]
+  ruleSetUpdating: boolean
+  ruleSetListStale: boolean
+  ruleSetFailedTags: string[]
+  ruleSetSkippedTags: string[]
   ruleSetCatalog: CatalogRuleSet[]
   policyGroups: PolicyGroup[]
   runtimeGroups: OutboundGroupSnapshot[]
@@ -175,6 +179,12 @@ interface AppStoreState {
   goBack: () => void
   toast: (message: string, tone?: 'info' | 'success' | 'error') => void
   dismissToast: (id: number) => void
+  configRevision?: number
+  undoToken?: string
+  undoKind?: string
+  undoChange: () => Promise<void>
+  latestProbeRun?: string
+  retryProfileIds?: number[]
   applySnapshot: (snap: StateSnapshot) => void
   bootstrap: () => Promise<void>
   retryCore: () => Promise<void>
@@ -209,12 +219,14 @@ interface AppStoreState {
   refreshSubscription: (groupId: number, confirmed?: SubscriptionReview) => Promise<number | SubscriptionReview>
   saveGroup: (group: ProxyGroup, base?: ProxyGroup) => Promise<void>
   deleteGroup: (groupId: number) => Promise<void>
+  refreshProgress?: {done: number; total: number; stopping: boolean}
+  stopRefresh: () => void
   refreshAllSubscriptions: (groupIds?: number[]) => Promise<SubscriptionRefreshReport>
   clearLatencies: (groupId: number) => Promise<void>
   resetProfileTraffic: () => Promise<void>
   fetchTrafficStats: (range: TrafficRange) => Promise<TrafficStatsResponse>
   resetAllTrafficHistory: () => Promise<void>
-  deleteTimedOut: (groupId: number) => Promise<number>
+  deleteTimedOut: (groupId: number, profileIds: number[], run: string, revision?: number) => Promise<number>
   deduplicateProfiles: (groupId: number) => Promise<number>
   exportGroupLinks: (groupId: number) => Promise<{ links: string; exported: number; skipped: number }>
   refreshTailscaleStatus: () => Promise<TailscaleStatusSnapshot>
@@ -225,7 +237,7 @@ interface AppStoreState {
   cancelProfileTests: (probeId: number) => Promise<void>
   saveRule: (rule: RoutingRule) => Promise<void>
   deleteRule: (ruleId: number) => Promise<void>
-  resetDefaultRules: (profileId?: string) => Promise<void>
+  resetDefaultRules: (profileId?: string, revision?: number) => Promise<void>
   saveRoutingProfile: (profile: RoutingProfile, seedDefaultRules?: boolean) => Promise<RoutingProfile>
   duplicateRoutingProfile: (sourceId: string, name: string) => Promise<RoutingProfile>
   deleteRoutingProfile: (id: string) => Promise<void>
@@ -237,9 +249,9 @@ interface AppStoreState {
   deleteCustomRuleSet: (tag: string) => Promise<void>
   setFocusedPolicyGroupTag: (tag: string | null) => void
   setEgressTargetGroupTag: (tag: string | null) => void
-  savePolicyGroup: (group: PolicyGroup) => Promise<boolean>
+  savePolicyGroup: (group: PolicyGroup, bindings?: {id: number; previous: string; target: string}[], revision?: number) => Promise<boolean>
   deletePolicyGroup: (id: number) => Promise<void>
-  applyPolicyTemplate: () => Promise<boolean>
+  applyPolicyTemplate: (revision?: number) => Promise<boolean>
   selectPolicyOutbound: (groupTag: string, targetTag: string, subGroupId?: number) => Promise<void>
   testPolicyGroup: (groupTag: string) => Promise<void>
   refreshRuntimeGroups: () => Promise<void>
@@ -650,6 +662,9 @@ function clearEgressTimers(): void {
 // A node can be in a batch, a live policy group and an independent single
 // test at once. Only the owning request may clear its pending indicators.
 let probeSeq = Date.now() * 1000
+const latestResults = new Map<number, number>()
+let ruleSetRead = 0
+let lastProfileProbe = 0
 const pendingProbes = new Map<number, Set<number>>()
 function beginProbe(ids: number[]) {
   const id = ++probeSeq
@@ -737,6 +752,7 @@ async function requestSubscription(
   params: Record<string, unknown>,
   confirmed?: SubscriptionReview
 ): Promise<SubscriptionCounts | SubscriptionReview> {
+  const epoch = connectionEpoch
   if (confirmed?.blocked) throw new Error('Blocked subscription review')
   // Send only the identity of the preview actually shown to the user. A second
   // fetch can change the source while producing identical warning text.
@@ -747,6 +763,7 @@ async function requestSubscription(
     confirmedWarnings: confirmed.warnings,
     ...(confirmed.previewId ? { confirmedPreviewId: confirmed.previewId } : {})
   } : params)
+  if (epoch !== connectionEpoch) throw new Error('disconnected')
   if (res.blocked || res.needsConfirmation) {
     if (!res.warnings?.length) throw new Error('Missing subscription review')
     return {
@@ -770,6 +787,11 @@ async function requestSubscription(
   }
   return { count: res.count, pgCount: res.pgCount ?? 0, ruleCount: res.ruleCount ?? 0 }
 }
+
+const clearRuleSetStatus = (tag: string) => (prev: AppStoreState) => ({
+  ruleSetFailedTags: prev.ruleSetFailedTags.filter(item => item !== tag),
+  ruleSetSkippedTags: prev.ruleSetSkippedTags.filter(item => item !== tag)
+})
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
   ready: false,
@@ -802,6 +824,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   rules: [],
   routingProfiles: [],
   ruleSetEntries: [],
+  ruleSetUpdating: false,
+  ruleSetListStale: false,
+  ruleSetFailedTags: [],
+  ruleSetSkippedTags: [],
   ruleSetCatalog: [],
   policyGroups: [],
   runtimeGroups: [],
@@ -899,6 +925,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 
+  undoChange: async () => {
+    const { undoToken, coreDisconnected } = get()
+    if (!undoToken || coreDisconnected) return
+    const epoch = connectionEpoch
+    try {
+      const snap = await window.hacbox.rpc<StateSnapshot>('config/undo', {token: undoToken})
+      if (epoch === connectionEpoch) get().applySnapshot(snap)
+    } catch {
+      get().toast(macText(get().settings?.language)('无法撤销，请重新检查当前配置。','無法復原，請重新檢查目前設定。','Cannot undo. Check the current configuration.'), 'error')
+    }
+  },
+
   applySnapshot: (snap) => {
     if (!snapshotGuard.acceptSnapshot(snap)) {
       // If a newer event/coreState advanced statusRevision before the current connection's
@@ -928,6 +966,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({
       ready: true,
       coreDisconnected: false,
+      configRevision: snap.configRevision, undoToken: snap.undoToken, undoKind: snap.undoKind,
       macStateIssue: null,
       connectionEpoch,
       syncEncryptionPasswordSet: !!snap.syncEncryptionPasswordSet,
@@ -1091,12 +1130,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           snapshotGuard.reset()
           if (isMacDesktop) lastCommittedCoreSig = null
           pendingProbes.clear()
+          latestResults.clear()
           set((prev) => ({
             profileBatch: null,
             testingProfileIds: {},
             testingGroupTags: {},
             coreDisconnected: true,
             macStateIssue,
+            ruleSetUpdating: false, ruleSetListStale: true, ruleSetFailedTags: [], ruleSetSkippedTags: [],
+            refreshProgress: undefined, undoToken: undefined, undoKind: undefined, latestProbeRun: undefined, retryProfileIds: [],
             macNetworkAction: null,
             macServiceAction: null,
             macServiceIssue: null,
@@ -1127,17 +1169,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           coreDisconnectNotified = false
           // Keep coreDisconnected=true in store until the authoritative post-reconnect
           // snapshot/status lands so embedded surfaces never race ahead of main's guard.
-          set({ connectionEpoch, macNetworkAction: null })
+          set({ connectionEpoch, macNetworkAction: null, ruleSetUpdating: false, refreshProgress: undefined })
           // Actively hydrate the newly connected daemon's full state even if it stays idle.
           void scheduleSnapshotResync(get, connectionEpoch)
           if (logSubscriberCount > 0) {
             hydrateRecentLogs(set)
           }
         } else if (ev.method === 'event/urlTestResult') {
-          const res = ev.params as { profileId: number; latencyMs: number; probeId?: number }
+          const res = ev.params as { profileId: number; latencyMs: number; probeId?: number; measurement?: ProxyProfile['measurement'] }
           if (coreDisconnected) return
           if (res.probeId) {
             pendingProbes.get(res.probeId)?.delete(res.profileId)
+            if (res.probeId < (latestResults.get(res.profileId) ?? 0)) {
+              set({ testingProfileIds: testingProfiles() })
+              return
+            }
+            latestResults.set(res.profileId, res.probeId)
           } else {
             // A v1.0.5 core does not echo the request ID.
             for (const ids of pendingProbes.values()) ids.delete(res.profileId)
@@ -1167,7 +1214,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             return {
               testingProfileIds: nextTesting,
               profiles: prev.profiles.map((p) =>
-                p.id === res.profileId ? { ...p, latencyMs: res.latencyMs } : p
+                p.id === res.profileId ? { ...p, latencyMs: res.latencyMs, measurement: res.measurement } : p
               ),
               ...(rgChanged ? { runtimeGroups: nextRuntimeGroups } : {})
             }
@@ -1345,7 +1392,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     // The two sync passwords travel only in this RPC, never in optimistic
     // state, where unrelated concurrent settings edits could re-send them.
     const syncEdit = isMacDesktop && fields.some(k => k.startsWith('webdav') || k.startsWith('sync'))
-    if (!isMacDesktop || (!networkEdit && !syncEdit)) set({ settings: merged })
+    // Only snapshots acknowledge macOS preferences, including when readback fails.
+    if (!isMacDesktop) set({ settings: merged })
     try {
       if (typeof patch.launchAtLogin === 'boolean') {
         await window.hacbox.setLaunchAtLogin(patch.launchAtLogin)
@@ -1470,11 +1518,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   importText: async (text, groupId, groupName) => {
+    const epoch = connectionEpoch
     const res = await window.hacbox.rpc<{ count: number; state: StateSnapshot }>('import/text', {
       text,
-      groupId: groupId ?? (groupName ? 0 : get().settings?.selectedGroupId ?? 0),
+      groupId: groupId ?? 0,
       groupName: groupName || ''
     })
+    if (epoch !== connectionEpoch) throw new Error("disconnected")
     get().applySnapshot(res.state)
     return res.count
   },
@@ -1528,12 +1578,43 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
+  stopRefresh: () => {
+    const p = get().refreshProgress
+    if (p) set({refreshProgress: {...p, stopping: true}})
+  },
   refreshAllSubscriptions: async (groupIds) => {
-    const res = await window.hacbox.rpc<SubscriptionRefreshReport & { state: StateSnapshot }>(
-      'subscription/refreshAll', groupIds ? { groupIds } : undefined
-    )
-    get().applySnapshot(res.state)
-    return { updatedGroups: res.updatedGroups, totalNodes: res.totalNodes, results: res.results }
+    if (get().refreshProgress) throw new Error('busy')
+    const epoch = connectionEpoch
+    const ids = Array.from(new Set(groupIds ?? get().groups.filter(g => g.type === 'SUBSCRIPTION').map(g => g.id)))
+    const total = ids.length
+    const report: SubscriptionRefreshReport = {updatedGroups: 0, totalNodes: 0}
+    set({ refreshProgress: {done: 0, total, stopping: false} })
+    try {
+      // One independent deadline per group. An explicitly empty list is a no-op.
+      for (let i = 0; i < total; i++) {
+        if (epoch !== connectionEpoch || get().refreshProgress?.stopping) {
+          for (const groupId of ids.slice(i)) (report.results ??= []).push({groupId, status:'skipped', reasonCode: 'cancelled'})
+          break
+        }
+        try {
+          const res = await window.hacbox.rpc<SubscriptionRefreshReport & { state: StateSnapshot }>(
+            'subscription/refreshAll', {groupIds: ids.slice(i, i + 1)}
+          )
+          if (epoch !== connectionEpoch) throw new Error('disconnected')
+          get().applySnapshot(res.state)
+          report.updatedGroups += res.updatedGroups
+          report.totalNodes += res.totalNodes
+          if (res.results) (report.results ??= []).push(...res.results)
+        } catch {
+          const results = report.results ??= []
+          results.push({groupId: ids[i], status: 'failed', reasonCode: 'failed'})
+        }
+        if (epoch === connectionEpoch) set({refreshProgress:{done: i + 1, total, stopping: !!get().refreshProgress?.stopping}})
+      }
+      return report
+    } finally {
+      if (epoch === connectionEpoch) set({refreshProgress: undefined})
+    }
   },
 
   clearLatencies: async (groupId) => {
@@ -1568,10 +1649,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  deleteTimedOut: async (groupId) => {
+  deleteTimedOut: async (groupId, profileIds, run, revision) => {
+    const epoch = connectionEpoch
     const res = await window.hacbox.rpc<{ removed: number; state: StateSnapshot }>('profiles/deleteTimedOut', {
-      groupId
+      groupId, profileIds, run, revision
     })
+    if (epoch !== connectionEpoch) return 0
     get().applySnapshot(res.state)
     return res.removed
   },
@@ -1604,10 +1687,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   setTailscaleExitNode: async (stableId, exitNode) => {
+    const epoch = connectionEpoch
     const res = await window.hacbox.rpc<{ status: TailscaleStatusSnapshot; state: StateSnapshot }>(
       'tailscale/setExitNode',
       { stableId, exitNode }
-    )
+    ).catch(async err => {
+      if (epoch === connectionEpoch) await get().refreshTailscaleStatus()
+      throw err
+    })
+    if (epoch !== connectionEpoch) return
     if (res.state) get().applySnapshot(res.state)
     if (res.status) set({ tailscaleStatus: { ...res.status, peers: res.status.peers || [] } })
   },
@@ -1626,13 +1714,33 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const multi = profileIds.length > 1
     if (!profileIds.length || coreDisconnected || (multi && get().profileBatch)) return
     const probeId = beginProbe(profileIds)
+    lastProfileProbe = probeId
     set({
+      latestProbeRun: undefined, retryProfileIds: [],
       testingProfileIds: testingProfiles(),
       ...(multi && { profileBatch: { id: probeId, cancelling: false } })
     })
     try {
       if (!pendingProbes.has(probeId) || (multi && get().profileBatch?.cancelling)) return
-      await window.hacbox.rpc('urltest/batch', { profileIds, probeId })
+      const res = await window.hacbox.rpc<{
+        run?: string; tested?: number; results?: Record<number, number>; incomplete?: number[]
+        total?: number; deadlineExceeded?: boolean; skipped?: number[]; failed?: number[]
+      }>('urltest/batch', { profileIds, probeId })
+      if (!pendingProbes.has(probeId) || (multi && get().profileBatch?.cancelling)) return
+      if (res?.run && probeId === lastProfileProbe) set({ latestProbeRun: res.run })
+      if (multi && res?.tested !== undefined && res.tested < (res.total ?? profileIds.length)) {
+        const retryProfileIds = res.incomplete ?? profileIds.filter(id => res.results?.[id] === undefined)
+        const t = macText(get().settings?.language)
+        const parts = [
+          res.deadlineExceeded ? t('批量测速超时','批次測速逾時','Batch timed out') : t('测速进度','測速進度','Probe progress'),
+          res.tested + '/' + (res.total ?? profileIds.length)
+        ]
+        if (res.failed?.length) parts.push(t('失败 ', '失敗 ', 'Failed ') + res.failed.length)
+        if (res.skipped?.length) parts.push(t('跳过 ', '略過 ', 'Skipped ') + res.skipped.length)
+        if (retryProfileIds.length) parts.push(t('可重试剩余节点 ', '可重試剩餘節點 ', 'Retry remaining nodes ') + retryProfileIds.length)
+        set({ retryProfileIds })
+        get().toast(parts.join(' · '), 'info')
+      }
     } catch (err) {
       if (pendingProbes.has(probeId) && !macProbeCancelled(err)) get().toast((err as Error).message, 'error')
     } finally {
@@ -1687,12 +1795,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  resetDefaultRules: async (profileId) => {
+  resetDefaultRules: async (profileId, revision = get().configRevision) => {
+    const epoch = connectionEpoch
     if (!profileId || !profileId.trim()) return
     try {
-      const snap = await window.hacbox.rpc<StateSnapshot>('rule/resetDefaults', { profileId: profileId.trim() })
+      const snap = await window.hacbox.rpc<StateSnapshot>('rule/resetDefaults', { profileId: profileId.trim(), revision })
+      if (epoch !== connectionEpoch) return
       get().applySnapshot(snap)
-      get().toast('Default routing rules restored', 'success')
+      get().toast(macText(get().settings?.language)('已恢复默认路由规则','已恢復預設路由規則','Default routing rules restored'), 'success')
     } catch (err) {
       get().toast((err as Error).message, 'error')
     }
@@ -1740,41 +1850,71 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   updateRuleSets: async () => {
+    if (get().ruleSetUpdating || coreDisconnected) return
+    const epoch = connectionEpoch
+    ++ruleSetRead
+    set({ ruleSetUpdating: true })
     try {
-      const res = await window.hacbox.rpc<{ updated: number }>('ruleset/updateAll')
-      get().toast(`Updated ${res.updated} offline .srs rule-sets`, 'success')
-      void get().loadRuleSets()
+      const res = await window.hacbox.rpc<{
+        updated: number; failedTags?: string[]; retainedTags?: string[]; skippedTags?: string[]
+      }>('ruleset/updateAll')
+      if (epoch !== connectionEpoch) return
+      await get().loadRuleSets()
+      if (epoch !== connectionEpoch) return
+      const failed = res.failedTags ?? get().ruleSetEntries.filter(e => e.lastError).map(e => e.tag)
+      const skipped = res.skippedTags ?? []
+      set({ ruleSetFailedTags: failed, ruleSetSkippedTags: skipped })
+      const t = macText(get().settings?.language)
+      const parts = [t('已更新规则集 ', '已更新規則集 ', 'Updated rule sets ') + res.updated]
+      if (failed.length) parts.push(t('失败 ', '失敗 ', 'Failed ') + failed.length + ' · ' + failed.join(', '))
+      if (skipped.length) parts.push(t('未尝试 ', '未嘗試 ', 'Not attempted ') + skipped.length)
+      if (res.retainedTags?.length) parts.push(t('沿用旧版 ', '沿用舊版 ', 'Kept previous files ') + res.retainedTags.length)
+      get().toast(parts.join(' · '), failed.length || skipped.length ? (res.updated ? 'info' : 'error') : 'success')
     } catch (err) {
-      get().toast((err as Error).message, 'error')
+      if (epoch === connectionEpoch) get().toast((err as Error).message, 'error')
+    } finally {
+      if (epoch === connectionEpoch) set({ ruleSetUpdating: false })
     }
   },
 
   loadRuleSets: async () => {
+    const seq = ++ruleSetRead
+    const epoch = connectionEpoch
     try {
       const res = await window.hacbox.rpc<RuleSetsListResponse>('ruleset/list')
-      set({
-        ruleSetEntries: res?.entries || [],
-        ruleSetCatalog: res?.catalog || []
-      })
+      if (seq !== ruleSetRead || epoch !== connectionEpoch) return
+      set({ ruleSetEntries: res?.entries || [], ruleSetCatalog: res?.catalog || [], ruleSetListStale: false })
     } catch {
-      // ignore if daemon hasn't been restarted to latest build yet
+      if (seq === ruleSetRead && epoch === connectionEpoch) set({ ruleSetListStale: true })
     }
   },
 
   saveCustomRuleSet: async (entry) => {
+    const epoch = connectionEpoch
+    ++ruleSetRead
     const saved = await window.hacbox.rpc<RuleSetEntry>('ruleset/save', entry)
+    if (epoch !== connectionEpoch) throw new Error('disconnected')
+    set(clearRuleSetStatus(entry.tag))
     await get().loadRuleSets()
     return saved
   },
 
   updateSingleRuleSet: async (tag) => {
+    const epoch = connectionEpoch
+    ++ruleSetRead
     const updated = await window.hacbox.rpc<RuleSetEntry>('ruleset/update', { tag })
+    if (epoch !== connectionEpoch) throw new Error('disconnected')
+    set(clearRuleSetStatus(tag))
     await get().loadRuleSets()
     return updated
   },
 
   deleteCustomRuleSet: async (tag) => {
+    const epoch = connectionEpoch
+    ++ruleSetRead
     await window.hacbox.rpc('ruleset/delete', { tag })
+    if (epoch !== connectionEpoch) throw new Error('disconnected')
+    set(clearRuleSetStatus(tag))
     await get().loadRuleSets()
   },
 
@@ -1798,13 +1938,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  savePolicyGroup: async (group) => {
+  savePolicyGroup: async (group, bindings = [], revision = get().configRevision) => {
+    const epoch = connectionEpoch
     try {
-      const res = await window.hacbox.rpc<{ group: PolicyGroup; state: StateSnapshot }>('policy/save', { group })
+      const res = await window.hacbox.rpc<{ group: PolicyGroup; state: StateSnapshot }>('policy/save', { group: !group.id && group.originGroupId ? {...group, userManaged: true} : group, bindings, revision, enable: true })
+      if (epoch !== connectionEpoch) return false
       if (res?.state) get().applySnapshot(res.state)
-      if (!get().settings?.policyGroupsEnabled) {
-        await get().updateSettings({ policyGroupsEnabled: true }, true)
-      }
       return true
     } catch (err) {
       get().toast((err as Error).message, 'error')
@@ -1821,10 +1960,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  applyPolicyTemplate: async () => {
+  applyPolicyTemplate: async (revision = get().configRevision) => {
+    const epoch = connectionEpoch
     try {
       const lang = get().settings?.language || 'ZH_CN'
-      const snap = await window.hacbox.rpc<StateSnapshot>('policy/applyTemplate', { language: lang })
+      const snap = await window.hacbox.rpc<StateSnapshot>('policy/applyTemplate', { language: lang, revision, originGroupId: 0 })
+      if (epoch !== connectionEpoch) return false
       get().applySnapshot(snap)
       return true
     } catch (err) {

@@ -266,7 +266,7 @@ func (s *Server) applyFullSubscriptionWithPublisher(
 	if isRefresh && len(existingProfiles) > 0 {
 		var ownedPGs []model.PolicyGroup
 		for _, pg := range s.store.PolicyGroups() {
-			if pg.OriginGroupId == grp.ID {
+			if pg.OriginGroupId == grp.ID && !pg.UserManaged {
 				ownedPGs = append(ownedPGs, pg)
 			}
 		}
@@ -307,7 +307,7 @@ func (s *Server) applyFullSubscriptionWithPublisher(
 			candHosts := marshalHostsJSON(bundle.Hosts)
 			var ownedPGs []model.PolicyGroup
 			for _, pg := range s.store.PolicyGroups() {
-				if pg.OriginGroupId == grp.ID {
+				if pg.OriginGroupId == grp.ID && !pg.UserManaged {
 					ownedPGs = append(ownedPGs, pg)
 				}
 			}

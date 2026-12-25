@@ -40,10 +40,15 @@ export const RuleSetsDialog: React.FC<{ open: boolean; onClose: () => void }> = 
   const updateSingleRuleSet = useAppStore((s) => s.updateSingleRuleSet)
   const deleteCustomRuleSet = useAppStore((s) => s.deleteCustomRuleSet)
   const updateRuleSets = useAppStore((s) => s.updateRuleSets)
+  const updating = useAppStore(s => s.ruleSetUpdating)
+  const stale = useAppStore(s => s.ruleSetListStale)
+  const failed = useAppStore(s => s.ruleSetFailedTags)
+  const skipped = useAppStore(s => s.ruleSetSkippedTags)
   const toast = useAppStore((s) => s.toast)
 
   const language = settings?.language || 'ZH_CN'
   const strings = resolveStrings(language)
+  const t = macText(language)
   const serviceDomains = macText(language)('对话服务域名', '對話服務網域', 'Chat service domains')
 
   const [catalogQuery, setCatalogQuery] = useState('')
@@ -58,6 +63,7 @@ export const RuleSetsDialog: React.FC<{ open: boolean; onClose: () => void }> = 
   const [addError, setAddError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<RuleSetEntry | null>(null)
+  const writeBusy = updatingAll || !!updating || submitting || Object.keys(busyTags).length > 0
   const deleteLabel = pendingDelete && serviceLabel(pendingDelete, language)
 
   useEffect(() => {
@@ -90,7 +96,7 @@ export const RuleSetsDialog: React.FC<{ open: boolean; onClose: () => void }> = 
 
   const handleInstallCatalog = async (rule: CatalogRuleSet) => {
     const { tag, name } = rule
-    if (busyTags[tag]) return
+    if (writeBusy) return
     setBusy(tag, true)
     try {
       await saveCustomRuleSet({
@@ -110,7 +116,7 @@ export const RuleSetsDialog: React.FC<{ open: boolean; onClose: () => void }> = 
 
   const handleUpdateOne = async (entry: RuleSetEntry) => {
     const { tag } = entry
-    if (busyTags[tag]) return
+    if (writeBusy) return
     setBusy(tag, true)
     try {
       await updateSingleRuleSet(tag)
@@ -135,7 +141,7 @@ export const RuleSetsDialog: React.FC<{ open: boolean; onClose: () => void }> = 
   const trimmedTag = tagInput.trim().toLowerCase()
   const trimmedUrl = urlInput.trim()
   const canAdd =
-    !submitting &&
+    !writeBusy &&
     VALID_TAG_RE.test(trimmedTag) &&
     !trimmedTag.includes('..') &&
     !entries.some((e) => e.tag.toLowerCase() === trimmedTag && e.sourceType === 'BUNDLED') &&
@@ -174,19 +180,22 @@ export const RuleSetsDialog: React.FC<{ open: boolean; onClose: () => void }> = 
       >
         <div className="space-y-4 max-h-[72vh] overflow-y-auto pr-1">
           <div className="flex items-center justify-end gap-2">
+            {stale && <PrismPillButton size="sm" glyph="Sync" disabled={writeBusy} onClick={() => void loadRuleSets()}>
+              {t('列表待刷新，重试', '清單待重新整理，重試', 'List out of date. Retry')}
+            </PrismPillButton>}
             <PrismPillButton
               size="sm"
               glyph="Sync"
-              disabled={updatingAll}
+              disabled={writeBusy || !!pendingDelete}
               onClick={async () => {
+                if (writeBusy || pendingDelete) return
                 setUpdatingAll(true)
-                await updateRuleSets()
-                setUpdatingAll(false)
+                try { await updateRuleSets() } finally { setUpdatingAll(false) }
               }}
             >
-              {updatingAll ? strings.updatingRulesets : strings.updateRulesets}
+              {updatingAll || updating ? strings.updatingRulesets : strings.updateRulesets}
             </PrismPillButton>
-            <PrismPillButton size="sm" variant="primary" glyph="Add" onClick={openAddModal}>
+            <PrismPillButton size="sm" variant="primary" glyph="Add" disabled={writeBusy} onClick={openAddModal}>
               {strings.ruleSetsAddCustom}
             </PrismPillButton>
           </div>
@@ -200,7 +209,9 @@ export const RuleSetsDialog: React.FC<{ open: boolean; onClose: () => void }> = 
               {entries.map((entry, idx) => {
                 const label = serviceLabel(entry, language)
                 const isBundled = entry.sourceType === 'BUNDLED'
-                const busy = Boolean(busyTags[entry.tag])
+                const wasSkipped = skipped?.includes(entry.tag)
+                const failedUpdate = failed?.includes(entry.tag) || entry.lastError
+                const busy = writeBusy
                 return (
                   <React.Fragment key={entry.tag}>
                     {idx > 0 && <PrismHairlineDivider startIndent={16} endIndent={16} />}
@@ -217,6 +228,12 @@ export const RuleSetsDialog: React.FC<{ open: boolean; onClose: () => void }> = 
                               text={entry.format === 'source' ? 'JSON' : 'SRS'}
                               accentColor="var(--hb-primary)"
                             />
+                          )}
+                          {(wasSkipped || failedUpdate) && (
+                            <span role="status" className="text-red-500">
+                              {wasSkipped ? t('未尝试', '未嘗試', 'Not attempted') : t('更新失败', '更新失敗', 'Update failed')}
+                              {entry.ready && t('，沿用旧版', '，沿用舊版', ', using previous file')}
+                            </span>
                           )}
                           {entry.ready ? (
                             <span
@@ -251,7 +268,7 @@ export const RuleSetsDialog: React.FC<{ open: boolean; onClose: () => void }> = 
                           onClick={() => void handleUpdateOne(entry)}
                           className="h-7 w-7 rounded-full flex items-center justify-center cursor-pointer transition-opacity hover:opacity-80 disabled:opacity-40"
                           style={{ backgroundColor: 'var(--hb-block)', color: 'var(--hb-primary)' }}
-                          title={strings.updateRulesets}
+                          title={wasSkipped || failedUpdate ? t('重试此项','重試這一項','Retry this item') : strings.updateRulesets}
                         >
                           <HacIcon glyph="Sync" size={14} />
                         </button>
@@ -293,7 +310,7 @@ export const RuleSetsDialog: React.FC<{ open: boolean; onClose: () => void }> = 
               {filteredCatalog.map((cat, idx) => {
                 const label = serviceLabel(cat, language)
                 const installed = installedTags.has(cat.tag)
-                const busy = Boolean(busyTags[cat.tag])
+                const busy = writeBusy
                 return (
                   <React.Fragment key={cat.tag}>
                     {idx > 0 && <PrismHairlineDivider startIndent={16} endIndent={16} />}
@@ -425,12 +442,14 @@ export const RuleSetsDialog: React.FC<{ open: boolean; onClose: () => void }> = 
         hint={strings.ruleSetsDeleteHint}
         onClose={() => setPendingDelete(null)}
         onConfirm={() => {
-          if (!pendingDelete) return
+          if (!pendingDelete || writeBusy) return
           const targetTag = pendingDelete.tag
           setPendingDelete(null)
+          setBusy(targetTag, true)
           void deleteCustomRuleSet(targetTag)
             .then(() => toast(strings.ruleSetsDeleted(deleteLabel || targetTag), 'success'))
             .catch((err) => toast((err as Error).message, 'error'))
+            .finally(() => setBusy(targetTag, false))
         }}
       >
         {pendingDelete && (

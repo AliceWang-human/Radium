@@ -13,6 +13,7 @@ static POWER: OnceLock<mpsc::Sender<bool>> = OnceLock::new();
 unsafe extern "C" {
     fn network_quit_handler(begin: extern "C" fn() -> bool) -> bool;
     fn network_quit_reply(success: bool);
+    fn radium_install_location_notice();
     fn network_notice() -> bool;
     fn network_exit_failed();
     fn network_observe_power(callback: extern "C" fn(bool));
@@ -23,16 +24,25 @@ extern "C" fn power(resume: bool) {
     }
 }
 
+fn installed_at_network_path(exe: Option<&std::path::Path>) -> bool {
+    exe == Some(std::path::Path::new(
+        "/Applications/Radium.app/Contents/MacOS/barium-rust-desktop",
+    ))
+}
+
 pub fn consent(app: &AppHandle, root: &std::path::Path) -> Result<bool, String> {
-    let installed =
-        std::path::Path::new("/Applications/Radium.app/Contents/MacOS/barium-rust-desktop");
     if app.config().identifier != APP_ID
         || app.config().product_name.as_deref() != Some("Radium")
         || root.file_name().is_none_or(|n| n != APP_ID)
-        || std::env::current_exe().as_deref().ok() != Some(installed)
         || root.canonicalize().as_deref().ok() != Some(root)
     {
         return Err("请将 Radium 安装至 /Applications/Radium.app 后再打开".into());
+    }
+    // Opening the app on its DMG or in a user folder is an ordinary
+    // installation mistake. Exit before the core, notices or helper start.
+    if !installed_at_network_path(std::env::current_exe().as_deref().ok()) {
+        unsafe { radium_install_location_notice() };
+        return Ok(false);
     }
     let notice = fs::read(
         app.path()
@@ -139,9 +149,8 @@ pub fn observe(app: AppHandle) {
     }
     thread::spawn(move || {
         for resume in rx {
-            if !resume {
-                tray::idle::power(&app, false);
-            }
+            // Desktop idle tracking is independent of the daemon connection.
+            tray::idle::power(&app, resume);
             let Some(d) = app.try_state::<Desktop>() else {
                 break;
             };
@@ -154,9 +163,6 @@ pub fn observe(app: AppHandle) {
                     "core/powerEvent",
                     json!({"event":event,"source":"rust-desktop"}),
                 );
-                if resume {
-                    tray::idle::power(&app, true);
-                }
             }
         }
     });
@@ -254,6 +260,18 @@ fn begin_shutdown(app: &AppHandle, source: ExitSource) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_system_installation_may_continue_to_the_network_notice() {
+        use std::path::Path;
+        let app = "/Applications/Radium.app/Contents/MacOS/barium-rust-desktop";
+        assert!(installed_at_network_path(Some(Path::new(app))));
+        for prefix in ["/Users/test", "/Volumes/Radium", "/tmp"] {
+            assert!(!installed_at_network_path(Some(Path::new(&format!(
+                "{prefix}{app}"
+            )))));
+        }
+        assert!(!installed_at_network_path(None));
+    }
     #[test]
     fn both_quit_sources_share_one_exit_and_failed_cleanup_can_retry() {
         let closing = AtomicBool::new(false);

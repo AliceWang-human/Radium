@@ -258,7 +258,7 @@ export default function App(): React.ReactElement {
     if (subPage === 'traffic_stats') return <TrafficStatsPage />
     if (subPage === 'connections') return <ConnectionsPage />
     if (subPage === 'logs') return <LogsPage />
-    if (subPage === 'singbox_dashboard') return <SingBoxDashboardPage />
+    if (subPage === 'singbox_dashboard') return isRustNetworkLab ? <ToolsPage /> : <SingBoxDashboardPage />
     if (subPage === 'cloud_sync') return <CloudSyncPage />
     if (subPage === 'updates') return <UpdatePage />
     if (subPage === 'settings') return <SettingsPage />

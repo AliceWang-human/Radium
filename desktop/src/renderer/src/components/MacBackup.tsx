@@ -4,7 +4,7 @@ import { PrismDialog, PrismHairlineDivider, PrismPillButton, PrismSettingRow, Pr
 import { useAppStore } from '@/store/useAppStore'
 import { macText } from '@/utils/macAccess'
 import {
-  missingPolicyNodes, validBackupPassword, type BackupCounts, type BackupIssue, type BackupSelection, type MacBackupBridge
+  missingRuleFiles, describeRuleFiles, missingPolicyNodes, validBackupPassword, type BackupCounts, type BackupIssue, type BackupSelection, type MacBackupBridge
 } from '@shared/mac-backup'
 
 type Step = { kind: 'save' } | { kind: 'unlock'; file: BackupSelection } |
@@ -178,6 +178,9 @@ export function MacBackupRows() {
                   </div>
                 ))}
               </dl>
+              {!!step.counts.ruleDependencies?.length && <p className="text-xs max-h-40 overflow-auto whitespace-pre-wrap break-words">
+                {describeRuleFiles(step.counts.ruleDependencies, t)}
+              </p>}
               {window.hacbox.macShare && <p className="font-semibold">{t('包含所有分组。不会与本机数据合并，建议先导出当前配置。',
                 '包含所有群組。不會與本機資料合併，建議先匯出目前設定。',
                 'All groups will be replaced. Export the current configuration first if you need a copy.')}</p>}
@@ -187,7 +190,7 @@ export function MacBackupRows() {
               {!stopped && <p role="alert">{issues.backup_requires_stopped}</p>}
               <div className="flex justify-end gap-2">
                 <PrismPillButton variant="ghost" disabled={busy} onClick={close}>{strings.cancel}</PrismPillButton>
-                <PrismPillButton variant="danger" disabled={busy || !stopped} onClick={confirm}>
+                <PrismPillButton variant="danger" disabled={busy || !stopped || missingRuleFiles(step.counts.ruleDependencies)} onClick={confirm}>
                   {t('确认替换并恢复', '確認取代並還原', 'Replace and restore')}
                 </PrismPillButton>
               </div>

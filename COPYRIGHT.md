@@ -2,7 +2,9 @@
 
 Radium 修改部分 © 2026 Radium contributors。2026 年 12 月 23 日，基于 Barium v1.0.8 和 Radium Build 14 整理首版源码。桌面外壳、后台交接和更新安装流程由 Rust 实现，保留 React 界面、Go 网络核心与上游修改。首版独立更新源、分语言日志及更新界面见 rust-desktop/UPDATES.md。
 
-项目按 GPL-3.0-or-later 提供。请保留 LICENSE 和 NOTICE。天空蓝雨燕图稿及品牌说明见 rust-desktop/icons/SOURCE.md（安装包内为 icon-source.md）。第三方组件各自的声明见 THIRD_PARTY_NOTICES.txt。以下历史记录中的 Electron 和旧版图标指原 Barium。
+Radium v1.0.2 整合了订阅与手动分组、测速清理、策略组与规则保存、备份恢复、WebDAV 同步和连接状态等改动，更新了 macOS 图标与软件更新页动效。详见 [v1.0.2 更新日志](docs/releases/v1.0.2.md)。
+
+项目按 GPL-3.0-or-later 提供。请保留 LICENSE 和 NOTICE。当前图标来源、历史图稿许可及品牌说明见 rust-desktop/icons/SOURCE.md（安装包内为 icon-source.md）。第三方组件各自的声明见 THIRD_PARTY_NOTICES.txt。以下历史记录中的 Electron 和旧版图标指原 Barium。
 
 本版签名包的声明在 Radium.app/Contents/Resources 内。Rust 版本锁定于 rust-desktop/Cargo.lock。应用附带的七个二进制规则集沿用 Barium v1.0.8，位于 app/src/main/assets/rulesets。更新源为 [sing-geoip](https://github.com/SagerNet/sing-geoip) 与 [sing-geosite](https://github.com/SagerNet/sing-geosite)。本项说明仅标示来源，不主张对第三方数据的权利。
 

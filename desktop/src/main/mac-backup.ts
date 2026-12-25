@@ -196,7 +196,7 @@ export function registerMacBackupHandlers(core: CoreClient, getWindow: () => Bro
       throw new Error('backup_invalid')
     }
     current.confirmation = { password, token }
-    return { profiles, groups, rules, policyGroups }
+    return { profiles, groups, rules, policyGroups, ...(preview.ruleDependencies?.length ? {ruleDependencies:preview.ruleDependencies} : {}) }
   })
 
   handle('confirm', async (window, id) => {

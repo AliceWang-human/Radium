@@ -1,4 +1,4 @@
-import { appName } from '@/utils/identity'
+import { appName, isRustNetworkLab } from '@/utils/identity'
 import React, { useEffect, useRef, useState } from 'react'
 import { PrismPageShell } from '@/prism/PrismLayout'
 import {
@@ -54,14 +54,20 @@ export const LocalDeveloperTools: React.FC<{ embedded?: boolean }> = ({ embedded
   const writing = useRef(false)
   const text = labels(language)
   const isolated = window.hacbox.isolatedToolHome === true
-  const toolPath = (tool: Tool) => isolated ? 'Lab/Private' + tool.path.slice(1) : tool.path
-  const isolatedNotice = text(
+  const privateDir = isRustNetworkLab ? 'Radium/Private' : 'Lab/Private'
+  const toolPath = (tool: Tool) => isolated ? privateDir + tool.path.slice(1) : tool.path
+  const isolatedNotice = isRustNetworkLab ? text(
+    '关联仅修改 Radium 私有目录，不会更改终端配置。可复制下方命令到当前终端，关闭该终端后失效。',
+    '連結只修改 Radium 私有目錄，不會變更終端機設定。可複製下方指令至目前終端機，關閉後失效。',
+    'Links affect only Radium’s private directory. Paste the command below in your terminal to use the proxy for that session.'
+  ) : text(
     '这里只修改 Lab 私有目录里的配置。你在终端中使用的开发工具仍沿用原设置。',
     '這裡只修改 Lab 私有目錄內的設定。你在終端機使用的開發工具仍沿用原設定。',
     'Changes apply only to the private Lab directory. Tools in your terminal keep their existing settings.'
   )
   const endpoint = port >= 1024 && port <= 65535 && Number.isInteger(port) ? `127.0.0.1:${port}` : ''
   const canLink = !disconnected && running && Boolean(endpoint)
+  const sessionCommand = 'export http_proxy=http://' + endpoint + ' https_proxy=http://' + endpoint
   const actions = {
     link: text('关联', '連結', 'Link'),
     retry: text('重新同步', '重新同步', 'Resync'),
@@ -70,7 +76,7 @@ export const LocalDeveloperTools: React.FC<{ embedded?: boolean }> = ({ embedded
   }
   const statusLabels = {
     off: text('未关联', '未連結', 'Not linked'),
-    managed: isolated ? text('仅 Lab 已关联', '僅 Lab 已連結', 'Linked in Lab only') : text('已关联', '已連結', 'Linked'),
+    managed: (isolated ? privateDir + ' · ' : '') + text('已关联', '已連結', 'Linked'),
     stale: text('待同步', '待同步', 'Sync needed'),
     changed: text('外部变更', '外部變更', 'Changed externally'),
     paused: text('已暂停', '已暫停', 'Paused')
@@ -169,7 +175,7 @@ export const LocalDeveloperTools: React.FC<{ embedded?: boolean }> = ({ embedded
         })
         const result = action === 'retry' ? text('已重新同步', '已重新同步', 'Resynced')
           : enable ? text('已关联', '已連結', 'Linked') : text('已解除关联', '已解除連結', 'Unlinked')
-        toast(tool.name + ' · ' + (isolated ? 'Lab · ' : '') + result, 'success')
+        toast(tool.name + ' · ' + (isolated ? privateDir + ' · ' : '') + result, 'success')
       }
     } catch (error) {
       const reason = action === 'forget'
@@ -217,6 +223,15 @@ export const LocalDeveloperTools: React.FC<{ embedded?: boolean }> = ({ embedded
               'Linking edits your user-wide settings. They persist after you quit. After a port change, check for tools that need to be resynced.'
             )}
           </p>
+          {isRustNetworkLab && isolated && canLink && <>
+            <code className="block mt-2 text-xs hb-select-text break-all">{sessionCommand}</code>
+            <PrismPillButton size="sm" onClick={async () => {
+              try {
+                await window.hacbox.writeClipboard(sessionCommand)
+                toast(text('已复制', '已複製', 'Copied'), 'success')
+              } catch { toast(text('复制失败', '複製失敗', 'Copy failed'), 'error') }
+            }}>{text('复制当前终端命令','複製目前終端機指令','Copy for current terminal')}</PrismPillButton>
+          </>}
         </PrismCard>
         {!canLink && !error && (
           <p role="status" className="px-2 text-[13px]" style={{ color: 'var(--hb-amber)' }}>

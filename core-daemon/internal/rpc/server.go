@@ -287,9 +287,13 @@ func (c *clientConn) drainLoop(serverStop <-chan struct{}) {
 }
 
 type Server struct {
-	backupMu                   sync.Mutex
-	localPreview, cloudPreview backupTicket
-	proxyRecoveryPending       atomic.Bool
+	measurementMu                           sync.Mutex
+	probeCounter                            atomic.Uint64
+	undo                                    *store.Undo // protected by opMu
+	ruleSetMu                               sync.Mutex
+	backupMu                                sync.Mutex
+	localPreview, cloudPreview, pushPreview backupTicket
+	proxyRecoveryPending                    atomic.Bool
 	// The reader announces a stop before scheduling its worker. A delayed
 	// start from this stream must not re-open a port after Stop has returned.
 	macStopEpoch    atomic.Uint64
@@ -1932,6 +1936,13 @@ func (s *Server) stateSnapshot() model.StateSnapshot {
 		}
 	}
 	status := s.currentStatusWithSettingsAndRev(ss.Settings, capturedRev)
+	var undoKind, undoToken string
+	if s.undo != nil && s.undo.Revision == ss.ConfigRevision {
+		undoKind = s.undo.Kind
+		undoToken = fmt.Sprintf("%s/%d/%s", s.instanceID, ss.ConfigRevision, undoKind)
+	} else if s.undo != nil {
+		s.undo = nil
+	}
 	instID := s.instanceID
 	s.opMu.Unlock()
 
@@ -1955,6 +1966,7 @@ func (s *Server) stateSnapshot() model.StateSnapshot {
 		ss.Groups[i].EditRevision = groupEditRevision(instID, ss.Groups[i])
 	}
 	return model.StateSnapshot{
+		ConfigRevision: ss.ConfigRevision, UndoToken: undoToken, UndoKind: undoKind,
 		WebdavPasswordSet:         hasWebDAV,
 		SyncEncryptionPasswordSet: hasEncryption,
 		DeferredSubscriptionIDs:   deferred,
@@ -2856,7 +2868,7 @@ func (s *Server) applyMutationLocked(reason string, stopIfEmpty bool, mutate fun
 
 // validateAndReloadWithRollback checks the candidate before stopping the live core
 // and restarts the previous configuration if the new one fails to start.
-func (s *Server) validateAndReloadWithRollback(reason string, rollback func() error) error {
+func (s *Server) validateAndReloadWithRollback(reason string, rollback func() error, previous []engine.RuleSetFileBackup) error {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	if s.coreCleanup != nil {
@@ -2903,6 +2915,9 @@ func (s *Server) validateAndReloadWithRollback(reason string, rollback func() er
 		}
 		return err
 	}
+	if len(previous) > 0 && !s.ruleSetsAffectRuntime(previous, built.ConfigJSON) {
+		return nil
+	}
 	if err := s.engine.CheckConfigWithNetworkMode(built.ConfigJSON, settings.ExternalController, settings.TunEnabled); err != nil {
 		if rollback != nil {
 			if rbErr := rollback(); rbErr != nil {
@@ -2935,8 +2950,8 @@ func (s *Server) validateAndReloadWithRollback(reason string, rollback func() er
 	return nil
 }
 
-func (s *Server) validateAndReloadAfterRuleSetChange(rollback func() error) error {
-	return s.validateAndReloadWithRollback("rule-set update", rollback)
+func (s *Server) validateAndReloadAfterRuleSetChange(rollback func() error, previous ...engine.RuleSetFileBackup) error {
+	return s.validateAndReloadWithRollback("rule-set update", rollback, previous)
 }
 
 func (s *Server) findRulesReferencingRuleSet(tag string) []string {
@@ -3413,7 +3428,7 @@ func (s *Server) reloadCoreIfRunningIfChangedLocked() (bool, error) {
 	return true, nil
 }
 
-func (s *Server) applyPolicyTemplate(language string) error {
+func (s *Server) applyPolicyTemplate(language string, revision *uint64) (result error) {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
 	s.opMu.Lock()
@@ -3423,6 +3438,14 @@ func (s *Server) applyPolicyTemplate(language string) error {
 		language = s.store.Settings().Language
 	}
 	view, commit := s.store.PrepareDefaultPolicyGroups(language)
+	if revision != nil && *revision != view.StageRevision() {
+		return store.ErrStagedRevisionConflict
+	}
+	defer func() {
+		if result == nil {
+			s.undo = view.UndoFor("policies")
+		}
+	}()
 	candidate := view.Settings()
 	if !s.engine.IsRunning() {
 		built, hasNodeOrDirect, err := s.buildCandidateFromStore(view, candidate, candidate.OverrideJson)
@@ -3467,6 +3490,13 @@ func (s *Server) dispatch(method string, rawParams json.RawMessage) (any, error)
 }
 
 func (s *Server) dispatchWithContext(probeCtx context.Context, method string, rawParams json.RawMessage) (any, error) {
+	// Keep backups, downloads, metadata and rollback serialized without
+	// holding the runtime lock across a network request.
+	switch method {
+	case "ruleset/list", "ruleset/save", "ruleset/update", "ruleset/delete", "ruleset/updateAll", "backup/export", "backup/import", "backup/preview", "sync/pull":
+		s.ruleSetMu.Lock()
+		defer s.ruleSetMu.Unlock()
+	}
 	if runtime.GOOS == "darwin" {
 		switch method {
 		case "backup/export", "backup/preview", "backup/import":
@@ -3474,7 +3504,7 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 		case "sync/inspect", "sync/pull":
 			return s.macRemoteBackupRPC(method, rawParams)
 		case "sync/test", "sync/push":
-			return s.macSyncWriteRPC(method)
+			return s.macSyncWriteRPC(method, rawParams)
 		}
 	}
 	switch method {
@@ -4083,7 +4113,15 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 		}
 		var saved model.ProxyProfile
 		if err := s.applyStagedRuntimeMutation("profile save", func(staged *store.Store) (bool, error) {
-			candidate, err := staged.SaveProfile(p)
+			input := p
+			if input.ID <= 0 {
+				dest, err := staged.ManualTarget(input.GroupID, "")
+				if err != nil {
+					return false, err
+				}
+				input.GroupID = dest
+			}
+			candidate, err := staged.SaveProfile(input)
 			if err != nil {
 				return false, err
 			}
@@ -4197,20 +4235,21 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 		}
 		s.settingsMu.Lock()
 		defer s.settingsMu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if s.engine != nil && s.engine.TailscaleStatus().EndpointActive {
-			if err := s.engine.SetTailscaleExitNode(ctx, strings.TrimSpace(p.StableID)); err != nil {
-				return nil, err
-			}
+		var status model.TailscaleStatusSnapshot
+		if s.engine != nil {
+			status = s.engine.TailscaleStatus()
 		}
+		stable := strings.TrimSpace(p.StableID)
 		exitVal := strings.TrimSpace(p.ExitNode)
-		if strings.TrimSpace(p.StableID) == "" {
+		if stable == "" {
 			exitVal = ""
 		}
-		if _, err := s.store.UpdateSettings(func(st *model.AppSettings) {
-			st.Tailscale.ExitNode = exitVal
-		}); err != nil {
+		err := switchExitNode(status, stable, s.engine.SetTailscaleExitNode, func() error {
+			_, err := s.store.UpdateSettings(func(st *model.AppSettings) { st.Tailscale.ExitNode = exitVal })
+			return err
+		})
+		if err != nil {
+			s.broadcast("event/stateSync", s.stateSnapshot())
 			return nil, err
 		}
 		snap := s.stateSnapshot()
@@ -4265,15 +4304,27 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 
 	case "profiles/deleteTimedOut":
 		var p struct {
-			GroupID int64 `json:"groupId"`
+			IDs      []int64 `json:"profileIds"`
+			Run      string  `json:"run"`
+			Revision *uint64 `json:"revision"`
+			GroupID  int64   `json:"groupId"`
 		}
-		_ = json.Unmarshal(rawParams, &p)
+		if err := json.Unmarshal(rawParams, &p); err != nil {
+			return nil, err
+		}
 		var removed int
+		var undo *store.Undo
 		s.opMu.Lock()
 		delErr := s.applyMutationLocked("delete timed out profiles", true, func(staged *store.Store) (bool, error) {
 			prevSel := staged.Settings().SelectedProfileId
 			var err error
-			removed, err = staged.DeleteTimedOutProfiles(p.GroupID)
+			if p.Revision != nil && staged.StageRevision() != *p.Revision {
+				return false, store.ErrStagedRevisionConflict
+			}
+			removed, err = staged.DeleteTimedOutProfiles(p.GroupID, p.IDs, p.Run)
+			if err == nil {
+				undo = staged.UndoFor("timeouts")
+			}
 			if err != nil {
 				return false, err
 			}
@@ -4288,6 +4339,9 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 			}
 			return staged.Settings().SelectedProfileId != prevSel || staged.Settings().PolicyGroupsEnabled, nil
 		})
+		if delErr == nil {
+			s.undo = undo
+		}
 		s.opMu.Unlock()
 		if delErr != nil {
 			return nil, delErr
@@ -4405,22 +4459,10 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 		if len(parsed) == 0 {
 			return nil, fmt.Errorf("no valid proxy nodes or subscription links recognized")
 		}
-		gid := p.GroupID
-		if strings.TrimSpace(p.GroupName) != "" && gid <= 0 {
-			grp, err := s.store.CreateGroup(model.ProxyGroup{
-				Name: strings.TrimSpace(p.GroupName),
-				Type: model.GroupManual,
-			})
-			if err != nil {
-				return nil, err
-			}
-			gid = grp.ID
-			_, _ = s.store.UpdateSettings(func(st *model.AppSettings) {
-				st.SelectedGroupId = gid
-			})
-			_ = s.store.PruneEmptyDefaultGroup()
-		} else if gid <= 0 {
-			gid = s.store.Settings().SelectedGroupId
+		view, commit := s.store.PrepareSubscription()
+		gid, err := view.ManualTarget(p.GroupID, p.GroupName)
+		if err != nil {
+			return nil, err
 		}
 		toAdd := make([]model.ProxyProfile, 0, len(parsed))
 		for _, item := range parsed {
@@ -4431,8 +4473,14 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 				Config:   item.Config,
 			})
 		}
-		added, err := s.store.AddProfiles(gid, toAdd)
+		added, err := view.AddProfiles(gid, toAdd)
 		if err != nil {
+			return nil, err
+		}
+		if err := view.PruneEmptyDefaultGroup(); err != nil {
+			return nil, err
+		}
+		if err := commit(); err != nil {
 			return nil, err
 		}
 		return map[string]any{"count": len(added), "state": s.stateSnapshot()}, nil
@@ -4581,24 +4629,63 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 		}
 		return s.stateSnapshot(), nil
 
+	case "config/undo":
+		var p struct {
+			Token string `json:"token"`
+		}
+		if err := json.Unmarshal(rawParams, &p); err != nil {
+			return nil, err
+		}
+		s.opMu.Lock()
+		u := s.undo
+		if u == nil || p.Token != fmt.Sprintf("%s/%d/%s", s.instanceID, u.Revision, u.Kind) {
+			s.opMu.Unlock()
+			return nil, store.ErrStagedRevisionConflict
+		}
+		err := s.applyStagedRuntimeMutationLocked("undo", func(v *store.Store) (bool, error) { return true, v.RestoreUndo(u) })
+		if err == nil {
+			s.undo = nil
+		}
+		s.opMu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		snap := s.stateSnapshot()
+		s.broadcast("event/stateSync", snap)
+		return snap, nil
+
 	case "rule/resetDefaults":
 		var p struct {
-			ProfileID string `json:"profileId"`
+			ProfileID string  `json:"profileId"`
+			Revision  *uint64 `json:"revision"`
 		}
-		if err := json.Unmarshal(rawParams, &p); err != nil && len(rawParams) > 0 {
+		if err := json.Unmarshal(rawParams, &p); err != nil {
 			return nil, err
 		}
 		targetID := strings.TrimSpace(p.ProfileID)
 		if targetID == "" {
 			return nil, fmt.Errorf("profileId is required to reset routing rules")
 		}
-		if err := s.applyStagedRuntimeMutation("routing rule reset", func(staged *store.Store) (bool, error) {
-			_, err := staged.ResetDefaultRules(targetID)
+		var undo *store.Undo
+		s.opMu.Lock()
+		err := s.applyStagedRuntimeMutationLocked("routing rule reset", func(v *store.Store) (bool, error) {
+			if p.Revision != nil && v.StageRevision() != *p.Revision {
+				return false, store.ErrStagedRevisionConflict
+			}
+			undo = v.UndoFor("rules")
+			_, err := v.ResetDefaultRules(targetID)
 			return true, err
-		}); err != nil {
+		})
+		if err == nil {
+			s.undo = undo
+		}
+		s.opMu.Unlock()
+		if err != nil {
 			return nil, err
 		}
-		return s.stateSnapshot(), nil
+		snap := s.stateSnapshot()
+		s.broadcast("event/stateSync", snap)
+		return snap, nil
 
 	case "routingProfile/save":
 		var p struct {
@@ -4733,7 +4820,7 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 			}
 			return nil
 		}
-		if err := s.validateAndReloadAfterRuleSetChange(rollback); err != nil {
+		if err := s.validateAndReloadAfterRuleSetChange(rollback, prevBackup); err != nil {
 			return nil, err
 		}
 		return saved, nil
@@ -4803,7 +4890,7 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 			}
 			return nil
 		}
-		if err := s.validateAndReloadAfterRuleSetChange(rollback); err != nil {
+		if err := s.validateAndReloadAfterRuleSetChange(rollback, prevBackup); err != nil {
 			return nil, err
 		}
 		return updated, nil
@@ -4858,7 +4945,7 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 			}
 			return nil
 		}
-		if err := s.validateAndReloadAfterRuleSetChange(rollback); err != nil {
+		if err := s.validateAndReloadAfterRuleSetChange(rollback, prevBackup); err != nil {
 			return nil, err
 		}
 		return map[string]any{"deleted": tag}, nil
@@ -4904,7 +4991,7 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 			}
 			return nil
 		}
-		count, updatedCustom, err := s.rules.UpdateAll(ctx, settings.RuleSetSource, proxyPort, prevCustom...)
+		outcome, updatedCustom, err := s.rules.UpdateAll(ctx, settings.RuleSetSource, proxyPort, prevCustom...)
 		if err != nil {
 			if rbErr := rollbackAll(); rbErr != nil {
 				return nil, fmt.Errorf("%w (rollback failed: %v)", err, rbErr)
@@ -4923,10 +5010,10 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 			}
 			return nil, fmt.Errorf("save rule-set metadata failed: %s", strings.Join(metaErrs, "; "))
 		}
-		if reloadErr := s.validateAndReloadAfterRuleSetChange(rollbackAll); reloadErr != nil {
+		if reloadErr := s.validateAndReloadAfterRuleSetChange(rollbackAll, backups...); reloadErr != nil {
 			return nil, reloadErr
 		}
-		return map[string]any{"updated": count}, nil
+		return outcome, nil
 
 	case "urltest/batch":
 		return s.queueURLTest(probeCtx, rawParams)()
@@ -5131,7 +5218,10 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 
 	case "policy/save":
 		var p struct {
-			Group model.PolicyGroup `json:"group"`
+			Group    model.PolicyGroup   `json:"group"`
+			Bindings []store.RuleBinding `json:"bindings"`
+			Revision *uint64             `json:"revision"`
+			Enable   bool                `json:"enable"`
 		}
 		if err := json.Unmarshal(rawParams, &p); err != nil {
 			return nil, err
@@ -5139,9 +5229,20 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 		var saved model.PolicyGroup
 		if err := s.applyStagedRuntimeMutation("policy group save", func(staged *store.Store) (bool, error) {
 			var err error
+			if p.Revision != nil && *p.Revision != staged.StageRevision() {
+				return false, store.ErrStagedRevisionConflict
+			}
 			saved, err = staged.SavePolicyGroup(p.Group)
 			if err != nil {
 				return false, err
+			}
+			if err := staged.BindPolicyRules(saved, p.Bindings); err != nil {
+				return false, err
+			}
+			if p.Enable {
+				if _, err := staged.UpdateSettings(func(st *model.AppSettings) { st.PolicyGroupsEnabled = true }); err != nil {
+					return false, err
+				}
 			}
 			// Use the same selection checks as a cold start before publishing an edit.
 			if err := s.repairPolicySelections(staged, saved.OriginGroupId, nil); err != nil {
@@ -5153,7 +5254,7 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 					break
 				}
 			}
-			return staged.Settings().PolicyGroupsEnabled, nil
+			return staged.Settings().PolicyGroupsEnabled || len(p.Bindings) > 0, nil
 		}); err != nil {
 			snap := s.stateSnapshot()
 			s.broadcast("event/stateSync", snap)
@@ -5207,10 +5308,14 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 
 	case "policy/applyTemplate":
 		var p struct {
-			Language string `json:"language"`
+			Language      string  `json:"language"`
+			Revision      *uint64 `json:"revision"`
+			OriginGroupID int64   `json:"originGroupId"`
 		}
-		_ = json.Unmarshal(rawParams, &p)
-		err := s.applyPolicyTemplate(strings.TrimSpace(p.Language))
+		if err := json.Unmarshal(rawParams, &p); err != nil || p.OriginGroupID != 0 {
+			return nil, errors.New("global policy template only")
+		}
+		err := s.applyPolicyTemplate(strings.TrimSpace(p.Language), p.Revision)
 		snap := s.stateSnapshot()
 		s.broadcast("event/stateSync", snap)
 		return snap, err
@@ -5365,18 +5470,40 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 		ctx, cancel := context.WithTimeout(probeCtx, 75*time.Second)
 		defer cancel()
 		var dirty int32
+		leaves := map[int64]model.ProxyProfile{}
+		for _, node := range s.store.Profiles() {
+			leaves[node.ID] = node
+		}
+		ids := []int64{}
+		connected := map[string][]string{}
+		for _, g := range s.engine.OutboundGroups() {
+			connected[g.Tag] = g.All
+		}
+		visited := map[string]bool{}
+		var collect func(string)
+		collect = func(tag string) {
+			if visited[tag] {
+				return
+			}
+			visited[tag] = true
+			if id, ok := topology.ParseProfileIDFromTag(tag); ok {
+				ids = append(ids, id)
+				return
+			}
+			for _, m := range connected[tag] {
+				collect(m)
+			}
+		}
+		collect(strings.TrimSpace(p.GroupTag))
+		run := s.newMeasurement(ids)
 		delays, err := s.engine.TestOutboundGroupStream(ctx, strings.TrimSpace(p.GroupTag), st.UrlTestUrl, timeoutMs, conc, func(tag string, ms int) {
 			if probeCtx.Err() != nil {
 				return
 			}
 			if pid, ok := topology.ParseProfileIDFromTag(tag); ok {
-				s.store.SetProfileLatencyMemory(pid, ms)
-				atomic.StoreInt32(&dirty, 1)
-				s.broadcast("event/urlTestResult", map[string]any{
-					"probeId":   p.ProbeID,
-					"profileId": pid,
-					"latencyMs": ms,
-				})
+				if s.publishMeasurement(leaves[pid], ms, run, p.ProbeID, "", st) {
+					atomic.StoreInt32(&dirty, 1)
+				}
 			}
 		})
 		if atomic.LoadInt32(&dirty) != 0 {
@@ -5400,7 +5527,15 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 		return s.handleSyncInspect()
 
 	case "sync/push":
-		return s.handleSyncPush()
+		var p struct {
+			Token string `json:"token"`
+		}
+		if len(rawParams) > 0 && json.Unmarshal(rawParams, &p) != nil {
+			return nil, errBackupInvalid
+		}
+		s.backupMu.Lock()
+		defer s.backupMu.Unlock()
+		return s.handleSyncPush(p.Token)
 
 	case "sync/pull":
 		return s.handleSyncPull()
@@ -5449,9 +5584,9 @@ func (s *Server) handleSyncInspect() (any, error) {
 	return cloudsync.ParseRemoteMeta(raw)
 }
 
-func (s *Server) handleSyncPush() (any, error) {
+func (s *Server) handleSyncPush(confirm string) (any, error) {
 	// Keep the upload account, credentials and content in one atomic snapshot.
-	view, _ := s.store.PrepareSubscription()
+	view, commit := s.store.PrepareSubscription()
 	st := view.Settings()
 	if runtime.GOOS == "darwin" && strings.TrimSpace(st.SyncEncryptionPassword) == "" {
 		return nil, errBackupPassword
@@ -5462,8 +5597,12 @@ func (s *Server) handleSyncPush() (any, error) {
 	// Preserve existing other-platform snapshots (e.g. Android per-app packages).
 	// Only treat REMOTE_NOT_FOUND as an empty first-time remote; fail closed on network/auth/decrypt errors.
 	var existingSnapshots map[string]json.RawMessage
-	prevRaw, dlErr := cloudsync.DownloadRaw(ctx, &st, s.activeProxyDialer())
+	var etag string
+	prevRaw, dlErr := cloudsync.DownloadRaw(ctx, &st, s.activeProxyDialer(), &etag)
 	if dlErr != nil {
+		if confirm != "" {
+			return nil, cloudsync.ErrRemoteConflict
+		}
 		if !errors.Is(dlErr, cloudsync.ErrRemoteNotFound) {
 			return nil, fmt.Errorf("read existing remote snapshot before push: %w", dlErr)
 		}
@@ -5476,6 +5615,21 @@ func (s *Server) handleSyncPush() (any, error) {
 			if runtime.GOOS == "darwin" && (validateMacCloudPayload(prevPayload) != nil ||
 				(len(prevPayload.Profiles) > 0 && len(view.Profiles()) == 0)) {
 				return nil, errBackupInvalid
+			}
+			if !cloudsync.StrongETag(etag) {
+				return nil, cloudsync.ErrNoValidator
+			}
+			// Bind the confirmation to the complete remote response, target and local revision.
+			identity, _ := json.Marshal([]string{syncTarget(st), etag, remoteVersion(prevRaw)})
+			if confirm != "" {
+				if !s.pushPreview.consume(view, identity, confirm) {
+					return nil, cloudsync.ErrRemoteConflict
+				}
+			} else if view.RemoteBase(syncTarget(st)) != remoteVersion(prevRaw) {
+				return map[string]any{"conflict": true, "token": s.pushPreview.issue(view, identity),
+					"groupCount": len(prevPayload.Groups), "profileCount": len(prevPayload.Profiles), "ruleCount": len(prevPayload.Rules),
+					"localGroups": len(view.Groups()), "localProfiles": len(view.Profiles()), "localRules": len(view.Rules()),
+					"updatedAtMs": prevPayload.UpdatedAtMs}, nil
 			}
 			existingSnapshots = prevPayload.PlatformSnapshots
 		}
@@ -5490,6 +5644,13 @@ func (s *Server) handleSyncPush() (any, error) {
 		view.PolicyGroups(),
 	)
 	payload.RoutingProfiles = view.RoutingProfiles()
+	entries := view.CustomRuleSets()
+	for _, e := range entries {
+		payload.CustomRuleSets = append(payload.CustomRuleSets, portableRuleEntry(e))
+	}
+	if st.SyncEncryptionPassword != "" {
+		payload.RuleFiles = s.collectRuleFiles(entries)
+	}
 	if runtime.GOOS == "darwin" && validateMacCloudPayload(&payload) != nil {
 		return nil, errBackupInvalid
 	}
@@ -5500,19 +5661,22 @@ func (s *Server) handleSyncPush() (any, error) {
 	if runtime.GOOS == "darwin" && (len(encoded) > backupMaxFile || !s.store.StageCurrent(view)) {
 		return nil, errBackupStale
 	}
-	if err := cloudsync.UploadRaw(ctx, &st, s.activeProxyDialer(), encoded); err != nil {
+	if err := cloudsync.UploadRaw(ctx, &st, s.activeProxyDialer(), encoded, etag); err != nil {
 		return nil, err
 	}
 
-	if _, err := s.store.UpdateSettings(func(cur *model.AppSettings) {
-		if runtime.GOOS == "darwin" && (cur.WebdavUrl != st.WebdavUrl || cur.WebdavUsername != st.WebdavUsername || cur.SyncFileName != st.SyncFileName) {
-			return
-		}
+	if _, err := view.UpdateSettings(func(cur *model.AppSettings) {
 		cur.SyncProvider = cloudsync.ProviderWebDAV
 		cur.SyncLastAtMs = payload.UpdatedAtMs
 		cur.SyncLastDevice = payload.DeviceName
 	}); err != nil {
 		return nil, err
+	}
+	if err := view.RecordRemoteBase(syncTarget(st), remoteVersion(encoded)); err != nil {
+		return nil, err
+	}
+	if err := commit(); err != nil {
+		return nil, errBackupStale
 	}
 	snap := s.stateSnapshot()
 	s.broadcast("event/stateSync", snap)
@@ -5544,7 +5708,15 @@ func (s *Server) handleSyncPull() (any, error) {
 		if err := staged.ReplaceSyncedDataWithRoutingProfiles(mergedSettings, payload.Groups, payload.Profiles, payload.Rules, payload.PolicyGroups, payload.RoutingProfiles); err != nil {
 			return false, err
 		}
-		return true, nil
+		for _, entry := range payload.CustomRuleSets {
+			if _, err := engine.ValidateRuleSetTag(entry.Tag); err != nil || engine.IsBundledRuleSetTag(entry.Tag) {
+				return false, errBackupInvalid
+			}
+			if _, err := staged.SaveCustomRuleSet(portableRuleEntry(entry)); err != nil {
+				return false, err
+			}
+		}
+		return true, staged.RecordRemoteBase(syncTarget(st), remoteVersion(raw))
 	}); err != nil {
 		return nil, err
 	}
@@ -5641,9 +5813,11 @@ func (s *Server) addSubscription(
 		LastUpdatedMs:        model.NowMs(),
 		UploadBytes:          res.UserInfo.Upload,
 		DownloadBytes:        res.UserInfo.Download,
-		TotalBytes:           res.UserInfo.Total,
-		ExpireMs:             res.UserInfo.ExpireMs,
-		ImportMode:           mode,
+		QuotaReported:        res.UserInfo.HasTotal, ExpiryReported: res.UserInfo.HasExpire,
+		UsageReported: res.UserInfo.HasUpload && res.UserInfo.HasDownload,
+		TotalBytes:    res.UserInfo.Total,
+		ExpireMs:      res.UserInfo.ExpireMs,
+		ImportMode:    mode,
 	}
 
 	if mode == "FULL_CONFIG" {
@@ -5771,12 +5945,14 @@ func (s *Server) refreshConfirmedSubscription(grp model.ProxyGroup, automatic bo
 			return mErr
 		}
 		metaGrp.LastUpdatedMs = model.NowMs()
-		if res.UserInfo.Total > 0 || res.UserInfo.Upload > 0 || res.UserInfo.Download > 0 || res.UserInfo.ExpireMs > 0 {
-			metaGrp.UploadBytes = res.UserInfo.Upload
-			metaGrp.DownloadBytes = res.UserInfo.Download
-			metaGrp.TotalBytes = res.UserInfo.Total
-			metaGrp.ExpireMs = res.UserInfo.ExpireMs
-		}
+		// Header values are a snapshot, never merge counters across refreshes.
+		metaGrp.UploadBytes = res.UserInfo.Upload
+		metaGrp.DownloadBytes = res.UserInfo.Download
+		metaGrp.TotalBytes = res.UserInfo.Total
+		metaGrp.ExpireMs = res.UserInfo.ExpireMs
+		metaGrp.QuotaReported = res.UserInfo.HasTotal
+		metaGrp.ExpiryReported = res.UserInfo.HasExpire
+		metaGrp.UsageReported = res.UserInfo.HasUpload && res.UserInfo.HasDownload
 		_, uErr := view.UpdateGroup(metaGrp)
 		return uErr
 	}
@@ -6018,13 +6194,18 @@ func (s *Server) runUrlTestBatchWithContext(probeCtx context.Context, req urlTes
 		return nil, err
 	}
 	targets := make([]model.ProxyProfile, 0, len(profileIDs))
+	eligible := make(map[int64]bool, len(profileIDs))
 	byTag := make(map[string]*model.ProxyProfile)
 	var tags []string
 	for _, id := range profileIDs {
 		if err := probeCtx.Err(); err != nil {
 			return nil, err
 		}
+		if eligible[id] {
+			continue
+		}
 		if prof, ok := s.store.GetProfile(id); ok && prof.Config.Protocol != model.ProtocolCustom {
+			eligible[id] = true
 			targets = append(targets, prof)
 			tag := fmt.Sprintf("node-%d", prof.ID)
 			byTag[tag] = &targets[len(targets)-1]
@@ -6032,7 +6213,7 @@ func (s *Server) runUrlTestBatchWithContext(probeCtx context.Context, req urlTes
 		}
 	}
 	if len(targets) == 0 {
-		return map[string]any{"tested": 0}, nil
+		return req.summary(eligible, map[int64]int{}, false), nil
 	}
 
 	settings := s.store.Settings()
@@ -6054,19 +6235,13 @@ func (s *Server) runUrlTestBatchWithContext(probeCtx context.Context, req urlTes
 			if testErr != nil {
 				ms = 0
 			}
-			_ = s.store.UpdateProfileLatency(pid, ms)
-			errText := ""
-			if testErr != nil {
-				errText = engine.SanitizeProbeError(testErr)
+			detail := engine.SanitizeProbeError(testErr)
+			if !s.publishMeasurement(targets[0], ms, req.run, req.ProbeID, detail, settings) {
+				return map[string]any{"superseded": true}, nil
 			}
-			s.broadcast("event/urlTestResult", map[string]any{
-				"probeId":   req.ProbeID,
-				"profileId": pid,
-				"latencyMs": ms,
-				"error":     errText,
-			})
+			_ = s.store.Flush()
 			s.broadcast("event/stateSync", s.stateSnapshot())
-			return map[string]any{"tested": 1, "results": map[int64]int{pid: ms}}, nil
+			return req.summary(eligible, map[int64]int{pid: ms}, false), nil
 		}
 	}
 
@@ -6086,15 +6261,9 @@ func (s *Server) runUrlTestBatchWithContext(probeCtx context.Context, req urlTes
 			}
 			id := byTag[tag].ID
 			if cerr, failed := compileErrors[id]; failed {
-				s.store.SetProfileLatencyMemory(id, 0)
-				s.setProbeDelay(id, 0, settings)
-				results[id] = 0
-				s.broadcast("event/urlTestResult", map[string]any{
-					"probeId":   req.ProbeID,
-					"profileId": id,
-					"latencyMs": 0,
-					"error":     engine.SanitizeStageError("configuration", cerr),
-				})
+				if s.publishMeasurement(*byTag[tag], 0, req.run, req.ProbeID, engine.SanitizeStageError("configuration", cerr), settings) {
+					results[id] = 0
+				}
 				continue
 			}
 			filteredTags = append(filteredTags, tag)
@@ -6122,17 +6291,11 @@ func (s *Server) runUrlTestBatchWithContext(probeCtx context.Context, req urlTes
 				return
 			}
 			id := target.ID
-			s.store.SetProfileLatencyMemory(id, r.LatencyMs)
-			s.setProbeDelay(id, r.LatencyMs, settings)
-			resMu.Lock()
-			results[id] = r.LatencyMs
-			resMu.Unlock()
-			s.broadcast("event/urlTestResult", map[string]any{
-				"probeId":   req.ProbeID,
-				"profileId": id,
-				"latencyMs": r.LatencyMs,
-				"error":     r.Error,
-			})
+			if s.publishMeasurement(*target, r.LatencyMs, req.run, req.ProbeID, r.Error, settings) {
+				resMu.Lock()
+				results[id] = r.LatencyMs
+				resMu.Unlock()
+			}
 		}
 		run := func(part []string) error {
 			raw := cfgJson
@@ -6163,13 +6326,13 @@ func (s *Server) runUrlTestBatchWithContext(probeCtx context.Context, req urlTes
 	if hasResults {
 		_ = s.store.Flush()
 	}
-	if err != nil {
+	if err != nil && ctx.Err() == nil {
 		return nil, errors.New(engine.SanitizeProbeError(err))
 	}
 	if s.engine.IsRunning() {
 		s.broadcast("event/stateSync", s.stateSnapshot())
 	}
-	return map[string]any{"tested": len(results), "results": results}, nil
+	return req.summary(eligible, results, errors.Is(ctx.Err(), context.DeadlineExceeded)), nil
 }
 
 // Split only failures raised before the first worker starts. Never repeat

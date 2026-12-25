@@ -1,4 +1,4 @@
-import radiumMark from '../../../../../rust-desktop/icons/radium.png'
+import { RadiumAnimatedIcon } from '@/components/RadiumAnimatedIcon'
 import { radiumNotes } from '@/utils/radiumNotes'
 import { macText, macUpdateActions, macUpdateIdle, macUpdateResult } from '@/utils/macAccess'
 import { ReleaseNotesMarkdown } from '@/components/ReleaseNotesMarkdown'
@@ -699,24 +699,6 @@ function macUpdateMessage(code: string, t: ReturnType<typeof macText>) {
   }
 }
 
-const facets = [
-  '0 0,52% 0,45% 45%', '52% 0,100% 0,45% 45%', '100% 0,100% 52%,45% 45%',
-  '100% 52%,100% 100%,45% 45%', '100% 100%,53% 100%,45% 45%',
-  '53% 100%,0 100%,45% 45%', '0 100%,0 48%,45% 45%', '0 48%,0 0,45% 45%'
-]
-
-function RadiumMark() {
-  return (
-    <span className="radium-assembly" aria-hidden="true">
-      <img alt="" src={radiumMark} draggable={false} />
-      {facets.map((polygon, index) => (
-        <img key={polygon} alt="" src={radiumMark} draggable={false}
-          style={{ clipPath: 'polygon(' + polygon + ')', animationDelay: (index * 38) + 'ms' }} />
-      ))}
-    </span>
-  )
-}
-
 function MacSoftwareUpdate({ currentVersion, language, onCheck, palette, majorMinor }: {
   palette: GlassPalette
   majorMinor: string
@@ -782,7 +764,7 @@ function MacSoftwareUpdate({ currentVersion, language, onCheck, palette, majorMi
       <section className={radium ? 'radium-update-hero' : card}>
         <div className={radium ? 'flex flex-col items-center text-center gap-2' : 'flex items-center gap-3'}>
           {radium ? <>
-            <RadiumMark />
+            <RadiumAnimatedIcon />
             <UpdateWordmark name={appName} palette={palette} majorMinor={majorMinor} />
           </> : <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl"
             style={{ backgroundColor: 'rgba(var(--hb-primary-rgb), 0.12)', color: 'var(--hb-primary)' }}>

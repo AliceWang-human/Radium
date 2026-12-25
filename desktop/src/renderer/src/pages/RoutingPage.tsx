@@ -61,6 +61,10 @@ export const RoutingPage: React.FC<{ embedded?: boolean }> = ({ embedded = false
   const loadRunningProcesses = useAppStore((s) => s.loadRunningProcesses)
   const saveRule = useAppStore((s) => s.saveRule)
   const deleteRule = useAppStore((s) => s.deleteRule)
+  const revision = useAppStore(s => s.configRevision)
+  const canUndo = useAppStore(s => s.undoKind === 'rules')
+  const undo = useAppStore(s => s.undoChange)
+  const [reset, setReset] = useState<{id:string; name:string; count:number; kept:number; revision?:number} | null>(null)
   const resetDefaultRules = useAppStore((s) => s.resetDefaultRules)
   const saveRoutingProfile = useAppStore((s) => s.saveRoutingProfile)
   const duplicateRoutingProfile = useAppStore((s) => s.duplicateRoutingProfile)
@@ -134,7 +138,7 @@ export const RoutingPage: React.FC<{ embedded?: boolean }> = ({ embedded = false
   const stripEmojis = settings?.stripGroupEmojis !== false
   const [editing, setEditing] = useState<RoutingRule | null>(null)
   const [pendingDelete, setPendingDelete] = useState<RoutingRule | null>(null)
-  const [updatingSrs, setUpdatingSrs] = useState(false)
+  const updatingSrs = useAppStore(s => s.ruleSetUpdating)
 
   const enabledCount = rules.filter((r) => r.enabled).length
   const stripLabel = (raw: string) =>
@@ -307,19 +311,16 @@ export const RoutingPage: React.FC<{ embedded?: boolean }> = ({ embedded = false
             size="sm"
             glyph="Sync"
             disabled={updatingSrs}
-            onClick={async () => {
-              setUpdatingSrs(true)
-              await updateRuleSets()
-              setUpdatingSrs(false)
-            }}
+            onClick={() => void updateRuleSets()}
           >
             {updatingSrs ? strings.updatingRulesets : strings.updateRulesets}
           </PrismPillButton>
+          {canUndo && <PrismPillButton size="sm" onClick={() => void undo()}>{isEn ? 'Undo reset' : '撤销重置'}</PrismPillButton>}
           {!isFullSubOwned && (
             <PrismPillButton
               size="sm"
               glyph="Reset"
-              onClick={() => void resetDefaultRules(currentProfile.id)}
+              onClick={() => setReset({id:currentProfile.id, name:displayProfileName(currentProfile), count:rules.length, kept:allRules.length-rules.length, revision})}
             >
               {strings.resetDefaults}
             </PrismPillButton>
@@ -766,6 +767,12 @@ export const RoutingPage: React.FC<{ embedded?: boolean }> = ({ embedded = false
           </form>
         )}
       </PrismDialog>
+      {reset && <PrismConfirmDialog open title={strings.resetDefaults} destructive
+        confirmText={strings.resetDefaults} cancelText={strings.cancel} onClose={() => setReset(null)}
+        onConfirm={() => { setReset(null); void resetDefaultRules(reset.id,reset.revision) }}>
+        <p>{reset.name} · {isEn ? 'Rules to replace' : '将替换的规则'} {reset.count}</p>
+        <p>{isEn ? 'Other rules kept, including subscription rules' : '保留其他方案和订阅规则'} {reset.kept}</p>
+      </PrismConfirmDialog>}
       <PrismConfirmDialog
         open={Boolean(pendingDelete)}
         title={strings.deleteRuleConfirmTitle}

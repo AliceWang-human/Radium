@@ -143,6 +143,9 @@ impl FileTicket {
         for name in ["profiles", "groups", "rules", "policyGroups"] {
             counts[name] = json!(p[name].as_u64().filter(|n| *n < (1 << 53)).ok_or(INVALID)?);
         }
+        if let Some(items) = p["ruleDependencies"].as_array() {
+            counts["ruleDependencies"] = json!(items);
+        }
         self.confirmed = Some((password, token.into()));
         Ok(counts)
     }

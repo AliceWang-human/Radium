@@ -184,7 +184,7 @@ test('batch results distinguish empty, old zero totals, skipped, all failed and 
     await f.settle()
     assert.equal(f.get().toasts[0].tone, tone)
     assert.match(f.get().toasts[0].message, label)
-    assert.deepEqual(f.calls, [{ method: 'subscription/refreshAll' }])
+    assert.deepEqual(f.calls, [{ method: 'subscription/refreshAll', params: { groupIds: [7] } }])
     assert.deepEqual(f.snapshots, [state])
   }
 })
@@ -200,7 +200,7 @@ test('partial updates can retry failures without touching successes, skipped gro
   ]
   const f = fixture(
     { state, updatedGroups: 1, totalNodes: 3, results },
-    { state, updatedGroups: 2, totalNodes: 6, results: [2, 3].map(groupId => ({ groupId, status: 'success', count: 3 })) },
+    ...[2, 3].map(groupId => ({state, updatedGroups: 1, totalNodes: 3, results: [{ groupId, status: 'success', count: 3 }]})),
     { needsConfirmation: true, warnings: mild }, success
   )
   f.all()
@@ -211,16 +211,16 @@ test('partial updates can retry failures without touching successes, skipped gro
   assert.doesNotMatch(JSON.stringify(f.dialog()), /private-fixture/)
   f.button('Retry failed updates').onClick()
   await f.settle()
-  assert.deepEqual(f.calls[1], { method: 'subscription/refreshAll', params: { groupIds: [2, 3] } })
+  assert.deepEqual(f.calls.slice(1), [2, 3].map(id => ({ method: 'subscription/refreshAll', params: { groupIds: [id] } })))
   assert.equal(f.button('Retry failed updates'), undefined)
   assert.match(f.dialog().title, /3 updated, 2 failed, 1 skipped/)
   f.button('Review update').onClick()
   await f.settle()
-  assert.deepEqual(f.calls[2], { method: 'subscription/refresh', params: { groupId: 7 } })
+  assert.deepEqual(f.calls[3], { method: 'subscription/refresh', params: { groupId: 7 } })
   f.button('Confirm and save').onClick()
   await f.settle()
   assert.match(f.dialog().title, /4 updated, 1 failed, 1 skipped/)
-  assert.equal(f.snapshots.length, 3)
+  assert.equal(f.snapshots.length, 4)
 })
 
 test('busy, preserved configuration and reload errors retain useful details without exposing URLs', async () => {

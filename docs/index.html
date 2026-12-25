@@ -45,7 +45,6 @@ figcaption{text-align:center;font-size:13px;margin-top:24px}
 .note{background:var(--mist);border-radius:15px;padding:18px 22px;font-size:14px;margin-top:22px}
 footer{font-size:13px;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:24px 0 42px}
 footer a{margin-right:16px}
-#replay{color:var(--action);padding-left:0}
 #mark{margin:0 0 14px}
 @media(max-width:820px){
  .hero,.row,.cols{display:flex;flex-direction:column;gap:36px;align-items:stretch}
@@ -56,40 +55,106 @@ footer a{margin-right:16px}
  .shot{border-radius:7px}
 }
 
-.radium-assembly { position:relative; display:block; width:96px; height:96px; pointer-events:none }
-.radium-assembly img { position:absolute; inset:0; width:100%; height:100%; user-select:none }
-.radium-assembly img:not(:first-child) { opacity:0 }
-@media (prefers-reduced-motion: no-preference) {
-  .radium-assembly img:first-child { animation:radium-reveal 1060ms both }
-  .radium-assembly img:not(:first-child) { animation:radium-fold 1040ms cubic-bezier(.21,.76,.21,1) both }
-  @keyframes radium-reveal { 0%,85% { opacity:0 } 100% {opacity:1} }
-  @keyframes radium-fold {
-    0% { opacity:0; transform:translate(var(--x),var(--y)) rotate(var(--turn)) scale(.7) }
-    32%,98% { opacity:1 }
-    76%,100% { transform:none }
-    100% { opacity:0 }
-  }
-  .radium-assembly img:nth-child(2) { --x:-26px; --y:-18px; --turn:-18deg }
-  .radium-assembly img:nth-child(3) { --x:16px; --y:-25px; --turn:18deg }
-  .radium-assembly img:nth-child(4) { --x:39px; --y:-14px; --turn:20deg }
-  .radium-assembly img:nth-child(5) { --x:34px; --y:12px; --turn:-20deg }
-  .radium-assembly img:nth-child(6) { --x:23px; --y:24px; --turn:13deg }
-  .radium-assembly img:nth-child(7) { --x:-17px; --y:28px; --turn:-22deg }
-  .radium-assembly img:nth-child(8) { --x:-32px; --y:12px; --turn:16deg }
-  .radium-assembly img:nth-child(9) { --x:-40px; --y:-10px; --turn:-24deg }
+/* Keep the icon motion in sync with desktop/src/renderer/src/theme/tokens.css. */
+.radium-artwork { clip-path: inset(10% round 19%) }
+.radium-icon-wrapper {
+  --icon-size: 124px;
+  --pulse-duration: 3s;
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: var(--icon-size);
+  height: var(--icon-size);
+  margin-bottom: 10px;
+  pointer-events: none;
 }
+.radium-logo {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 1px 1px rgb(0 22 55 / 22%)) drop-shadow(0 3px 5px rgb(0 25 60 / 7%));
+}
+.radium-logo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+}
+.radium-halo, .radium-ink { display: none }
+@media (prefers-reduced-motion: no-preference) {
+  /* One three-second cycle. A small dip precedes the bloom, then the
+     highlight crosses the ink while the tile is at its largest. */
+  .radium-halo {
+    display: block;
+    position: absolute;
+    inset: 0;
+    border-radius: 36%;
+    background: #0073ff;
+    filter: blur(calc(var(--icon-size) * .135));
+    animation: radium-halo-pulse var(--pulse-duration) linear infinite;
+  }
+  .radium-logo {
+    animation: radium-icon-breathe var(--pulse-duration) infinite;
+  }
+  .radium-ink {
+    display: block;
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    -webkit-mask: url('images/radium-r-mask.png') center / contain no-repeat;
+    mask: url('images/radium-r-mask.png') center / contain no-repeat;
+  }
+  .radium-wave {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(124deg, transparent 38%, #5ebaff42 43%, #83e9ffb8 50%,
+      #6dceff58 56%, transparent 62%);
+    animation: radium-wave var(--pulse-duration) linear infinite;
+  }
+  @keyframes radium-icon-breathe {
+    0%, 14%, 100% { transform: scale(1) }
+    26% { transform: scale(.955); animation-timing-function: ease-in-out }
+    51% { transform: scale(1.068) }
+    86% { transform: scale(1.078); animation-timing-function: ease-in-out }
+  }
+  @keyframes radium-halo-pulse {
+    0%, 20%, 100% { opacity: 0; transform: scale(.82) }
+    33% { opacity: .28; transform: scale(.92) }
+    43% { opacity: .65; transform: scale(1) }
+    56%, 82% { opacity: .83; transform: scale(1.06) }
+    93% { opacity: .48; transform: scale(1.02) }
+  }
+  @keyframes radium-wave {
+    0%, 43% { transform: translate(-39%, -27%) }
+    93%, 100% { transform: translate(39%, 27%) }
+  }
+}
+#mark{display:flex;align-items:center;justify-content:center}
+#mark .radium-icon-wrapper{--icon-size:160px;margin:10px auto}
+.notes{border-radius:22px;border:1px solid var(--line);background:var(--tile);padding:20px clamp(18px,3vw,34px)}
+.notes .bar{margin:0 auto 20px}
+.notes ul{font-size:15px;color:var(--copy);padding-left:1.1em;margin:12px 0 4px}
+.notes li+li{margin-top:12px}
+.notes li::marker{color:var(--action)}
+.notes strong{color:var(--ink)}
+.notes figcaption{margin-top:20px}
 </style>
-<nav><a href="#start"><img src="../rust-desktop/icons/radium.png" alt="">Radium</a><a href="#daily">日常使用</a><a href="#share">分享</a><a href="#updates">更新</a><a href="#about">许可</a></nav>
+<nav><a href="#start"><img class="radium-artwork" src="images/Radium_512x512.png" alt="">Radium</a><a href="#daily">日常使用</a><a href="#share">分享</a><a href="#updates">更新</a><a href="#about">许可</a></nav>
 <main id="start">
 <section class="hero">
 <div><div class="eyebrow">MACOS 开源代理客户端　/　APPLE SILICON</div>
 <h1>Radium</h1>
 <strong>让网站和应用<br>各走合适的线路。</strong>
-<p>视频直连，Git 走代理，访达照常访问家里的 NAS。设好规则，就不用反复切换全局模式。</p>
-<a class="pill" href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.1/Radium-v1.0.1-macos-arm64.dmg">下载 Mac 版　↓</a><span class="meta">v1.0.1 正式版　·　macOS 14 实拍</span></div>
+<p>视频直连，Git 走代理，访达照常访问家里的 NAS。把这些选择存成一套路由方案，切换节点时仍能沿用。</p>
+<a class="pill" href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.2/Radium-v1.0.2-macos-arm64.dmg">下载 Mac 版　↓</a><span class="meta">v1.0.2 正式版　·　已在 macOS 14 验证</span></div>
 <figure><img class="shot" id="gallery" src="images/routing.png" alt="路由">
 <div class="bar" data-for="gallery" aria-label="切换实拍画面">
 <button aria-pressed="true" data-src="routing">路由</button><button data-src="home">仪表盘</button><button data-src="nodes">代理节点</button><button data-src="dev">开发工具</button></div>
+<figcaption>早期版本实拍，使用虚构的演示节点。</figcaption>
 </figure>
 </section>
 <section id="daily">
@@ -98,54 +163,63 @@ footer a{margin-right:16px}
 <p>在「工具 → 活跃连接」里搜一下域名。每条连接都有自己的出站和匹配规则，视频和网页也可能走了两条不同的线路。</p>
 <div class="cols">
 <div><b>连接</b><h3>先用系统代理</h3><p>导入订阅、选好节点，再从仪表盘连接。某个应用不跟随系统设置？可以再开启 TUN，为它单独设置分流。</p></div>
-<div><b>开发</b><h3>只让终端走代理</h3><p>从菜单栏复制本地 HTTP 或 SOCKS5 地址。Git、npm、pnpm、pip 和 Cargo 也可以在开发工具页里分别设置。</p></div>
+<div><b>开发</b><h3>只让终端走代理</h3><p>启动核心后，在「开发工具」复制临时命令，粘贴到当前终端。关闭该终端后即失效。</p></div>
 <div><b>后台</b><h3>收起窗口，下载继续</h3><p>开启自动轻量化，隐藏窗口后按设定释放页面。选择仅保留核心时，等后台接手后界面会退出，重新打开就能接回来。</p></div>
 </div></section>
 <section class="row" id="share">
 <div><small>02　/　分享与迁移</small>
 <h2>一趟旅行，<br>带走几个节点就够了。</h2>
 <p>选中需要的节点，或把整个分组导出为链接和二维码。默认只分享当前快照，原订阅地址需要另外确认。</p>
-<p>换电脑时，用密码加密完整配置，在新 Mac 上预览后再替换。还可以用自己的 WebDAV 服务同步。</p>
+<p>换电脑时，用密码加密完整配置，在新 Mac 上预览后再替换。加密备份可带上最多 8 MiB 的自定义规则文件。使用 WebDAV 同步时，云端有改动会先提示你对比。</p>
 <div class="note">二维码和 TXT 里可能包含明文凭据。演示中的四个节点都是虚构的。</div></div>
 <figure><img class="shot" id="sharing" src="images/qr.png" alt="逐个扫码"><div class="bar" data-for="sharing"><button data-src="share">选择范围</button><button data-src="qr" aria-pressed="true">逐个扫码</button><button data-src="profiles">订阅配置</button></div></figure>
 </section>
 <section class="row" id="updates"><div>
-<div id="mark"></div>
-<small>03　/　软件更新</small><h2>用你选的语言，<br>读这一版的变化。</h2>
-<p>打开软件更新，雨燕在图标上合拢。切到英文或繁體中文，说明也会跟着切换。选择语言可以查看实机画面。</p>
-<button id="replay">↻　重播图标动画</button>
-<p>更新包下载后会先校验，确认安装才会重启。如果新版本首次启动失败，Radium 会尝试恢复旧应用。</p>
-</div><figure><img class="shot" id="update" src="images/zh.png" alt="简体中文"><div class="bar" data-for="update"><button data-src="zh" aria-pressed="true">简体中文</button><button data-src="trad">繁體中文</button><button data-src="en">English</button></div></figure></section>
+<small>03　/　软件更新</small><h2>Radium v1.0.2</h2>
+<p>代理核心运行时，程序坞图标右下角会亮起绿点。更新页上的蓝色光晕和高光与连接状态无关，开启「减弱动态效果」后图标保持静止。</p>
+<p>从「工具 → 软件更新」下载，校验完成后断开代理，确认安装并重启。若完全退出后又看到旧白框，直接点程序坞原图标打开一次即可。</p>
+<p><a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.2">完整更新日志</a>　·　<a href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.2/SHA256SUMS">SHA-256</a></p>
+</div>
+<figure class="notes">
+<div id="mark" aria-hidden="true"><span class="radium-icon-wrapper"><span class="radium-halo"></span><span class="radium-logo"><img class="radium-artwork" src="images/Radium_512x512.png" alt=""><span class="radium-ink"><span class="radium-wave"></span></span></span></span></div>
+<div class="bar" aria-label="更新日志语言" role="group"><button data-lang="zh-CN" aria-pressed="true">简体中文</button><button data-lang="zh-TW" aria-pressed="false">繁體中文</button><button data-lang="en" aria-pressed="false">English</button></div>
+<div aria-live="polite">
+<div data-notes="zh-CN" lang="zh-CN"><ul>
+<li><strong>订阅更新</strong>　手动导入的节点会存入本地分组。刷新完整订阅时保留你新建的本地策略组，遇到同名冲突会提示你处理。</li>
+<li><strong>测速与清理</strong>　中断后可只重试未完成项。清理前会列出本次测速中明确超时的可见节点，误删后可以撤销一次。</li>
+<li><strong>备份与同步</strong>　加密备份可附带自定义规则文件，总计最多 8 MiB，恢复前会列出缺失项。WebDAV 发现云端有改动时，先对比两端配置再决定是否覆盖。</li>
+</ul></div>
+<div data-notes="zh-TW" lang="zh-TW" hidden><ul>
+<li><strong>訂閱更新</strong>　手動匯入的節點會存入本機群組。更新完整訂閱時會保留你新建的本機策略群組，遇到同名衝突時會提示你處理。</li>
+<li><strong>測速與清理</strong>　中斷後可只重試未完成的項目。清理前會列出本次測速中確定逾時的可見節點，誤刪後可復原一次。</li>
+<li><strong>備份與同步</strong>　加密備份可附帶自訂規則檔案，合計最多 8 MiB，還原前會列出缺少的項目。WebDAV 偵測到雲端有變更時，可先比較兩端設定再決定是否覆寫。</li>
+</ul></div>
+<div data-notes="en" lang="en" hidden><ul>
+<li><strong>Subscriptions</strong> keep manually imported servers in local groups. Refreshing a full configuration preserves newly created local policy groups and flags name conflicts.</li>
+<li><strong>Latency tests</strong> let you retry only unfinished checks. Review the visible servers that timed out in the current test before removing them. You can undo the removal once.</li>
+<li><strong>Encrypted backups</strong> can include up to 8 MiB of custom rule files. Review any missing files before restoring. If a WebDAV backup has changed, compare both configurations before overwriting it.</li>
+</ul></div>
+</div><figcaption>v1.0.2 更新摘要 · 点击切换语言</figcaption>
+</figure></section>
 <section id="about"><small>04　/　项目与许可</small>
 <h2>为 Apple 芯片 Mac 开发。</h2>
 <p>Radium 用 Rust 和 Tauri 管理桌面与后台，React 界面运行在系统 WebKit 上，Go 核心使用 sing-box 处理网络连接。项目在 Barium 和 HacBox 的基础上独立维护。感谢上游作者与贡献者。</p>
-<p class="note"><a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.1">v1.0.1 正式版</a> 为本地签名，未经 Apple 公证。使用时需自备节点或订阅。旧测试版 需手动迁移。检查更新会访问 GitHub，可在设置中关闭自动检查。</p>
+<p class="note"><a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.2">v1.0.2 正式版</a> 为本地签名，未经 Apple 公证。使用时需自备节点或订阅。版本号更高的测试版需手动迁移。检查更新会访问 GitHub，可在设置中关闭自动检查。</p>
 </section>
-<footer><div>Radium　·　项目和图稿按 GPL-3.0-or-later 提供，品牌权利保留。</div><div>
-<a href="../LICENSE">许可证</a><a href="../NOTICE">上游声明</a><a href="../rust-desktop/icons/SOURCE.md">图稿</a><a href="../THIRD_PARTY_NOTICES.txt">第三方许可</a></div></footer>
+<footer><div>Radium　·　项目采用 GPL-3.0-or-later。图标来源另列，品牌权利保留。</div><div>
+<a href="https://github.com/AliceWang-human/Radium/blob/main/LICENSE">许可证</a><a href="https://github.com/AliceWang-human/Radium/blob/main/NOTICE">上游声明</a><a href="https://github.com/AliceWang-human/Radium/blob/main/rust-desktop/icons/SOURCE.md">图稿</a><a href="https://github.com/AliceWang-human/Radium/blob/main/THIRD_PARTY_NOTICES.txt">第三方许可</a></div></footer>
 </main>
 <script>
-function replay(){
- const mark=document.createElement('span')
- mark.className='radium-assembly'
- const pieces=[
-  '0 0,52% 0,45% 45%', '52% 0,100% 0,45% 45%', '100% 0,100% 52%,45% 45%',
-  '100% 52%,100% 100%,45% 45%', '100% 100%,53% 100%,45% 45%',
-  '53% 100%,0 100%,45% 45%', '0 100%,0 48%,45% 45%', '0 48%,0 0,45% 45%'
-]
- for(const [index,polygon] of ['',...pieces].entries()){
-   const img=document.createElement('img')
-   img.alt=''
-   img.src=document.querySelector('nav img').src
-   if(polygon){img.style.clipPath='polygon('+polygon+')';img.style.animationDelay=(index-1)*38+'ms'}
-   mark.append(img)
- }
- document.getElementById('mark').replaceChildren(mark)
+const languages = document.querySelectorAll('[data-lang]')
+for (const button of languages) {
+  button.onclick = () => {
+    for (const other of languages) other.setAttribute('aria-pressed', String(other === button))
+    for (const panel of document.querySelectorAll('[data-notes]')) {
+      panel.hidden = panel.dataset.notes !== button.dataset.lang
+    }
+  }
 }
-document.querySelector('#replay').onclick=replay
-const observer=new IntersectionObserver(entries=>{if(entries[0].isIntersecting){replay();observer.disconnect()}})
-observer.observe(document.querySelector('#updates'))
-for(const group of document.querySelectorAll('.bar')){
+for(const group of document.querySelectorAll('.bar[data-for]')){
  const screen=document.getElementById(group.dataset.for)
  for(const button of group.querySelectorAll('button')){
   button.setAttribute('aria-pressed',button.getAttribute('aria-pressed')||'false')
@@ -153,7 +227,6 @@ for(const group of document.querySelectorAll('.bar')){
    for(const b of group.children)b.setAttribute('aria-pressed',String(button===b))
    screen.src='images/'+button.dataset.src+'.png'
    screen.alt=button.textContent
-   if(screen.id==='update')replay()
   }
  }
 }

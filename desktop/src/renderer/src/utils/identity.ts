@@ -10,7 +10,7 @@ export const macEdition = !isMacDesktop ? undefined
   : host.macEdition === build.edition && host.isMacLab === isMacLab ? build.edition
   : isMacLab ? 'lab' : 'unavailable'
 export const isRustNetworkLab = macEdition === 'release' && typeof host.macHandoff === 'function'
-export const macFallbackVersion = isRustNetworkLab ? '1.0.1' : '1.0.8'
+export const macFallbackVersion = isRustNetworkLab ? '1.0.2' : '1.0.8'
 export const appName = isMacDesktop ? build.productName : 'HacBox'
 export const defaultMixedPort = isMacDesktop ? build.defaultMixedPort : 2080
 export const syncFolder = isMacDesktop ? build.syncFolder : 'HacBox'

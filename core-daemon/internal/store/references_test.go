@@ -152,13 +152,14 @@ func TestMacPinnedRemovalBlockedBeforeCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.UpdateProfileLatency(pin, 0); err != nil {
-		t.Fatal(err)
+	s.BeginProbe([]int64{pin}, "test")
+	if _, ok := s.RecordProbe(nodes[1], 0, "test", "timeout"); !ok {
+		t.Fatal("record probe")
 	}
 	before, rev := checkRefBackup(t, s), s.configRevision
 	for name, remove := range map[string]func() error{
 		"single":  func() error { return s.DeleteProfile(pin) },
-		"batch":   func() error { _, err := s.DeleteTimedOutProfiles(id); return err },
+		"batch":   func() error { _, err := s.DeleteTimedOutProfiles(id, []int64{pin}, "test"); return err },
 		"group":   func() error { return s.DeleteGroup(id) },
 		"refresh": func() error { _, err := s.ReplaceGroupProfiles(id, []model.ProxyProfile{refNode(1080)}); return err },
 		"staged": func() error {

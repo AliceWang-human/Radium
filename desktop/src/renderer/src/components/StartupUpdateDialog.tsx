@@ -1,3 +1,4 @@
+import { RadiumAnimatedIcon } from '@/components/RadiumAnimatedIcon'
 import { radiumNotes } from '@/utils/radiumNotes'
 import { appName } from '@/utils/identity'
 import React from 'react'
@@ -44,15 +45,19 @@ export const StartupUpdateDialog: React.FC<{
       paddingClass="p-6"
     >
       <div className="flex flex-col items-center text-center">
-        <div
-          className="h-12 w-12 rounded-[16px] flex items-center justify-center mb-3.5"
-          style={{
-            backgroundColor: 'rgba(var(--hb-primary-rgb), 0.12)',
-            color: 'var(--hb-primary)'
-          }}
-        >
-          <HacIcon glyph="Update" size={22} />
-        </div>
+        {appName === 'Radium' ? (
+          <RadiumAnimatedIcon />
+        ) : (
+          <div
+            className="h-12 w-12 rounded-[16px] flex items-center justify-center mb-3.5"
+            style={{
+              backgroundColor: 'rgba(var(--hb-primary-rgb), 0.12)',
+              color: 'var(--hb-primary)'
+            }}
+          >
+            <HacIcon glyph="Update" size={22} />
+          </div>
+        )}
         <h3 className="text-[17px] font-semibold tracking-tight">{title}</h3>
 
         <div className="flex items-center justify-center gap-2 mt-2.5">

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hacrubin/hacbox/core-daemon/internal/cloudsync"
+	"github.com/hacrubin/hacbox/core-daemon/internal/engine"
 	"github.com/hacrubin/hacbox/core-daemon/internal/model"
 	"github.com/hacrubin/hacbox/core-daemon/internal/store"
 )
@@ -284,5 +285,66 @@ func TestMacBackupRemoteConfirmation(t *testing.T) {
 	got := s.store.Settings()
 	if got.ThemeMode != "LIGHT" || got.TunMtu != ss.Settings.TunMtu || got.PerAppEnabled != ss.Settings.PerAppEnabled || got.WebdavPassword != ss.Settings.WebdavPassword {
 		t.Fatal("bad cloud merge")
+	}
+}
+
+func TestReviewMacBackupOfflineDependency(t *testing.T) {
+	source := backupTestServer(t)
+	target := backupTestServer(t)
+	entry, err := source.store.SaveCustomRuleSet(model.RuleSetEntry{Tag: "from-backup", SourceType: "REMOTE_URL", Format: "source", URL: "https://rules.invalid/file.json?private=yes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte(`{"version":2,"rules":[{"domain_suffix":["example.test"]}]}`)
+	if err := source.rules.RestoreLocalFiles(engine.RuleSetFileBackup{Tag: entry.Tag, HasJson: true, JsonData: data}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.store.SaveRule(model.RoutingRule{Name: "offline example", Enabled: true, ProfileID: "default", Outbound: "direct", RuleSets: entry.Tag}); err != nil {
+		t.Fatal(err)
+	}
+	raw := testBackupExport(t, source)
+	params := map[string]any{"json": raw, "password": fixturePassword}
+	result, err := testBackupCall(target, "backup/preview", params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := result.(map[string]any)
+	deps := preview["ruleDependencies"].([]cloudsync.RuleDependency)
+	if len(deps) != 1 || deps[0].Source != "rules.invalid" || !deps[0].Included || len(deps[0].Rules) != 1 {
+		t.Fatal(deps)
+	}
+	if !target.rules.BackupLocalFiles(entry.Tag).JsonAbsent {
+		t.Fatal("preview modified disk")
+	}
+	params["confirm"] = true
+	params["token"] = preview["token"]
+	if _, err = testBackupCall(target, "backup/import", params); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := target.rules.LocalFileInfo(entry.Tag, "source"); !ok || len(target.store.CustomRuleSets()) != 1 {
+		t.Fatal("offline import failed")
+	}
+	payload := cloudsync.BuildPayload(source.store.Settings(), source.store.Groups(), source.store.Profiles(), source.store.Rules(), nil, source.store.PolicyGroups())
+	payload.RoutingProfiles = source.store.RoutingProfiles()
+	payload.CustomRuleSets = []model.RuleSetEntry{entry}
+	payload.RuleFiles = source.collectRuleFiles(payload.CustomRuleSets)
+	encrypted, err := cloudsync.EncodeEnvelope(payload, source.store.Settings().SyncEncryptionPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := backupTestServer(t)
+	process := func(token string) (any, error) {
+		v, commit := other.store.PrepareSubscription()
+		return other.processMacRemoteBackup(encrypted, v, commit, token != "", token)
+	}
+	meta, err := process("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = process(meta.(*cloudsync.RemoteMeta).Token); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := other.rules.LocalFileInfo(entry.Tag, "source"); !ok || len(other.store.CustomRuleSets()) != 1 {
+		t.Fatal("cloud restore failed")
 	}
 }

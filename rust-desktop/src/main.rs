@@ -20,7 +20,7 @@ use std::{
     os::unix::fs::DirBuilderExt,
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
@@ -38,6 +38,7 @@ struct Desktop {
     test: bool,
     steps: AtomicUsize,
     done: AtomicBool,
+    smoke_result: Arc<OnceLock<Result<u32, i32>>>,
     #[cfg(feature = "network")]
     closing: AtomicBool,
     #[cfg(feature = "network")]
@@ -321,7 +322,10 @@ fn reopen_test(app: &AppHandle) -> Result<u32, String> {
             return Err("窗口未隐藏".into());
         }
         native::show(app);
-        thread::sleep(Duration::from_millis(125));
+        let until = Instant::now() + Duration::from_secs(2);
+        while !win.is_visible().unwrap_or(false) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(25));
+        }
         let current = check()?;
         if !win.is_visible().unwrap_or(false)
             || current["serverInstanceId"] != initial["serverInstanceId"]
@@ -345,19 +349,38 @@ fn finish_test(
         return Err("未在测试模式".into());
     }
     let complete = success && d.steps.load(Ordering::Acquire) == PAGES.len();
+    let result = d.smoke_result.clone();
     thread::spawn(move || {
-        if complete && let Ok(pid) = reopen_test(&app) {
-            println!(
-                "{}",
-                json!({"ready":true,"pages":PAGES.len(),"reopens":3,"pid":pid,"tray":true})
-            );
-            app.exit(0);
+        let outcome = if complete {
+            reopen_test(&app).map_err(|message| {
+                eprintln!("Desktop smoke failed during reopen: {message}");
+                1
+            })
         } else {
-            eprintln!("Desktop smoke failed");
-            app.exit(1);
+            eprintln!("Desktop smoke failed during rendering or state sync");
+            Err(1)
+        };
+        if result.set(outcome).is_ok() {
+            app.exit(outcome.err().unwrap_or(0));
         }
     });
     Ok(())
+}
+
+// A cold WebView in a VM can take most of the old 45-second budget to start.
+// Bound both inactivity and total runtime, including the final reopen checks.
+fn smoke_expired(elapsed: Duration, idle: Duration, pages: usize) -> bool {
+    elapsed >= Duration::from_secs(180)
+        || idle >= Duration::from_secs(if pages == 0 { 90 } else { 45 })
+}
+
+fn smoke_exit_code(code: i32, outcome: Option<&Result<u32, i32>>) -> i32 {
+    // macOS can return zero from the event loop even after a failed test.
+    match outcome {
+        Some(Ok(_)) => code,
+        Some(Err(reason)) => *reason,
+        None => 1,
+    }
 }
 
 fn build_window(app: &AppHandle, hidden: bool, test: bool) -> tauri::Result<()> {
@@ -398,6 +421,8 @@ fn main() {
             root
         }
     });
+    let smoke_result = Arc::new(OnceLock::new());
+    let outcome = smoke_result.clone();
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             desktop_rpc,
@@ -434,6 +459,10 @@ fn main() {
             if !test {
                 lifecycle::install_quit_handler(app.handle())?;
             }
+            // Refresh the Dock before the first snapshot, including on
+            // startup failure. A reattached running core can then light it.
+            #[cfg(feature = "network")]
+            native::dock_connected(false);
             let home = core::private_dir(&root, "Private")?;
             app.manage(Desktop {
                 session: Mutex::new(None),
@@ -442,6 +471,7 @@ fn main() {
                 test,
                 steps: AtomicUsize::new(0),
                 done: AtomicBool::new(false),
+                smoke_result,
                 #[cfg(feature = "network")]
                 closing: AtomicBool::new(false),
                 #[cfg(feature = "network")]
@@ -478,6 +508,7 @@ fn main() {
             };
             #[cfg(feature = "network")]
             if !test {
+                native::refresh_installed_icon();
                 lifecycle::observe(app.handle().clone());
             }
             tray::install(app)?;
@@ -497,9 +528,26 @@ fn main() {
             if test {
                 let handle = app.handle().clone();
                 thread::spawn(move || {
-                    thread::sleep(Duration::from_secs(45));
-                    eprintln!("Desktop smoke timeout");
-                    handle.exit(2);
+                    let d = handle.state::<Desktop>();
+                    let start = Instant::now();
+                    let (mut last, mut pages) = (start, 0);
+                    loop {
+                        thread::sleep(Duration::from_secs(1));
+                        if d.smoke_result.get().is_some() {
+                            break;
+                        }
+                        let current = d.steps.load(Ordering::Acquire);
+                        if current != pages {
+                            (last, pages) = (Instant::now(), current);
+                        }
+                        if smoke_expired(start.elapsed(), last.elapsed(), pages) {
+                            if d.smoke_result.set(Err(2)).is_ok() {
+                                eprintln!("Desktop smoke timeout after {pages} pages");
+                                handle.exit(2);
+                            }
+                            break;
+                        }
+                    }
                 });
             }
             Ok(())
@@ -538,6 +586,8 @@ fn main() {
             }
         }
         RunEvent::Exit => {
+            #[cfg(feature = "network")]
+            native::restore_dock_icon();
             #[cfg(feature = "updater")]
             if let Some(u) = app.try_state::<updater::Updater>() {
                 u.shutdown();
@@ -550,12 +600,39 @@ fn main() {
         _ => (),
     });
     drop(temp);
+    if test {
+        let code = smoke_exit_code(code, outcome.get());
+        if code == 0
+            && let Some(Ok(pid)) = outcome.get()
+        {
+            println!(
+                "{}",
+                json!({"ready":true,"pages":PAGES.len(),"reopens":3,"pid":pid,"tray":true})
+            );
+        }
+        std::process::exit(code);
+    }
     std::process::exit(code)
 }
 
 #[cfg(test)]
 mod navigation_tests {
     use super::*;
+    #[test]
+    fn smoke_has_bounded_progress_and_requires_positive_completion() {
+        let s = Duration::from_secs;
+        assert!(!smoke_expired(s(61), s(61), 0));
+        assert!(!smoke_expired(s(62), s(1), 2));
+        assert!(smoke_expired(s(90), s(90), 0));
+        assert!(smoke_expired(s(92), s(45), 2));
+        assert!(smoke_expired(s(180), s(1), 8));
+        assert_eq!(smoke_exit_code(0, None), 1);
+        assert_eq!(smoke_exit_code(0, Some(&Err(2))), 2);
+        assert_eq!(smoke_exit_code(0, Some(&Err(1))), 1);
+        assert_eq!(smoke_exit_code(1, Some(&Ok(42))), 1);
+        assert_eq!(smoke_exit_code(0, Some(&Ok(42))), 0);
+    }
+
     #[test]
     fn only_own_main_document() {
         for url in ["tauri://localhost/", "tauri://localhost/index.html"] {

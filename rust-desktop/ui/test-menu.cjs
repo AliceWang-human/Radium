@@ -192,7 +192,11 @@ test('the actual Update page and store use Network Lab commands and enforce veri
   })
   const ignored = new Proxy({}, { get: () => () => null })
   let prompt
+  const { version } = require('../tauri.network.conf.json')
   const mocks = {
+    ['../../../../../docs/releases/v' + version + '.md?raw']: {
+      default: readFileSync(join(__dirname, '../../docs/releases/v' + version + '.md'), 'utf8')
+    },
     '@shared/types': types.exports, react: React, 'react/jsx-runtime': framework('react/jsx-runtime'),
     zustand: framework('zustand'),
     '@/utils/identity': { appName, isMacDesktop: true, isRustNetworkLab: true, macEdition: 'release' },
@@ -217,6 +221,8 @@ test('the actual Update page and store use Network Lab commands and enforce veri
   const { getState: get, setState: set } = load('store/useAppStore.ts').useAppStore
   mocks['@/store/useAppStore'] = { useAppStore: selector => selector(get()) }
   mocks['@/utils/radiumNotes'] = load('utils/radiumNotes.ts')
+  mocks['@/assets/Radium_512x512.png'] = { default: 'Radium_512x512.png' }
+  mocks['@/components/RadiumAnimatedIcon'] = load('components/RadiumAnimatedIcon.tsx')
   const { UpdatePage } = load('pages/UpdatePage.tsx')
   const App = load('App.tsx').default
   const status = { state: 'STOPPED', serverInstanceId: 'core', macNetwork: { edition: 'release' } }
@@ -236,8 +242,20 @@ test('the actual Update page and store use Network Lab commands and enforce veri
   assert.match(initial, /自动检查已关闭/)
   assert.match(initial, /软件与内核更新/)
   assert.match(initial, /data-radium-glass="0"/)
-  assert.match(initial, /radium-assembly.*aria-label="Radium".*>1\.0<.*尚未检查更新.*v1\.0\.5.*检查更新/)
+  assert.match(initial, /radium-icon-wrapper.*aria-label="Radium".*>1\.0<.*尚未检查更新.*v1\.0\.5.*检查更新/)
   assert.doesNotMatch(initial, /已是最新版本/)
+  assert.match(initial, /radium-icon-wrapper".*radium-halo.*radium-logo.*radium-artwork.*Radium_512x512.png.*radium-ink.*radium-wave/)
+  assert.doesNotMatch(initial, /radium-(status-dot|orbit|rim)/)
+  set({ status: { ...status, state: 'RUNNING' } })
+  const running = page()
+  assert.match(running, /radium-halo.*radium-ink.*radium-wave/)
+  assert.doesNotMatch(running, /radium-status-dot/)
+  set({ coreDisconnected: true })
+  const disconnected = page()
+  assert.match(disconnected, /radium-halo.*radium-artwork.*radium-wave/)
+  assert.doesNotMatch(disconnected, /radium-status-dot/)
+  set({ status, coreDisconnected: false })
+  page()
   assert.equal(buttons.get('检查更新').glyph, 'Sync')
   const same = page({ release: { ...release, latestVersion: '1.0.5', latestTag: 'v1.0.5' },
     checkedAtMs: new Date(2026, 11, 23, 8, 7).getTime(), hasUpdate: false })
@@ -246,7 +264,7 @@ test('the actual Update page and store use Network Lab commands and enforce veri
   const core = page()
   assert.match(core, /data-radium-glass="1"/)
   assert.match(core, /sing-box 内核/)
-  assert.doesNotMatch(core, /radium-assembly/)
+  assert.doesNotMatch(core, /radium-icon-wrapper/)
   set({ updateTab: 'app' })
   page({ release: null, checkedAtMs: 0 })
   await get().setMacAutomatic(true)
@@ -805,29 +823,35 @@ test('share bridge separates QR preview, private files and explicit copy in the 
 })
 
 test('Radium renders exactly the selected translation, including system and offline modes', () => {
-  const notes = readFileSync(join(__dirname, '../../docs/releases/v1.0.1.md'), 'utf8')
+  const { version } = require('../tauri.network.conf.json')
+  const notes = readFileSync(join(__dirname, '../../docs/releases/v' + version + '.md'), 'utf8')
   const access = {}
   compile('../../desktop/src/renderer/src/utils/macAccess.ts').runInNewContext({
     exports: access, navigator: { language: 'zh-Hant-HK' }, require: () => ({})
   })
   const api = {}
   compile('../../desktop/src/renderer/src/utils/radiumNotes.ts').runInNewContext({
-    exports: api, require: key => key.endsWith('.md?raw') ? { default: notes } : access
+    exports: api, require: key => key.endsWith('/v' + version + '.md?raw') ? { default: notes } : access
   })
   const select = api.radiumNotes
+  const headings = { EN: 'English', ZH_CN: '简体中文', ZH_TW: '繁體中文', SYSTEM: '繁體中文' }
+  const bulletCount = select('EN', notes).match(/^- /gm)?.length
+  assert.ok(bulletCount > 0)
   const body = 'intro\r\n## English\r\nHello\r\n## 简体中文\r\n简体\r\n## 繁體中文\r\n繁體'
   for (const [locale, word] of [['EN', 'Hello'], ['ZH_CN', '简体'], ['ZH_TW', '繁體'], ['SYSTEM', '繁體']]) {
     assert.equal(select(locale, body), word)
-    const bundled = select(locale, undefined, '1.0.1')
+    const bundled = select(locale, undefined, version)
     assert.equal(bundled, select(locale, notes))
-    assert.equal(bundled.match(/^- /gm)?.length, 4)
-    assert.match(bundled, /540/)
+    assert.equal(bundled.match(/^- /gm)?.length, bulletCount)
+    assert.ok(notes.includes('## ' + headings[locale] + '\n\n' + bundled))
     assert.doesNotMatch(bundled, /##|GPL|Apache/)
   }
   assert.equal(select('EN', '## 简体中文\n内容'), '')
   assert.equal(select('EN', body + '\n## English\nduplicate'), '')
   assert.equal(select('EN', '双语正文 without headings'), '')
-  assert.equal(select('EN', undefined, '1.0.2'), '')
+  for (const other of ['1.0.1', '1.0.2', '1.0.3', '1.0.4', '1.0.5', '1.0.6', '1.0.8']) {
+    if (other !== version) assert.equal(select('EN', undefined, other), '')
+  }
 })
 
 test('the native Radium window reaches the existing compact bottom navigation', () => {

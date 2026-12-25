@@ -28,6 +28,7 @@ assert(fs.readdirSync(assets).some(f => {
 NODE
 node rust-desktop/ui/test-menu.cjs
 node rust-desktop/ui/test-sharing.cjs
+node --test desktop/scripts/test-review.cjs desktop/scripts/test-subscription-ui.cjs
 node rust-desktop/ui/check-qr.cjs
 (
   cd rust-desktop
@@ -44,7 +45,7 @@ plist="$app/Contents/Info.plist"
 [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == io.github.beargrandfather.boreallab.rust.network ]]
 [[ "$(plutil -extract CFBundleName raw "$plist")" == "Radium" ]]
 [[ "$(plutil -extract CFBundleDisplayName raw "$plist")" == Radium ]]
-[[ "$(plutil -extract CFBundleIconFile raw "$plist")" == Radium.icns ]]
+[[ "$(plutil -extract CFBundleIconFile raw "$plist")" == RadiumRounded.icns ]]
 [[ "$(plutil -extract CFBundleExecutable raw "$plist")" == barium-rust-desktop ]]
 [[ "$(ls -A "$app/Contents/MacOS")" == barium-rust-desktop ]]
 for locale in en zh-Hans zh-Hant; do
@@ -76,16 +77,9 @@ echo 'PASS Radium bundle identity, signatures, arm64, helper binding and notice'
 umask 077
 stage="$(mktemp -d /private/tmp/barium-network-check.XXXXXXXX)"
 trap 'rm -rf -- "$stage"' EXIT
-iconutil -c iconset "$res/Radium.icns" -o "$stage/Radium.iconset"
-for size in 16 32 128 256 512; do
-  for scale in 1 2; do
-    suffix=""
-    if [[ "$scale" == 2 ]]; then suffix="@2x"; fi
-    dim=$((size * scale))
-    sips -g pixelWidth -g pixelHeight "$stage/Radium.iconset/icon_${size}x${size}$suffix.png" |
-      awk -v size="$dim" '/pixel(Width|Height):/ && $2 == size {n++} END {exit n != 2}'
-  done
-done
+cmp rust-desktop/icons/Radium.icns "$res/RadiumRounded.icns"
+iconutil -c iconset "$res/RadiumRounded.icns" -o "$stage/Radium.iconset"
+go run scripts/macos/icons/main.go verify "$stage/Radium.iconset"
 echo 'PASS all ten app icon sizes'
 mkdir -p "$stage/home" "$stage/resources/bin" "$stage/resources/rulesets" "$stage/tmp"
 cp "$res/bin/boreal-core" "$stage/resources/bin/"

@@ -149,7 +149,11 @@ export const Sidebar: React.FC = () => {
         >
           <div className="flex items-center gap-2.5 min-w-0">
             {isMacDesktop ? (
-              <img src={isRustNetworkLab ? radiumIcon : isMacLab ? labIcon : bariumIcon} width="32" height="32" alt="" draggable={false} />
+              <img
+                src={isRustNetworkLab ? radiumIcon : isMacLab ? labIcon : bariumIcon}
+                className={isRustNetworkLab ? 'radium-artwork' : undefined}
+                width="32" height="32" alt="" draggable={false}
+              />
             ) : <HacBoxAppIcon size={28} />}
             {!isFolded && (
               <div className="text-[16px] font-bold tracking-tight leading-none truncate" title={appName}>{appName}</div>
