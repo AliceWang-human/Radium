@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import type { CatalogRuleSet, RuleSetEntry } from '@shared/types'
 import { resolveStrings } from '@/i18n/strings'
+import { PrismPageShell } from '@/prism/PrismLayout'
 import { HacIcon } from '@/prism/HacIcon'
 import {
   PrismConfirmDialog,
@@ -31,7 +32,19 @@ function serviceLabel(rule: RuleSetEntry | CatalogRuleSet, language: string) {
   }
 }
 
-export const RuleSetsDialog: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
+export function RuleSetsPage({ embedded = false }: { embedded?: boolean }) {
+  const goBack = useAppStore(s => s.goBack)
+  const language = useAppStore(s => s.settings?.language)
+  return (
+    <PrismPageShell title={macText(language)('规则集', '規則集', 'Rule Sets')}
+      embedded={embedded} showBack={!embedded} onBack={goBack}>
+      <RuleSetsDialog open inline onClose={goBack} />
+    </PrismPageShell>
+  )
+}
+
+// The navigation page and the shortcut in the route editor share one manager.
+export const RuleSetsDialog: React.FC<{ open: boolean; onClose: () => void; inline?: boolean }> = ({ open, onClose, inline }) => {
   const settings = useAppStore((s) => s.settings)
   const entries = useAppStore((s) => s.ruleSetEntries)
   const catalog = useAppStore((s) => s.ruleSetCatalog)
@@ -170,194 +183,198 @@ export const RuleSetsDialog: React.FC<{ open: boolean; onClose: () => void }> = 
     }
   }
 
-  return (
-    <>
-      <PrismDialog
-        open={open}
-        title={strings.ruleSetsManagerTitle}
-        onClose={onClose}
-        widthClass="max-w-2xl"
-      >
-        <div className="space-y-4 max-h-[72vh] overflow-y-auto pr-1">
-          <div className="flex items-center justify-end gap-2">
-            {stale && <PrismPillButton size="sm" glyph="Sync" disabled={writeBusy} onClick={() => void loadRuleSets()}>
-              {t('列表待刷新，重试', '清單待重新整理，重試', 'List out of date. Retry')}
-            </PrismPillButton>}
-            <PrismPillButton
-              size="sm"
-              glyph="Sync"
-              disabled={writeBusy || !!pendingDelete}
-              onClick={async () => {
-                if (writeBusy || pendingDelete) return
-                setUpdatingAll(true)
-                try { await updateRuleSets() } finally { setUpdatingAll(false) }
-              }}
-            >
-              {updatingAll || updating ? strings.updatingRulesets : strings.updateRulesets}
-            </PrismPillButton>
-            <PrismPillButton size="sm" variant="primary" glyph="Add" disabled={writeBusy} onClick={openAddModal}>
-              {strings.ruleSetsAddCustom}
-            </PrismPillButton>
-          </div>
+  const content = (
+    <div className={inline ? 'space-y-4' : 'space-y-4 max-h-[72vh] overflow-y-auto pr-1'}>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {stale && <PrismPillButton size="sm" glyph="Sync" disabled={writeBusy} onClick={() => void loadRuleSets()}>
+          {t('列表待刷新，重试', '清單待重新整理，重試', 'List out of date. Retry')}
+        </PrismPillButton>}
+        <PrismPillButton
+          size="sm"
+          glyph="Sync"
+          disabled={writeBusy || !!pendingDelete}
+          onClick={async () => {
+            if (writeBusy || pendingDelete) return
+            setUpdatingAll(true)
+            try { await updateRuleSets() } finally { setUpdatingAll(false) }
+          }}
+        >
+          {updatingAll || updating ? strings.updatingRulesets : strings.updateRulesets}
+        </PrismPillButton>
+        <PrismPillButton size="sm" variant="primary" glyph="Add" disabled={writeBusy} onClick={openAddModal}>
+          {strings.ruleSetsAddCustom}
+        </PrismPillButton>
+      </div>
 
-          {/* Installed section */}
-          <div>
-            <div className="text-[12px] font-medium px-2 pb-1.5" style={{ color: 'var(--hb-text-muted)' }}>
-              {strings.ruleSetsInstalledSection}
-            </div>
-            <PrismGroupedCard>
-              {entries.map((entry, idx) => {
-                const label = serviceLabel(entry, language)
-                const isBundled = entry.sourceType === 'BUNDLED'
-                const wasSkipped = skipped?.includes(entry.tag)
-                const failedUpdate = failed?.includes(entry.tag) || entry.lastError
-                const busy = writeBusy
-                return (
-                  <React.Fragment key={entry.tag}>
-                    {idx > 0 && <PrismHairlineDivider startIndent={16} endIndent={16} />}
-                    <div className="px-4 py-3 flex items-center justify-between gap-3">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[13.5px] font-medium truncate">
-                            {label || entry.name || entry.tag}
-                          </span>
-                          {isBundled ? (
-                            <TinyTagPill text={strings.ruleSetsBundledTag} />
-                          ) : (
-                            <TinyTagPill
-                              text={entry.format === 'source' ? 'JSON' : 'SRS'}
-                              accentColor="var(--hb-primary)"
-                            />
-                          )}
-                          {(wasSkipped || failedUpdate) && (
-                            <span role="status" className="text-red-500">
-                              {wasSkipped ? t('未尝试', '未嘗試', 'Not attempted') : t('更新失败', '更新失敗', 'Update failed')}
-                              {entry.ready && t('，沿用旧版', '，沿用舊版', ', using previous file')}
-                            </span>
-                          )}
-                          {entry.ready ? (
-                            <span
-                              title={strings.ruleSetsReadyTag}
-                              aria-label={strings.ruleSetsReadyTag}
-                              className="h-[18px] w-[18px] rounded-full inline-flex items-center justify-center shrink-0"
-                              style={{
-                                backgroundColor: 'var(--hb-primary)',
-                                color: 'var(--hb-on-primary)'
-                              }}
-                            >
-                              <HacIcon glyph="Check" size={10} color="var(--hb-on-primary)" />
-                            </span>
-                          ) : (
-                            <TinyTagPill text={strings.ruleSetsMissingTag} />
-                          )}
-                        </div>
-                        <div
-                          className="text-[11.5px] hb-mono mt-0.5 flex items-center gap-3 truncate"
-                          style={{ color: 'var(--hb-text-muted)' }}
-                        >
-                          <span className="truncate">{label ? serviceDomains : entry.tag}</span>
-                          {entry.ready && entry.fileSizeBytes > 0 && (
-                            <span className="shrink-0">{formatBytes(entry.fileSizeBytes)}</span>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleUpdateOne(entry)}
-                          className="h-7 w-7 rounded-full flex items-center justify-center cursor-pointer transition-opacity hover:opacity-80 disabled:opacity-40"
-                          style={{ backgroundColor: 'var(--hb-block)', color: 'var(--hb-primary)' }}
-                          title={wasSkipped || failedUpdate ? t('重试此项','重試這一項','Retry this item') : strings.updateRulesets}
-                        >
-                          <HacIcon glyph="Sync" size={14} />
-                        </button>
-                        {!isBundled && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => setPendingDelete(entry)}
-                            className="h-7 w-7 rounded-full flex items-center justify-center cursor-pointer transition-opacity hover:opacity-80 disabled:opacity-40"
-                            style={{ backgroundColor: 'var(--hb-block)', color: 'var(--hb-text-muted)' }}
-                            title={strings.delete}
-                          >
-                            <HacIcon glyph="Delete" size={14} />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </React.Fragment>
-                )
-              })}
-            </PrismGroupedCard>
-          </div>
-
-          {/* Recommended catalog section */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-3 px-2">
-              <span className="text-[12px] font-medium" style={{ color: 'var(--hb-text-muted)' }}>
-                {strings.ruleSetsCatalogSection}
-              </span>
-              <PrismSearchBar
-                value={catalogQuery}
-                onChange={setCatalogQuery}
-                placeholder={strings.searchPlaceholder}
-                surface="block"
-                className="w-52"
-              />
-            </div>
-            <PrismGroupedCard>
-              {filteredCatalog.map((cat, idx) => {
-                const label = serviceLabel(cat, language)
-                const installed = installedTags.has(cat.tag)
-                const busy = writeBusy
-                return (
-                  <React.Fragment key={cat.tag}>
-                    {idx > 0 && <PrismHairlineDivider startIndent={16} endIndent={16} />}
-                    <div className="px-4 py-2.5 flex items-center justify-between gap-3">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-[13px] font-medium truncate">{label || cat.name}</span>
-                          <TinyTagPill text={cat.category} />
-                        </div>
-                        <div className="text-[11px] hb-mono truncate mt-0.5" style={{ color: 'var(--hb-text-muted)' }}>
-                          {label ? serviceDomains : cat.tag}
-                        </div>
-                      </div>
-                      {installed ? (
+      {/* Installed section */}
+      <div>
+        <div className="text-[12px] font-medium px-2 pb-1.5" style={{ color: 'var(--hb-text-muted)' }}>
+          {strings.ruleSetsInstalledSection}
+        </div>
+        <PrismGroupedCard>
+          {entries.map((entry, idx) => {
+            const label = serviceLabel(entry, language)
+            const title = label || entry.name || entry.tag
+            const isBundled = entry.sourceType === 'BUNDLED'
+            const wasSkipped = skipped?.includes(entry.tag)
+            const failedUpdate = failed?.includes(entry.tag) || entry.lastError
+            const busy = writeBusy
+            return (
+              <React.Fragment key={entry.tag}>
+                {idx > 0 && <PrismHairlineDivider startIndent={16} endIndent={16} />}
+                <div className="px-4 py-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[13.5px] font-medium truncate">
+                        {title}
+                      </span>
+                      {isBundled ? (
+                        <TinyTagPill text={strings.ruleSetsBundledTag} />
+                      ) : (
+                        <TinyTagPill
+                          text={entry.format === 'source' ? 'JSON' : 'SRS'}
+                          accentColor="var(--hb-primary)"
+                        />
+                      )}
+                      {(wasSkipped || failedUpdate) && (
+                        <span role="status" className="text-red-500">
+                          {wasSkipped ? t('未尝试', '未嘗試', 'Not attempted') : t('更新失败', '更新失敗', 'Update failed')}
+                          {entry.ready && t('，沿用旧版', '，沿用舊版', ', using previous file')}
+                        </span>
+                      )}
+                      {entry.ready ? (
                         <span
                           title={strings.ruleSetsReadyTag}
                           aria-label={strings.ruleSetsReadyTag}
-                          className="h-[22px] w-[22px] rounded-full inline-flex items-center justify-center shrink-0"
+                          className="h-[18px] w-[18px] rounded-full inline-flex items-center justify-center shrink-0"
                           style={{
                             backgroundColor: 'var(--hb-primary)',
                             color: 'var(--hb-on-primary)'
                           }}
                         >
-                          <HacIcon glyph="Check" size={12} color="var(--hb-on-primary)" />
+                          <HacIcon glyph="Check" size={10} color="var(--hb-on-primary)" />
                         </span>
                       ) : (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleInstallCatalog(cat)}
-                          className="h-7 px-3 rounded-full text-[11.5px] font-semibold cursor-pointer transition-opacity hover:opacity-85 disabled:opacity-45"
-                          style={{
-                            backgroundColor: 'rgba(var(--hb-primary-rgb), 0.13)',
-                            color: 'var(--hb-primary)'
-                          }}
-                        >
-                          {busy ? '…' : strings.ruleSetsDownloadBtn}
-                        </button>
+                        <TinyTagPill text={strings.ruleSetsMissingTag} />
                       )}
                     </div>
-                  </React.Fragment>
-                )
-              })}
-            </PrismGroupedCard>
-          </div>
+                    <div
+                      className="text-[11.5px] hb-mono mt-0.5 flex items-center gap-3 truncate"
+                      style={{ color: 'var(--hb-text-muted)' }}
+                    >
+                      {(label || title !== entry.tag) && (
+                        <span className="truncate">{label ? serviceDomains : entry.tag}</span>
+                      )}
+                      {entry.ready && entry.fileSizeBytes > 0 && (
+                        <span className="shrink-0">{formatBytes(entry.fileSizeBytes)}</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleUpdateOne(entry)}
+                      className="h-7 w-7 rounded-full flex items-center justify-center cursor-pointer transition-opacity hover:opacity-80 disabled:opacity-40"
+                      style={{ backgroundColor: 'var(--hb-block)', color: 'var(--hb-primary)' }}
+                      title={wasSkipped || failedUpdate ? t('重试此项','重試這一項','Retry this item') : strings.updateRulesets}
+                    >
+                      <HacIcon glyph="Sync" size={14} />
+                    </button>
+                    {!isBundled && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setPendingDelete(entry)}
+                        className="h-7 w-7 rounded-full flex items-center justify-center cursor-pointer transition-opacity hover:opacity-80 disabled:opacity-40"
+                        style={{ backgroundColor: 'var(--hb-block)', color: 'var(--hb-text-muted)' }}
+                        title={strings.delete}
+                      >
+                        <HacIcon glyph="Delete" size={14} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </React.Fragment>
+            )
+          })}
+        </PrismGroupedCard>
+      </div>
+
+      {/* Recommended catalog section */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-2">
+          <span className="text-[12px] font-medium" style={{ color: 'var(--hb-text-muted)' }}>
+            {strings.ruleSetsCatalogSection}
+          </span>
+          <PrismSearchBar
+            value={catalogQuery}
+            onChange={setCatalogQuery}
+            placeholder={strings.searchPlaceholder}
+            surface="block"
+            className="w-52 max-w-full"
+          />
         </div>
-      </PrismDialog>
+        <PrismGroupedCard>
+          {filteredCatalog.map((cat, idx) => {
+            const label = serviceLabel(cat, language)
+            const installed = installedTags.has(cat.tag)
+            const busy = writeBusy
+            return (
+              <React.Fragment key={cat.tag}>
+                {idx > 0 && <PrismHairlineDivider startIndent={16} endIndent={16} />}
+                <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[13px] font-medium truncate">{label || cat.name}</span>
+                      <TinyTagPill text={cat.category} />
+                    </div>
+                    <div className="text-[11px] hb-mono truncate mt-0.5" style={{ color: 'var(--hb-text-muted)' }}>
+                      {label ? serviceDomains : cat.tag}
+                    </div>
+                  </div>
+                  {installed ? (
+                    <span
+                      title={strings.ruleSetsReadyTag}
+                      aria-label={strings.ruleSetsReadyTag}
+                      className="h-[22px] w-[22px] rounded-full inline-flex items-center justify-center shrink-0"
+                      style={{
+                        backgroundColor: 'var(--hb-primary)',
+                        color: 'var(--hb-on-primary)'
+                      }}
+                    >
+                      <HacIcon glyph="Check" size={12} color="var(--hb-on-primary)" />
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleInstallCatalog(cat)}
+                      className="h-7 px-3 rounded-full text-[11.5px] font-semibold cursor-pointer transition-opacity hover:opacity-85 disabled:opacity-45"
+                      style={{
+                        backgroundColor: 'rgba(var(--hb-primary-rgb), 0.13)',
+                        color: 'var(--hb-primary)'
+                      }}
+                    >
+                      {busy ? '…' : strings.ruleSetsDownloadBtn}
+                    </button>
+                  )}
+                </div>
+              </React.Fragment>
+            )
+          })}
+        </PrismGroupedCard>
+      </div>
+    </div>
+  )
+
+  return (
+    <>
+      {inline ? content : (
+        <PrismDialog open={open} title={strings.ruleSetsManagerTitle} onClose={onClose} widthClass="max-w-2xl">
+          {content}
+        </PrismDialog>
+      )}
 
       <PrismDialog
         open={addOpen}

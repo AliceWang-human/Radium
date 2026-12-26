@@ -97,14 +97,25 @@ cp "$testbin" "$stage/tests"
   cd "$stage"
   export HOME="$stage/home" CFFIXED_USER_HOME="$stage/home" TMPDIR="$stage/tmp"
   export BARIUM_DESKTOP_RESOURCES="$stage/resources"
-  /usr/bin/sandbox-exec -D ROOT="$stage" -p '(version 1)
+  fence='(version 1)
   (allow default)
   (deny file-read* (subpath "/Users") (subpath "/Applications") (subpath "/Volumes")
                    (subpath "/Library/Keychains") (subpath "/Library/PrivilegedHelperTools"))
   (deny file-write* (require-not (require-any (subpath (param "ROOT")) (literal "/dev/null"))))
   (deny process-exec (require-not (require-any (literal (string-append (param "ROOT") "/tests"))
                    (literal (string-append (param "ROOT") "/resources/bin/boreal-core")))))
-  (deny network*)' "$stage/tests" --ignored --test-threads=1 --exact \
+  (deny network*)'
+  /usr/bin/sandbox-exec -D ROOT="$stage" -p "$fence" "$stage/tests" --ignored --test-threads=1 --exact \
      core::tests::bundled_workflows backup::tests::bundled_backup | tee results
   grep -Fq 'test result: ok. 2 passed; 0 failed' results
+  if [[ "$feature" == updater ]]; then
+    # The real handoff verifier invokes the system lsof for the test core's
+    # exact PID and listening socket before trusting the background channel.
+    loopback='(allow process-exec (literal "/usr/sbin/lsof"))
+      (allow network-bind network-inbound (local ip "localhost:*"))
+      (allow network-outbound (remote tcp "localhost:*"))'
+    /usr/bin/sandbox-exec -D ROOT="$stage" -p "$fence$loopback" "$stage/tests" --ignored --test-threads=1 --exact \
+      core::tests::bundled_update_disconnect | tee session-result
+    grep -Fq 'test result: ok. 1 passed; 0 failed' session-result
+  fi
 )

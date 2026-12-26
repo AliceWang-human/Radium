@@ -1,6 +1,6 @@
 import { appName, isMacDesktop, isRustNetworkLab, macEdition, macFallbackVersion } from '@/utils/identity'
 import { macText } from '@/utils/macAccess'
-import React from 'react'
+import React, { useEffect } from 'react'
 import { resolveStrings } from '@/i18n/strings'
 import { desktopNetwork, resolveWinBridgeRuntimeState } from '@shared/types'
 import { AppProxyPage } from '@/pages/AppProxyPage'
@@ -8,6 +8,8 @@ import { developerToolsTitle, LocalDeveloperTools } from '@/components/LocalDeve
 import { CloudSyncPage } from '@/pages/CloudSyncPage'
 import { ConnectionsPage } from '@/pages/ConnectionsPage'
 import { LogsPage } from '@/pages/LogsPage'
+import { McpPage } from '@/pages/McpPage'
+import { RuleSetsPage } from '@/components/RuleSetsDialog'
 import { RoutingPage } from '@/pages/RoutingPage'
 import { SettingsPage } from '@/pages/SettingsPage'
 import { SingBoxDashboardPage } from '@/pages/SingBoxDashboardPage'
@@ -20,14 +22,12 @@ import { PrismGroupedCard, PrismHairlineDivider, PrismSettingRow } from '@/prism
 import type { HacGlyph } from '@/prism/HacIcon'
 import { useAppStore, type ToolDetailKey } from '@/store/useAppStore'
 
-// Adaptive Desktop Tools Hub (strictly aligned with Android ToolsScreen.kt grouping):
-// - Group 1: Live Diagnostics (Connections, Logs)
-// - Group 2: Routing, Transparent Proxy / TUN Per-App, Settings
-// - Group 3: Cloud Sync, HacBox Desktop (Update App), Built-in Core (Update Core & Rules), Data Directory
 export const ToolsPage: React.FC = () => {
   const settings = useAppStore((s) => s.settings)
   const rules = useAppStore((s) => s.rules)
-  const stats = useAppStore((s) => s.stats)
+  const activeConnections = useAppStore((s) => s.stats.activeConnections)
+  const mcpEndpoint = useAppStore(s => s.mcpEndpoint)
+  const mcpAction = useAppStore(s => s.mcpAction)
   const logCount = useAppStore((s) => s.logCount)
   const status = useAppStore((s) => s.status)
   const tailscaleStatus = useAppStore((s) => s.tailscaleStatus)
@@ -40,6 +40,11 @@ export const ToolsPage: React.FC = () => {
   const openSubPage = useAppStore((s) => s.openSubPage)
   const openUpdateCenter = useAppStore((s) => s.openUpdateCenter)
 
+  useEffect(() => {
+    if (isRustNetworkLab && window.hacbox.macMcp && !coreDisconnected) void mcpAction('status')
+  }, [coreDisconnected, mcpAction])
+
+  const t = macText(settings?.language)
   const strings = resolveStrings(settings?.language || 'ZH_CN')
   const isWindows = !isMacDesktop && meta?.platform !== 'darwin'
   const canEditPerApp = !isMacDesktop || (macEdition === 'release' && !coreDisconnected &&
@@ -95,6 +100,9 @@ export const ToolsPage: React.FC = () => {
     if (!isSplit) openSubPage(key)
   }
 
+  const activeTool = toolsDetail === 'updates' ? 'update_' + updateTab
+    : toolsDetail === 'app_proxy' && !canEditPerApp ? 'developer_tools' : toolsDetail
+
   const renderDetail = () => {
     switch (toolsDetail) {
       case 'traffic_stats':
@@ -105,6 +113,10 @@ export const ToolsPage: React.FC = () => {
         return isRustNetworkLab ? null : <SingBoxDashboardPage embedded />
       case 'routing':
         return <RoutingPage embedded />
+      case 'rule_sets':
+        return <RuleSetsPage embedded />
+      case 'mcp':
+        return isRustNetworkLab ? <McpPage embedded /> : null
       case 'tailscale':
         return <TailscalePage embedded />
       case 'win_bridge':
@@ -127,6 +139,7 @@ export const ToolsPage: React.FC = () => {
   return (
     <PrismPageShell title={strings.navTools} scroll={false}>
       <PrismSplitWorkspace
+        activeKey={isRustNetworkLab ? activeTool : undefined}
         detail={
           <div key={toolsDetail} className="flex-1 min-h-0 min-w-0 w-full flex flex-col hb-page-enter">
             {renderDetail()}
@@ -154,116 +167,54 @@ export const ToolsPage: React.FC = () => {
               status?.nativeDashboardReady &&
               status?.activeNativePort === nativePort
           )
-          const diagRows: RailRow[] = [
-            {
-              id: 'traffic_stats',
-              glyph: 'BarChart',
-              title: strings.trafficStatsTitle,
-              selected: isSplit && toolsDetail === 'traffic_stats',
-              onClick: () => handleSelect('traffic_stats', isSplit)
-            },
-            {
-              id: 'connections',
-              glyph: 'Connections',
-              title: strings.navConnections,
-              valueText: `${stats.activeConnections}`,
-              selected: isSplit && toolsDetail === 'connections',
-              onClick: () => handleSelect('connections', isSplit)
-            },
-            {
-              id: 'logs',
-              glyph: 'Logs',
-              title: strings.navLogs,
-              valueText: `${logCount}`,
-              selected: isSplit && toolsDetail === 'logs',
-              onClick: () => handleSelect('logs', isSplit)
-            },
-            ...(nativeDashboardEnabled
-              ? [
-                  {
-                    id: 'singbox_dashboard',
-                    glyph: 'Monitor' as HacGlyph,
-                    title: strings.navSingBoxDashboard,
-                    valueText:
-                      status?.state !== 'RUNNING'
-                        ? strings.sbDashStoppedTag
-                        : nativeLive
-                          ? strings.sbDashRunningTag
-                          : strings.sbDashDegradedTag,
-                    selected: isSplit && toolsDetail === 'singbox_dashboard',
-                    onClick: () => handleSelect('singbox_dashboard', isSplit)
-                  }
-                ]
-              : [])
+          const page = (id: ToolDetailKey, glyph: HacGlyph, title: string, valueText?: string): RailRow => ({
+            id, glyph, title, valueText,
+            selected: isSplit && toolsDetail === id,
+            onClick: () => handleSelect(id, isSplit)
+          })
+          const monitoring = [
+            page('traffic_stats', 'BarChart', strings.trafficStatsTitle),
+            page('connections', 'Connections', strings.navConnections, String(activeConnections)),
+            page('logs', 'Logs', isRustNetworkLab ? t('日志', '日誌', 'Logs') : strings.navLogs, String(logCount))
           ]
+          if (nativeDashboardEnabled) {
+            monitoring.push(page('singbox_dashboard', 'Monitor', strings.navSingBoxDashboard,
+              status?.state !== 'RUNNING' ? strings.sbDashStoppedTag :
+                nativeLive ? strings.sbDashRunningTag : strings.sbDashDegradedTag))
+          }
 
-          const configRows: RailRow[] = [
-            {
-              id: 'routing',
-              glyph: 'Route',
-              title: strings.navRouting,
-              valueText: `${enabledRules}`,
-              selected: isSplit && toolsDetail === 'routing',
-              onClick: () => handleSelect('routing', isSplit)
-            },
-            {
-              id: 'tailscale',
-              glyph: 'Tailscale',
-              title: strings.tailscaleTitle,
-              valueText: tailscaleSummary,
-              selected: isSplit && toolsDetail === 'tailscale',
-              onClick: () => handleSelect('tailscale', isSplit)
-            },
-            ...(isWindows
-              ? [
-                  {
-                    id: 'win_bridge',
-                    glyph: 'Bolt' as HacGlyph,
-                    title: strings.navWinBridge,
-                    valueText: winBridgeSummary,
-                    selected: isSplit && toolsDetail === 'win_bridge',
-                    onClick: () => handleSelect('win_bridge', isSplit)
-                  }
-                ]
-              : []),
-            ...(canEditPerApp ? [{
-              id: 'app_proxy',
-              glyph: 'Apps' as const,
-              title: strings.tunAppProxyTitle,
-              valueText: tunPerAppSummary,
-              selected: isSplit && toolsDetail === 'app_proxy',
-              onClick: () => handleSelect('app_proxy', isSplit)
-            }] : []),
-            ...(isMacDesktop ? [{
-              id: 'developer_tools',
-              glyph: 'Code' as const,
-              title: developerToolsTitle(settings?.language || 'ZH_CN'),
-              subtitle: [
-                window.hacbox.isolatedToolHome && (isRustNetworkLab ? 'Radium/Private' : 'Lab/Private'),
-                localPort && !coreDisconnected && '127.0.0.1:' + localPort
-              ].filter(Boolean).join(' · ') || undefined,
-              selected: isSplit && (toolsDetail === 'developer_tools' || (toolsDetail === 'app_proxy' && !canEditPerApp)),
-              onClick: () => handleSelect('developer_tools', isSplit)
-            }] : []),
-            {
-              id: 'settings',
-              glyph: 'Settings',
-              title: strings.navSettings,
-              selected: isSplit && toolsDetail === 'settings',
-              onClick: () => handleSelect('settings', isSplit)
+          const routing = page('routing', 'Route', strings.navRouting, String(enabledRules))
+          const perApp: RailRow[] = []
+          if (isWindows) perApp.push(page('win_bridge', 'Bolt', strings.navWinBridge, winBridgeSummary))
+          if (canEditPerApp) {
+            perApp.push(page('app_proxy', 'Apps',
+              isRustNetworkLab ? t('分应用代理', '分應用程式代理', 'Per-App Proxy') : strings.tunAppProxyTitle,
+              tunPerAppSummary))
+          }
+          const tailscale = page('tailscale', 'Tailscale', strings.tailscaleTitle, tailscaleSummary)
+          const developer: RailRow[] = []
+          if (isMacDesktop) {
+            const row = page('developer_tools', 'Code', developerToolsTitle(settings?.language || 'ZH_CN'))
+            const port = !coreDisconnected && localPort ? localPort : undefined
+            if (isRustNetworkLab) {
+              row.valueText = port ? ':' + port : undefined
+            } else {
+              row.subtitle = [
+                window.hacbox.isolatedToolHome && 'Lab/Private',
+                port && '127.0.0.1:' + port
+              ].filter(Boolean).join(' · ') || undefined
             }
-          ]
-
-          // Group 3: Cloud Sync + App Update (merged into HacBox Desktop!) + Core Update + Data Dir
-          const systemRows: RailRow[] = [
-            {
-              id: 'cloud_sync',
-              glyph: 'Cloud',
-              title: strings.navCloudSync,
-              valueText: settings?.webdavUrl?.trim() ? 'WebDAV' : strings.offLabel,
-              selected: isSplit && toolsDetail === 'cloud_sync',
-              onClick: () => handleSelect('cloud_sync', isSplit)
-            },
+            row.selected ||= isSplit && toolsDetail === 'app_proxy' && !canEditPerApp
+            developer.push(row)
+          }
+          const preferences = page('settings', 'Settings', strings.navSettings)
+          const sync = page('cloud_sync', 'Cloud', isRustNetworkLab ? t('云同步', '雲端同步', 'Cloud Sync') : strings.navCloudSync,
+            settings?.webdavUrl?.trim() ? 'WebDAV' : strings.offLabel)
+          const dataDir: RailRow = {
+            id: 'data_dir', glyph: 'Folder', title: strings.openDataDir, selected: false, showChevron: true,
+            onClick: () => void window.hacbox.openDataDir()
+          }
+          const updates: RailRow[] = [
             {
               id: 'update_app',
               glyph: 'Update',
@@ -284,19 +235,11 @@ export const ToolsPage: React.FC = () => {
               valueText: `sing-box ${status?.singBoxVersion || '1.14.6'}`,
               selected: isSplit && toolsDetail === 'updates' && updateTab === 'core',
               onClick: () => openUpdateCenter('core', isSplit)
-            },
-            {
-              id: 'data_dir',
-              glyph: 'Folder',
-              title: strings.openDataDir,
-              selected: false,
-              showChevron: true,
-              onClick: () => void window.hacbox.openDataDir()
             }
           ]
-
           const renderGroup = (rows: RailRow[]) => (
-            <PrismGroupedCard padded={isSplit}>
+            <PrismGroupedCard padded={isSplit}
+              className={isSplit && isRustNetworkLab ? 'flex flex-col gap-[2px]' : undefined}>
               {rows.map((row, idx) => {
                 const prevSelected = idx > 0 && rows[idx - 1].selected
                 return (
@@ -324,11 +267,38 @@ export const ToolsPage: React.FC = () => {
             </PrismGroupedCard>
           )
 
+          if (!isRustNetworkLab) {
+            return (
+              <div className="space-y-4">
+                {renderGroup(monitoring)}
+                {renderGroup([routing, tailscale, ...perApp, ...developer, preferences])}
+                {renderGroup([sync, ...updates, dataDir])}
+              </div>
+            )
+          }
+
+          const ruleSets = page('rule_sets', 'RuleSets', t('规则集', '規則集', 'Rule Sets'))
+          const mcp = page('mcp', 'Link', t('MCP 服务', 'MCP 服務', 'MCP Service'),
+            coreDisconnected || mcpEndpoint === null ? '—' :
+              mcpEndpoint ? t('运行中', '執行中', 'Running') : strings.offLabel)
+          const groups: [string, RailRow[]][] = [
+            [t('运行监控', '執行監控', 'Monitoring'), monitoring],
+            [t('路由与分流', '路由與分流', 'Routing & Rules'), [routing, ruleSets, ...perApp]],
+            [t('网络服务', '網路服務', 'Network Services'), [tailscale, mcp, ...developer]],
+            [t('系统与数据', '系統與資料', 'System & Data'), [preferences, sync, dataDir]],
+            [t('版本与更新', '版本與更新', 'Versions & Updates'), updates]
+          ]
           return (
             <div className="space-y-4">
-              {renderGroup(diagRows)}
-              {renderGroup(configRows)}
-              {renderGroup(systemRows)}
+              {groups.map(([label, rows], index) => (
+                <section key={rows[0].id} aria-label={label}
+                  data-active-tool-group={rows.some(row => row.id === activeTool) || undefined}>
+                  {index > 0 && (
+                    <h2 className="px-4 mb-2 text-[13px] font-medium leading-[18px] text-[var(--hb-text-muted)]">{label}</h2>
+                  )}
+                  {renderGroup(rows)}
+                </section>
+              ))}
             </div>
           )
         }}

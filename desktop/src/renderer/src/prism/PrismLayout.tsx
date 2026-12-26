@@ -474,10 +474,11 @@ export const PrismMasonryColumns: React.FC<{
 export const PrismSplitWorkspace: React.FC<{
   master: (isSplit: boolean) => React.ReactNode
   detail: React.ReactNode
+  activeKey?: string
   masterWidth?: number
   splitThreshold?: number
   gap?: number
-}> = ({ master, detail, masterWidth = 286, splitThreshold = 820, gap = 22 }) => {
+}> = ({ master, detail, activeKey, masterWidth = 286, splitThreshold = 820, gap = 22 }) => {
   const ref = useRef<HTMLDivElement>(null)
   const topOffset = useContext(PrismShellTopOffsetContext)
   const { railCollapsed, canSplit } = usePrismViewport()
@@ -488,14 +489,27 @@ export const PrismSplitWorkspace: React.FC<{
     canSplit ? 900 : 0
   )
 
+  const split = !(isMacDesktop && railCollapsed) && layout.isSplit
+  // Opening a tool from another tab, or returning from a narrow detail page,
+  // should reveal its group without moving the detail pane or stealing focus.
+  useLayoutEffect(() => {
+    if (!activeKey) return
+    const group = ref.current?.querySelector<HTMLElement>('[data-active-tool-group]')
+    group?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [activeKey, split, topOffset])
+  // Keep scrolling group headings below the translucent title bar.
+  const masterLayout = activeKey
+    ? { marginTop: topOffset, scrollPaddingTop: 8, scrollPaddingBottom: 24 }
+    : { paddingTop: topOffset }
+
   // Never mount an offscreen details page (or trigger its loads) while the
   // first compact measurement is still pending.
-  if ((isMacDesktop && railCollapsed) || !layout.isSplit) {
+  if (!split) {
     return (
       <div
         ref={ref}
         className="flex-1 min-h-0 overflow-y-auto pb-6 pr-1"
-        style={{ paddingTop: topOffset }}
+        style={masterLayout}
       >
         <div className="max-w-xl mx-auto w-full">{master(false)}</div>
       </div>
@@ -508,7 +522,7 @@ export const PrismSplitWorkspace: React.FC<{
         className="shrink-0 overflow-y-auto pb-6 pr-1.5"
         style={{
           width: layout.wideMaster ? masterWidth + 24 : masterWidth,
-          paddingTop: topOffset
+          ...masterLayout
         }}
       >
         {master(true)}

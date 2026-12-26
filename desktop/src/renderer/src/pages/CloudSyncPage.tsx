@@ -1,4 +1,4 @@
-import { defaultSyncFile, isMacDesktop, isMacLab, syncFolder } from '@/utils/identity'
+import { defaultSyncFile, isMacDesktop, isMacLab, syncFolder, isRustNetworkLab } from '@/utils/identity'
 import { macStateError, macText } from '@/utils/macAccess'
 import React, { useEffect, useRef, useState } from 'react'
 import { resolveStrings } from '@/i18n/strings'
@@ -310,7 +310,7 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
 
   return (
     <PrismPageShell
-      title={strings.navCloudSync}
+      title={isRustNetworkLab ? macText(settings?.language)('云同步', '雲端同步', 'Cloud Sync') : strings.navCloudSync}
       showBack={!embedded}
       onBack={goBack}
       embedded={embedded}

@@ -243,7 +243,7 @@ test('the actual Update page and store use Network Lab commands and enforce veri
   assert.match(initial, /自动检查已关闭/)
   assert.match(initial, /软件与内核更新/)
   assert.match(initial, /data-radium-glass="0"/)
-  assert.match(initial, /radium-icon-wrapper.*aria-label="Radium".*>1\.0<.*尚未检查更新.*v1\.0\.5.*检查更新/)
+  assert.match(initial, /radium-icon-wrapper.*aria-label="Radium".*>v1\.0\.5<.*尚未检查更新.*v1\.0\.5.*检查更新/)
   assert.doesNotMatch(initial, /已是最新版本/)
   assert.match(initial, /radium-icon-wrapper".*radium-halo.*radium-logo.*radium-artwork.*Radium_512x512.png.*radium-ink.*radium-wave/)
   assert.doesNotMatch(initial, /radium-(status-dot|orbit|rim)/)
@@ -258,9 +258,10 @@ test('the actual Update page and store use Network Lab commands and enforce veri
   set({ status, coreDisconnected: false })
   page()
   assert.equal(buttons.get('检查更新').glyph, 'Sync')
-  const previous = { ...release, latestVersion: '1.0.2', latestTag: 'v1.0.2',
+  const previous = { ...release, latestVersion: '1.0.3', latestTag: 'v1.0.3',
     releaseNotes: '## 简体中文\n\n- Old changelog' }
   const offline = page({ currentVersion: version, release: null, hasUpdate: false })
+  assert.ok(offline.includes('>v' + version + '</span>'), 'show the installed patch version in the wordmark')
   const ahead = page({ release: previous })
   assert.ok(ahead.includes('class="radium-notes-version">v' + version + '<'))
   assert.doesNotMatch(ahead, /Old changelog/)
@@ -312,27 +313,42 @@ test('the actual Update page and store use Network Lab commands and enforce veri
   renderToStaticMarkup(React.createElement(App))
   assert.equal(prompt.open, false, 'an Electron-only release must not prompt Network Lab users at startup')
   assert.match(noPackage, /尚无适用于这台 Mac.*检查更新/)
-  assert.doesNotMatch(noPackage, /下载更新|安装并重启/)
+  assert.doesNotMatch(noPackage, /下载更新|更新并重启/)
   assert.doesNotMatch(page({ release, phase: 'FAILED', error: 'private diagnostic' }), /private/)
   assert.match(page({ error: 'mac_update_location' }), /Applications\/Radium\.app/)
-  assert.doesNotMatch(page({ phase: 'READY', error: null, targetVersion: release.latestVersion, sha256Verified: false }), /安装并重启/)
+  assert.doesNotMatch(page({ phase: 'READY', error: null, targetVersion: release.latestVersion, sha256Verified: false }), /更新并重启/)
   await get().installAndRestartDesktopUpdate()
   page({ sha256Verified: true })
-  for (const patch of [{ state: 'RUNNING' }, { macStopDeferred: true }, { systemProxyActive: true },
+  for (const patch of [{ state: 'STARTING' }, { state: 'STOPPING' }, { macStopDeferred: true }, { systemProxyActive: true },
     { coreCleanupPending: true }, { systemProxyWaiting: true }, { tunActive: true }, { proxyRecoveryPending: true },
-    { serverInstanceId: '' }, { macNetwork: { edition: 'lab' } }]) {
+    { serverInstanceId: '' }, { macNetwork: { edition: 'lab' } }, { runningAsService: true }]) {
     set({ status: { ...status, ...patch } })
-    assert.match(page(), /请先断开 Radium/)
-    assert.equal(buttons.get('安装并重启').disabled, true)
+    assert.match(page(), /网络操作尚未完成/)
+    assert.equal(buttons.get('更新并重启').disabled, true)
     await get().installAndRestartDesktopUpdate()
   }
   assert(!calls.includes('install'))
   set({ status })
-  page()
-  await click('安装并重启')
+  assert.doesNotMatch(page(), /自动断开所有代理连接/)
+  assert.equal(buttons.get('更新并重启').disabled, false)
+  for (const mode of [{}, { tunActive: true }, { systemProxyActive: true }, { systemProxyActive: true, tunActive: true }]) {
+    set({ status: { ...status, state: 'RUNNING', ...mode } })
+    assert.match(page(), /自动断开所有代理连接/)
+    assert.equal(buttons.get('更新并重启').disabled, false)
+  }
+  assert.match(page({ error: 'mac_update_restore_failed' }), /已暂停安装/)
+  assert.equal(buttons.get('更新并重启').disabled, false)
+  page({ error: null })
+  await Promise.all([get().installAndRestartDesktopUpdate(), get().installAndRestartDesktopUpdate()])
+  assert.equal(calls.filter(x => x === 'install').length, 1)
   assert.equal(calls.at(-1), 'install')
-  assert.match(page(), /正在安装并重启 Radium/)
+  assert.match(page(), /正在准备更新 Radium/)
+  assert.doesNotMatch(page(), /正在安装并重启/)
   assert.equal(buttons.size, 0)
+  set({ settings: { language: 'ZH_TW' } })
+  assert.match(page(), /正在準備更新 Radium/)
+  set({ settings: { language: 'EN' } })
+  assert.match(page(), /Preparing to update Radium/)
 })
 
 test('stale renderer assets cannot start a different edition and local-only builds never offer handoff', async () => {
@@ -375,7 +391,10 @@ test('the network renderer matches the release protocol but identifies its own a
   })
   compile('../../desktop/src/shared/mac-disclaimer.ts').runInNewContext({ exports: notices })
   assert.equal(notices.MAC_NOTICE_REVISION, 1)
-  assert.equal(notices.MAC_NETWORK_NOTICE_REVISION, 2)
+  assert.equal(notices.MAC_NETWORK_NOTICE_REVISION, 3)
+  for (const language of ['zh-CN', 'zh-TW', 'en']) {
+    assert.match(notices.macNotice(language, false, true, true).paragraphs.join(' '), /IPQuery/)
+  }
   for (const locale of ['ZH_CN', 'ZH_TW', 'EN']) {
     const notice = notices.macNotice(locale, false, true).paragraphs.join(' ')
     assert.match(notice, /Radium/)
@@ -836,6 +855,36 @@ test('share bridge separates QR preview, private files and explicit copy in the 
   await f.api.writeClipboard(links)
   assert.deepEqual(calls.at(-1), ['copy',links])
   assert.equal((await fixture()).api.macShare, undefined)
+})
+
+test('Radium ships matching app metadata, offline version, release notes and download links', () => {
+  const config = require('../tauri.network.conf.json')
+  const { version } = config
+  assert.match(version, /^\d+\.\d+\.\d+$/)
+  const text = file => readFileSync(join(__dirname, '../..', file), 'utf8')
+  for (const file of ['rust-desktop/Cargo.toml', 'rust-desktop/Cargo.lock']) {
+    const entry = text(file).match(/^name = "barium-rust-desktop"\r?\nversion = "([^"]+)"$/m)
+    assert.equal(entry?.[1], version, file)
+  }
+  const identity = {}
+  compile('../../desktop/src/renderer/src/utils/identity.ts').runInNewContext({
+    exports: identity, window: { hacbox: { macEdition: 'release', isMacLab: false, macHandoff() {} } },
+    require: id => {
+      assert.equal(id, '@shared/mac-lab.json')
+      return { edition: 'release', productName: config.productName }
+    }
+  })
+  assert.equal(identity.macFallbackVersion, version)
+  const notes = text('docs/releases/v' + version + '.md')
+  assert.equal(notes.split(/\r?\n/, 1)[0], '# V' + version)
+  assert.deepEqual([...notes.matchAll(/^## (.+)$/gm)].map(m => m[1]), ['简体中文', '繁體中文', 'English'])
+  assert.doesNotMatch(notes, /\bbuild\b|构建号|組建編號/i)
+  for (const file of ['README.md', 'README.en.md', 'docs/index.html']) {
+    const doc = text(file)
+    const path = 'https://github.com/AliceWang-human/Radium/releases/download/v' + version + '/'
+    assert.ok(doc.includes(path + 'Radium-v' + version + '-macos-arm64.dmg'), file)
+    assert.ok(doc.includes(path + 'SHA256SUMS'), file)
+  }
 })
 
 test('Radium renders exactly the selected translation, including system and offline modes', () => {

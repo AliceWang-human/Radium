@@ -156,6 +156,35 @@ func (s *Server) macProbeContext() context.Context {
 	return s.macProbes
 }
 
+func (s *Server) idleForEgressLocked() bool {
+	return s.state == model.StateStopped && !s.engine.IsRunning() && !s.activeSysProxy && !s.tunActive &&
+		s.macStops.Load() == 0 && s.coreCleanup == nil && !s.macStopDeferred && !s.proxyRecoveryPending.Load() &&
+		!s.wantRunningAfterRecovery && !s.pendingResume.active && !s.pendingHeal.active
+}
+
+// Never trust a delayed renderer timer to decide whether direct traffic is
+// appropriate. Release opMu during I/O so Start and Stop remain responsive.
+func (s *Server) inspectIdleEgress(parent context.Context, lookup func(context.Context) (*model.EgressIpInfo, error)) (*model.EgressIpInfo, error) {
+	s.opMu.Lock()
+	if parent.Err() != nil || s.cancelIdleEgress != nil || !s.idleForEgressLocked() {
+		s.opMu.Unlock()
+		return nil, errMacServiceBusy
+	}
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	s.cancelIdleEgress = cancel
+	s.opMu.Unlock()
+
+	info, err := lookup(ctx)
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	s.cancelIdleEgress = nil
+	if ctx.Err() != nil || !s.idleForEgressLocked() {
+		return nil, errMacServiceBusy
+	}
+	return info, err
+}
+
 func (s *Server) finishMacStop() error {
 	defer s.macStops.Add(-1)
 	return s.stopEngine()

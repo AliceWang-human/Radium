@@ -159,6 +159,8 @@ export type HacBoxBridge = typeof api & {
   }
   /** An explicit request to leave the running proxy in a separate process. */
   macHandoff?: () => Promise<void>
+  /** Only the local endpoint is returned. Native code handles the access token. */
+  macMcp?: (action: 'status' | 'enable' | 'disable' | 'rotate' | 'copy-config' | 'copy-token') => Promise<string>
   /** ServiceManagement owns the Rust desktop login item, independently of the core. */
   macLoginItem?: (enabled?: boolean) => Promise<LoginItemState>
   /** The core resolves tool configuration paths under its private HOME. */

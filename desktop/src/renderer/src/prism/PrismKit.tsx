@@ -223,6 +223,7 @@ export const PrismSettingRow: React.FC<{
     onClick={onClick}
     role={onClick && !trailing ? 'button' : undefined}
     tabIndex={onClick && !trailing ? 0 : undefined}
+    aria-current={selected ? 'page' : undefined}
     onKeyDown={(event) => {
       if (onClick && !trailing && (event.key === 'Enter' || event.key === ' ')) {
         event.preventDefault()

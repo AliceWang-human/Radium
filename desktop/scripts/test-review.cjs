@@ -447,20 +447,23 @@ test('D03 sync draft stays separate from a concurrent unrelated preference', asy
   assert.equal(copied || retained, false)
   assert.equal(get().webdavPasswordSet, true)
 })
-test('D04 update eligibility requires a confirmed idle release session', t => {
+test('D04 a verified release can prepare a live update but not race a transition', t => {
   const f = screen()
-  const { macUpdateIdle } = f.mocks['@/utils/macAccess']
+  const { canPrepareMacUpdate } = f.mocks['@/utils/macAccess']
   const status = {state:'STOPPED', serverInstanceId:'core-A', macNetwork:{edition:'release'}}
   const idle = { status, coreDisconnected:false, macNetworkAction:null, macServiceAction:null }
-  assert.equal(macUpdateIdle(idle), true)
+  assert.equal(canPrepareMacUpdate(idle), true)
+  const active = { ...status, state: 'RUNNING', tunActive: true, systemProxyActive: true }
+  assert.equal(canPrepareMacUpdate({ ...idle, status: active }), true)
+  assert.equal(canPrepareMacUpdate({ ...idle, status: active, macNetworkAction: 'mode' }), false)
   const states = [
     ...['systemProxyActive', 'systemProxyWaiting', 'tunActive', 'coreCleanupPending',
       'proxyRecoveryPending', 'macStopDeferred'].map(key => ({status:{...status, [key]:true}})),
     {coreDisconnected:true}, {macNetworkAction:'mode'}, {macServiceAction:'revoke'},
-    {status:{...status, state:'RUNNING'}}, {status:{...status, serverInstanceId:''}},
+    {status:{...status, state:'STARTING'}}, {status:{...status, serverInstanceId:''}},
     {status:{...status, macNetwork:{edition:'lab'}}}
   ]
-  const blocked = states.filter(change => !macUpdateIdle({...idle, ...change})).length
+  const blocked = states.filter(change => !canPrepareMacUpdate({...idle, ...change})).length
   record(t, { blocked, cases: states.length })
   assert.equal(blocked, states.length)
 })

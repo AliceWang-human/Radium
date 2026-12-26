@@ -1,4 +1,4 @@
-import { isMacDesktop, isRustNetworkLab, macEdition, macFallbackVersion } from '@/utils/identity'
+import { appName, isMacDesktop, isRustNetworkLab, macEdition, macFallbackVersion } from '@/utils/identity'
 import { macText, macUpdateActions, macUpdateResult } from '@/utils/macAccess'
 import { desktopNetwork } from '@shared/types'
 import React, { useEffect, useRef, useState } from 'react'
@@ -16,6 +16,8 @@ import { DashboardPage } from '@/pages/DashboardPage'
 import { LogsPage } from '@/pages/LogsPage'
 import { ProfilesPage } from '@/pages/ProfilesPage'
 import { ProxiesPage } from '@/pages/ProxiesPage'
+import { McpPage } from '@/pages/McpPage'
+import { RuleSetsPage } from '@/components/RuleSetsDialog'
 import { RoutingPage } from '@/pages/RoutingPage'
 import { SettingsPage } from '@/pages/SettingsPage'
 import { SingBoxDashboardPage } from '@/pages/SingBoxDashboardPage'
@@ -53,6 +55,7 @@ export const AppWindow: React.FC<{
 
 export default function App(): React.ReactElement {
   const ready = useAppStore((s) => s.ready)
+  const disconnected = useAppStore((s) => s.coreDisconnected)
   const macStateIssue = useAppStore((s) => s.macStateIssue)
   const retryCore = useAppStore((s) => s.retryCore)
   const [retrying, setRetrying] = useState(false)
@@ -222,6 +225,18 @@ export default function App(): React.ReactElement {
     )
   }
 
+  // Before state/get arrives there is no authoritative mode, selection or IP.
+  // Keep the startup view until then, but leave the offline recovery UI accessible.
+  if (isRustNetworkLab && !ready && !disconnected) {
+    const text = macText(settings?.language || 'SYSTEM')
+    return (
+      <main className="startup hb-drag" role="status" aria-live="polite"
+        style={{ backgroundColor: 'var(--hb-page)', color: 'var(--hb-text-muted)' }}>
+        {text(`正在启动 ${appName}…`, `正在啟動 ${appName}…`, `Starting ${appName}…`)}
+      </main>
+    )
+  }
+
   const handleDismissTunPrompt = () => {
     localStorage.setItem(TUN_PROMPT_STORAGE_KEY, '1')
     closeTunPrompt()
@@ -254,6 +269,8 @@ export default function App(): React.ReactElement {
     if (subPage === 'app_proxy') return <AppProxyPage />
     if (subPage === 'developer_tools' && isMacDesktop) return <LocalDeveloperTools />
     if (subPage === 'routing') return <RoutingPage />
+    if (subPage === 'rule_sets' && isRustNetworkLab) return <RuleSetsPage />
+    if (subPage === 'mcp' && isRustNetworkLab) return <McpPage />
     if (subPage === 'tailscale') return <TailscalePage />
     if (subPage === 'traffic_stats') return <TrafficStatsPage />
     if (subPage === 'connections') return <ConnectionsPage />

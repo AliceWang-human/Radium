@@ -1,6 +1,6 @@
 [package]
 name = "barium-rust-desktop"
-version = "1.0.3"
+version = "1.0.4"
 edition = "2024"
 rust-version = "1.89"
 license = "GPL-3.0-or-later"
@@ -8,7 +8,7 @@ publish = false
 default-run = "barium-rust-desktop"
 
 [features]
-network = ["dep:sha2"]
+network = ["dep:sha2", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "tokio/net", "tokio/sync", "tokio/rt"]
 updater = ["network"]
 qa-updater = ["updater"]
 
@@ -18,6 +18,9 @@ path = "src/bin/barium-swap.rs"
 required-features = ["updater"]
 
 [dependencies]
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", features = ["http1", "server"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 sha2 = { version = "0.10", optional = true }
 base64 = "0.22"
 libc = "0.2"

@@ -106,7 +106,8 @@ function fixture(mac = true, language = 'EN') {
     '@/i18n/strings': { resolveStrings: () => new Proxy({ connectionsActive: String }, { get: (obj, key) => obj[key] || key }) },
     '@/utils/format': { formatBytes: String }, '@shared/types': { ...load('../../shared/types.ts', {}), resolveWinBridgeRuntimeState: () => 'OFF' },
     '@/prism/PrismKit': components, '@/prism/PrismLayout': components, '@/prism/HacIcon': components,
-    '@/components/PerAppScopeView': { PerAppScopeView: 'PerAppScopeView' }
+    '@/components/PerAppScopeView': { PerAppScopeView: 'PerAppScopeView' },
+    '@/components/RuleSetsDialog': { RuleSetsPage: 'RuleSetsPage' }
   }
   const window = { hacbox: client }
   const tools = load('components/LocalDeveloperTools', mocks, window)
@@ -578,9 +579,13 @@ test('Mac navigation bypasses the process scanner, keeps domain routing and loca
     const menu = f.all('PrismSettingRow')
     assert.ok(menu.some(row => row.title === (mac ? 'Developer Tools' : 'tunAppProxyTitle')))
     assert.equal(menu.some(row => row.title === 'navWinBridge'), !mac)
-    f.mocks.react.useEffect = () => {} // no connection polling
-    f.render(load('pages/ConnectionsPage', f.mocks, f.window).ConnectionsPage)
-    const html = JSON.stringify(f.controls)
+    // A different page has its own React hook slots.
+    const connections = fixture(mac)
+    connections.mocks['@/utils/macAccess'] = load('utils/macAccess.ts', connections.mocks, connections.window)
+    connections.mocks.react.useEffect = () => {} // no connection polling
+    connections.render(load('pages/ConnectionsPage', connections.mocks, connections.window).ConnectionsPage)
+    const html = JSON.stringify(connections.controls)
+    assert.deepEqual(connections.calls, [])
     assert.equal(html.includes('quickAddToTunPerApp'), !mac)
     assert.ok(html.includes('connRouteViaBtn'))
     assert.equal(f.tools.developerToolsTitle('ZH_CN'), '开发工具')

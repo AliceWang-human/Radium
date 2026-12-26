@@ -28,9 +28,10 @@ var (
 	leadingAsnRe  = regexp.MustCompile(`(?i)^AS\d+\s+`)
 	scoreNumberRe = regexp.MustCompile(`(\d+(?:\.\d+)?)`)
 
+	ipQueryEndpoint        = egressEndpoint{id: "ipquery.io", url: "https://api.ipquery.io/?format=json", parser: parseIpQuery}
 	primaryEgressEndpoints = []egressEndpoint{
 		{id: "ip-api.com", url: "http://ip-api.com/json/?fields=status,countryCode,country,city,isp,org,as,asname,mobile,proxy,hosting,query", parser: parseIpApiCom},
-		{id: "ipquery.io", url: "https://api.ipquery.io/?format=json", parser: parseIpQuery},
+		ipQueryEndpoint,
 		{id: "iplocate.io", url: "https://iplocate.io/api/lookup", parser: parseIpLocate},
 		{id: "ipapi.is", url: "https://api.ipapi.is/", parser: parseIpApiIs},
 	}
@@ -40,6 +41,41 @@ var (
 		{id: "ipinfo.io", url: "https://ipinfo.io/json", parser: parseIpInfo},
 	}
 )
+
+// InspectIdleEgressIP is the optional startup/disconnect check. A single
+// HTTPS response supplies both the address and the network organization.
+// Do not race providers, follow redirects, use environment proxies or retry.
+func InspectIdleEgressIP(ctx context.Context) (*model.EgressIpInfo, error) {
+	tr := &http.Transport{DisableKeepAlives: true}
+	defer tr.CloseIdleConnections()
+	return inspectIdleEgressIP(ctx, tr)
+}
+
+// Cold DNS and TLS can outlast the short multi-provider race. Give the
+// single direct lookup its own budget, still bounded by the caller and
+// cancelled immediately when a network session starts.
+const idleEgressBudget = 15 * time.Second
+
+func inspectIdleEgressIP(parent context.Context, transport http.RoundTripper) (*model.EgressIpInfo, error) {
+	ctx, cancel := context.WithTimeout(parent, idleEgressBudget)
+	defer cancel()
+	client := &http.Client{
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	info, code := queryEgressEndpoint(ctx, client, ipQueryEndpoint, true)
+	switch {
+	case parent.Err() != nil:
+		return nil, parent.Err()
+	case ctx.Err() == context.DeadlineExceeded:
+		return nil, fmt.Errorf("mac_egress_timeout")
+	case code == http.StatusTooManyRequests:
+		return nil, fmt.Errorf("mac_egress_limited")
+	case info == nil || net.ParseIP(info.IP) == nil:
+		return nil, fmt.Errorf("mac_egress_unavailable")
+	}
+	return info, nil
+}
 
 func InspectEgressIP(ctx context.Context, proxyPort int, proxyDialer N.Dialer) (*model.EgressIpInfo, error) {
 	isDirect := proxyDialer == nil && proxyPort <= 0
@@ -72,6 +108,38 @@ func InspectEgressIP(ctx context.Context, proxyPort int, proxyDialer N.Dialer) (
 	return nil, fmt.Errorf("failed to inspect egress IP from all providers")
 }
 
+// Never propagate a URL, error body or provider response in an RPC error.
+func queryEgressEndpoint(ctx context.Context, client *http.Client, ep egressEndpoint, direct bool) (*model.EgressIpInfo, int) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ep.url, nil)
+	if err != nil {
+		return nil, 0
+	}
+	if model.IsMacRelease() {
+		req.Header.Set("User-Agent", "Radium")
+	} else {
+		req.Header.Set("User-Agent", "HacBox/0.2.4")
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, resp.StatusCode
+	}
+	const maxBody = 256 * 1024
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	if err != nil || len(raw) > maxBody || ctx.Err() != nil {
+		return nil, resp.StatusCode
+	}
+	info := ep.parser(raw, direct, time.Now().UnixMilli())
+	if info != nil && info.IP != "" {
+		info.Source = ep.id
+	}
+	return info, resp.StatusCode
+}
+
 func raceEgressEndpoints(ctx context.Context, client *http.Client, endpoints []egressEndpoint, isDirect bool) *model.EgressIpInfo {
 	raceCtx, cancel := context.WithTimeout(ctx, 6200*time.Millisecond)
 	defer cancel()
@@ -79,28 +147,7 @@ func raceEgressEndpoints(ctx context.Context, client *http.Client, endpoints []e
 	ch := make(chan *model.EgressIpInfo, len(endpoints))
 	for _, ep := range endpoints {
 		go func(e egressEndpoint) {
-			req, err := http.NewRequestWithContext(raceCtx, http.MethodGet, e.url, nil)
-			if err != nil {
-				ch <- nil
-				return
-			}
-			req.Header.Set("User-Agent", "HacBox/0.2.4")
-			req.Header.Set("Accept", "application/json")
-			resp, err := client.Do(req)
-			if err != nil {
-				ch <- nil
-				return
-			}
-			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-			_ = resp.Body.Close()
-			if readErr != nil || resp.StatusCode != 200 {
-				ch <- nil
-				return
-			}
-			info := e.parser(raw, isDirect, time.Now().UnixMilli())
-			if info != nil && info.IP != "" {
-				info.Source = e.id
-			}
+			info, _ := queryEgressEndpoint(raceCtx, client, e, isDirect)
 			ch <- info
 		}(ep)
 	}

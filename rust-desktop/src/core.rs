@@ -1,5 +1,7 @@
 //! One desktop owner per private home. The default Lab is strictly stdio-only.
 #[cfg(feature = "network")]
+mod mcp;
+#[cfg(feature = "network")]
 mod network;
 #[cfg(feature = "network")]
 use std::os::unix::process::CommandExt;
@@ -301,6 +303,8 @@ struct Waiting {
 }
 #[derive(Default)]
 struct State {
+    #[cfg(feature = "network")]
+    mcp: mcp::Service,
     pending: Mutex<HashMap<u64, Waiting>>,
     closed: AtomicBool,
     draining: AtomicBool,
@@ -311,6 +315,8 @@ struct State {
 }
 impl State {
     fn preferences(&self, snap: &Value) {
+        #[cfg(feature = "network")]
+        self.mcp.status(&snap["status"]);
         if let Some(close) = snap["settings"]["closeToTray"].as_bool() {
             self.close_to_tray.store(close, Ordering::Release);
         }
@@ -333,6 +339,8 @@ impl State {
 
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
+        #[cfg(feature = "network")]
+        self.mcp.stop();
         for (_, w) in self.pending.lock().unwrap().drain() {
             let _ = w.response.send(Err(CLOSED.into()));
         }
@@ -349,6 +357,12 @@ impl State {
             if origin.accepts(name, &frame["params"])? {
                 if name == "event/stateSync" {
                     self.preferences(&frame["params"])
+                }
+                #[cfg(feature = "network")]
+                match name {
+                    "event/coreState" => self.mcp.status(&frame["params"]),
+                    "event/stats" => self.mcp.traffic(&frame["params"]),
+                    _ => (),
                 }
                 emit(name, frame["params"].take());
             }
@@ -1071,6 +1085,114 @@ mod tests {
         assert!(!safe_error("local_port_busy:99999:secret").contains("secret"));
         assert!(!safe_error("https://example.invalid/token").contains("token"));
     }
+    #[cfg(feature = "updater")]
+    #[test]
+    #[ignore = "requires packaged core with localhost-only sandbox"]
+    fn bundled_update_disconnect() {
+        check_packaged_disconnect(false);
+        check_packaged_disconnect(true);
+    }
+
+    #[cfg(feature = "updater")]
+    fn check_packaged_disconnect(background: bool) {
+        use std::net::{TcpListener, TcpStream};
+        let root = tempfile::tempdir().unwrap();
+        let home = bundled_home(root.path());
+        let resources = PathBuf::from(std::env::var_os("BARIUM_DESKTOP_RESOURCES").unwrap());
+        let mut session = Session::start(&resources, &home, true, Arc::new(|_, _| {})).unwrap();
+        let client = &session.client;
+        let probe = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+        let settings =
+            json!({"mixedPort":addr.port(), "systemProxyEnabled":false, "tunEnabled":false});
+        client
+            .request(
+                "settings/update",
+                json!({
+                    "fields":["mixedPort","systemProxyEnabled","tunEnabled"], "settings":settings
+                }),
+            )
+            .unwrap();
+        client
+            .request("profile/select", json!({"profileId":1}))
+            .unwrap();
+        let initial = client.request("state/get", json!({})).unwrap();
+        for key in ["systemProxyEnabled", "tunEnabled", "mixedPort"] {
+            assert_eq!(initial["settings"][key], settings[key]);
+        }
+        let live = client.request("core/start", json!({})).unwrap();
+        assert_eq!(live["status"]["state"], "RUNNING");
+        assert_eq!(live["status"]["systemProxyActive"], false);
+        assert_eq!(live["status"]["tunActive"], false);
+        assert!(session.update_idle().is_err());
+        // Complete only SOCKS5 method selection. Never send a destination.
+        let mut sockets = Vec::new();
+        for _ in 0..3 {
+            let mut sock = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            sock.write_all(&[5, 1, 0]).unwrap();
+            let mut reply = [0; 2];
+            sock.read_exact(&mut reply).unwrap();
+            assert_eq!(reply, [5, 0]);
+            sockets.push(sock);
+        }
+        // In a real handoff the original UI exits and launchd reaps its child.
+        // This test owns the process, so reap it here even on an assertion failure.
+        thread::scope(|scope| {
+            if background {
+                session.handoff_if(|| true).unwrap();
+                let mut child = session.child.take().unwrap();
+                drop(session);
+                scope.spawn(move || {
+                    for _ in 0..400 {
+                        if let Some(code) = child.try_wait().unwrap() {
+                            assert!(code.success());
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("test core did not exit");
+                });
+                session = Session::start(&resources, &home, false, Arc::new(|_, _| {})).unwrap();
+                assert!(session.background());
+                let current = session.client.request("state/get", json!({})).unwrap();
+                assert_eq!(current["serverInstanceId"], initial["serverInstanceId"]);
+                assert_eq!(current["status"]["state"], "RUNNING");
+            }
+            let endpoint = session.client.mcp("enable", |_| Ok(())).unwrap();
+            let mcp = endpoint
+                .as_str()
+                .unwrap()
+                .strip_prefix("http://")
+                .unwrap()
+                .strip_suffix("/mcp")
+                .unwrap();
+            assert!(TcpStream::connect(mcp).is_ok());
+            session.shutdown_for_update().unwrap();
+            assert!(session.client.closed());
+            drop(session);
+            assert!(TcpStream::connect(addr).is_err());
+            assert!(TcpStream::connect(mcp).is_err());
+        });
+        for mut sock in sockets {
+            assert!(match sock.read(&mut [0]) {
+                Ok(0) => true,
+                Err(err) => err.kind() == std::io::ErrorKind::ConnectionReset,
+                _ => false,
+            });
+        }
+        let next = Session::start(&resources, &home, true, Arc::new(|_, _| {})).unwrap();
+        next.update_idle().unwrap();
+        let after = next.client.request("state/get", json!({})).unwrap();
+        assert_ne!(after["serverInstanceId"], initial["serverInstanceId"]);
+        assert_eq!(after["settings"]["mixedPort"], addr.port());
+        assert_eq!(after["settings"]["selectedProfileId"], 1);
+        assert_eq!(next.client.mcp("status", |_| Ok(())).unwrap(), "");
+    }
+
     #[test]
     #[ignore = "requires the packaged macOS Lab core in the offline sandbox"]
     fn bundled_workflows() {

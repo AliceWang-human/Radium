@@ -37,7 +37,7 @@ pub fn trial() -> bool {
     install::relaunching() && install::result().is_none()
 }
 
-fn idle(d: &Desktop) -> Result<(), String> {
+fn verify_trial_idle(d: &Desktop) -> Result<(), String> {
     d.session
         .lock()
         .unwrap()
@@ -57,7 +57,7 @@ pub async fn update_ready(window: WebviewWindow, app: AppHandle) -> Reply {
             return Err(BUSY.into());
         }
         if trial() {
-            idle(&d)?;
+            verify_trial_idle(&d)?;
             install::ready()?;
         }
         Ok(Value::Null)
@@ -85,7 +85,7 @@ pub async fn update(window: WebviewWindow, app: AppHandle, action: String) -> Re
             return Ok(result(u.state()));
         };
         let prepare = || -> Result<install::Staged, String> {
-            idle(&d)?;
+            // Cancellation and an invalid/unwritable package leave a live proxy alone.
             if !native::confirm_install(&window, &package.version)? {
                 return Err("mac_update_cancelled".into());
             }
@@ -111,10 +111,7 @@ pub async fn update(window: WebviewWindow, app: AppHandle, action: String) -> Re
         let switch = || -> Result<(), String> {
             {
                 let mut slot = d.session.lock().unwrap();
-                slot.as_mut()
-                    .ok_or(BUSY)?
-                    .shutdown_for_update()
-                    .map_err(|_| BUSY)?;
+                slot.as_mut().ok_or(BUSY)?.shutdown_for_update()?;
                 d.vault.clear();
                 drop(slot.take());
             }

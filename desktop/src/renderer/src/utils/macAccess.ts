@@ -10,6 +10,26 @@ export function macText(language = 'ZH_CN') {
   return (cn: string, tw: string, en: string) => !/^zh/i.test(locale) ? en : traditional ? tw : cn
 }
 
+// A missing result by itself is not an error. Only display known codes.
+export function macEgressLabel(
+  t: ReturnType<typeof macText>, offline: boolean, changing: boolean,
+  error: string | null, fallback: string
+) {
+  if (offline) return t('暂无出口 IP', '暫無出口 IP', 'Exit IP unavailable')
+  if (changing) return t('正在读取网络状态…', '正在讀取網路狀態…', 'Reading network status…')
+  if (!error) return t('点击检测出口 IP', '按一下檢測出口 IP', 'Check exit IP')
+  switch (error) {
+    case 'mac_egress_timeout':
+      return t('直连查询超时，点击重试', '直連查詢逾時，按一下重試', 'Direct lookup timed out. Retry')
+    case 'mac_egress_limited':
+      return t('查询次数受限，请稍后重试', '查詢次數受限，請稍後重試', 'Lookup limit reached. Try again later')
+    case 'mac_egress_unavailable':
+      return t('暂时无法查询直连 IP，点击重试', '暫時無法查詢直連 IP，按一下重試', 'Direct IP unavailable. Retry')
+    default:
+      return fallback
+  }
+}
+
 // During a cold start the language preference is still encrypted. Match only
 // fixed codes, including Electron's invoke prefix, and never echo the input.
 export function macStateError(message: string | undefined, language = 'SYSTEM'): string | null {
@@ -209,16 +229,21 @@ export function macUpdateActions(state: DesktopUpdateState | null) {
   }
 }
 
-export function macUpdateIdle({ status, coreDisconnected, macNetworkAction, macServiceAction }: {
+export function canPrepareMacUpdate({ status, coreDisconnected, macNetworkAction, macServiceAction }: {
   status: CoreStatus | null
   coreDisconnected: boolean
   macNetworkAction: MacNetworkAction
   macServiceAction: string | null
 }) {
-  return !coreDisconnected && !macNetworkAction && !macServiceAction && status?.state === 'STOPPED' &&
-    (!isRustNetworkLab || (!!status.serverInstanceId && status.macNetwork?.edition === 'release')) &&
-    !status.systemProxyActive && !status.systemProxyWaiting && !status.tunActive &&
-    !status.coreCleanupPending && !status.proxyRecoveryPending && !status.macStopDeferred
+  if (coreDisconnected || macNetworkAction || macServiceAction || !status || status.coreCleanupPending) return false
+  if (isRustNetworkLab) {
+    if (!status.serverInstanceId || status.macNetwork?.edition !== 'release' ||
+        status.runningAsService || status.lastError?.includes('core_restart_required')) return false
+    // Radium verifies the package first, then drains the live session natively.
+    if (status.state === 'RUNNING') return true
+  }
+  return status.state === 'STOPPED' && !status.systemProxyActive && !status.systemProxyWaiting &&
+    !status.tunActive && !status.proxyRecoveryPending && !status.macStopDeferred
 }
 
 // A pending Start may still have a STOPPED snapshot. Its button must issue

@@ -71,6 +71,29 @@ impl Endpoint {
                 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
         }
     }
+    fn wait_for_exit(&self, dir: &Path, core: &Path, require_exit: bool) -> Result<(), String> {
+        let until = Instant::now() + Duration::from_secs(8);
+        let path = dir.join(RECORD);
+        loop {
+            match Self::load(dir, core) {
+                Ok(None) if !require_exit || self.dead() => return Ok(()),
+                Ok(Some(now)) if now != *self => return Err(BAD.into()),
+                // The daemon unlinks its record just after acknowledging exit.
+                // If open raced unlink, fstat can see a zero link count. Retry
+                // only a vanished path. Never accept a substituted record/link.
+                Err(_)
+                    if fs::symlink_metadata(&path)
+                        .is_err_and(|e| e.kind() == ErrorKind::NotFound) => {}
+                Err(error) => return Err(error),
+                _ => {}
+            }
+            if Instant::now() >= until {
+                return Err(RESTORE.into());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     fn verify(&self, dir: &Path, core: &Path) -> Result<(), String> {
         let mut buf = [0u8; 4096];
         let n = unsafe {
@@ -189,7 +212,7 @@ impl Session {
     #[cfg(feature = "updater")]
     pub fn update_idle(&self) -> Result<(), String> {
         if self.detached || !update_idle(&self.client.request("state/get", json!({}))?) {
-            return Err("请先断开代理并等待网络恢复完成".into());
+            return Err(RESTORE.into());
         }
         if self.background() {
             self.check_owner()?;
@@ -199,12 +222,20 @@ impl Session {
 
     #[cfg(feature = "updater")]
     pub fn shutdown_for_update(&mut self) -> Result<(), String> {
-        if self.detached {
-            return Err(BUSY.into());
+        // Staging already verified the package and blocked new UI commands.
+        // Let outstanding requests drain, without racing a start or privilege change.
+        let end = Instant::now() + Duration::from_secs(5);
+        while !self.client.shared.pending.lock().unwrap().is_empty() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(25));
         }
-        // No Start, privilege change or handoff may slip between state/get
-        // and the stop acknowledgement. An active connection is never stopped.
-        self.shutdown_inner(true)
+        self.shutdown_inner(true).map_err(|reason| {
+            if reason == BUSY {
+                "mac_update_busy"
+            } else {
+                "mac_update_restore_failed"
+            }
+            .into()
+        })
     }
 
     pub fn background(&self) -> bool {
@@ -264,12 +295,30 @@ impl Session {
     }
     fn shutdown_inner(&mut self, updating: bool) -> Result<(), String> {
         if self.detached {
-            return Ok(());
+            return if updating { Err(BUSY.into()) } else { Ok(()) };
         }
         self.client.shared.freeze()?;
         let result = (|| {
-            if updating && !update_idle(&self.client.send_request("state/get", json!({}), true)?) {
-                return Err("请先断开代理并等待网络恢复完成".into());
+            if updating {
+                let before = self.client.send_request("state/get", json!({}), true)?;
+                if !can_stop_for_update(&before) {
+                    return Err(BUSY.into());
+                }
+                // Only the verified owner can restore a detached daemon's proxy.
+                if self.background() {
+                    self.check_owner()?;
+                }
+                // The Go core cancels pending reconnects, restores system proxy
+                // settings and closes the TUN device and every tracked connection.
+                // Never persist temporary "off" preferences in the user's profile.
+                let ack = self.client.send_request("core/stop", json!({}), true)?;
+                if !update_idle(&ack) || ack["serverInstanceId"] != before["serverInstanceId"] {
+                    return Err(RESTORE.into());
+                }
+                let live = self.client.send_request("state/get", json!({}), true)?;
+                if !update_idle(&live) || live["serverInstanceId"] != before["serverInstanceId"] {
+                    return Err(RESTORE.into());
+                }
             }
             if let Some(ep) = &self.endpoint {
                 self.check_owner()?;
@@ -280,18 +329,8 @@ impl Session {
                 {
                     return Err(RESTORE.into());
                 }
-                let until = Instant::now() + Duration::from_secs(8);
-                loop {
-                    match Endpoint::load(&self.data, &self.core_path)? {
-                        None if !updating || ep.dead() => break,
-                        None if Instant::now() < until => thread::sleep(Duration::from_millis(50)),
-                        Some(now) if now == *ep && Instant::now() < until => {
-                            thread::sleep(Duration::from_millis(50))
-                        }
-                        _ => return Err(RESTORE.into()),
-                    }
-                }
-            } else {
+                ep.wait_for_exit(&self.data, &self.core_path, updating)?;
+            } else if !updating {
                 let snapshot = self.client.send_request("core/stop", json!({}), true)?;
                 if !stopped(&snapshot) {
                     return Err(RESTORE.into());
@@ -305,6 +344,24 @@ impl Session {
         }
         result
     }
+}
+
+// Only a confirmed update is allowed to stop a running session. Trial
+// startup and the post-stop checks still require a fully idle core.
+fn can_stop_for_update(s: &Value) -> bool {
+    let st = &s["status"];
+    update_idle(s)
+        || (st["state"] == "RUNNING"
+            && lab(st)
+            && !restart_required(st)
+            && st.get("coreCleanupPending").is_none_or(|v| v == false)
+            && [
+                "systemProxyWaiting",
+                "proxyRecoveryPending",
+                "macStopDeferred",
+            ]
+            .iter()
+            .all(|&key| st.get(key).is_none_or(Value::is_boolean)))
 }
 
 fn update_idle(s: &Value) -> bool {
@@ -358,6 +415,23 @@ mod tests {
         assert!(Endpoint::load(dir, legacy).unwrap().is_some());
         save(dir, &record(radium));
         assert!(Endpoint::load(dir, radium).unwrap().is_some());
+    }
+    #[test]
+    fn acknowledged_exit_never_accepts_a_replacement_or_dangling_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let core = dir.join("boreal-core");
+        let mut changed = record(&core);
+        let ep: Endpoint = serde_json::from_value(changed.clone()).unwrap();
+        changed["startedAt"] = json!(101);
+        save(dir, &changed);
+        assert!(ep.wait_for_exit(dir, &core, true).is_err());
+        let path = dir.join(RECORD);
+        assert!(path.is_file());
+        fs::remove_file(&path).unwrap();
+        symlink(dir.join("missing"), &path).unwrap();
+        assert!(ep.wait_for_exit(dir, &core, true).is_err());
+        assert!(path.is_symlink());
     }
     #[test]
     fn rejects_foreign_endpoint_before_auth_and_preserves_records() {
@@ -505,19 +579,17 @@ mod tests {
             }
         }
     }
-    #[test]
-    fn missing_endpoint_cancels_prepare_and_failed_stop_allows_retry() {
-        let tmp = tempfile::tempdir().unwrap();
+    fn session_for_test(dir: &Path) -> (Session, Arc<State>, mpsc::Receiver<Vec<u8>>) {
         let (send, rx) = mpsc::sync_channel::<Vec<u8>>(4);
         let shared = Arc::new(State::default());
-        let mut s = Session {
+        let s = Session {
             pid: 8,
             child: None,
             workers: vec![],
             socket: None,
             detached: false,
-            data: tmp.path().into(),
-            core_path: tmp.path().join("core"),
+            data: dir.into(),
+            core_path: dir.join("core"),
             endpoint: None,
             client: Client {
                 shared: shared.clone(),
@@ -525,14 +597,136 @@ mod tests {
             },
             hidden: false,
             connect_on_start: None,
-            _lock: File::open(tmp.path()).unwrap(),
+            _lock: File::open(dir).unwrap(),
         };
+        (s, shared, rx)
+    }
+
+    #[cfg(feature = "updater")]
+    fn update_session(replies: Vec<(&'static str, Reply)>, expect: Result<(), &str>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut session, shared, rx) = session_for_test(tmp.path());
+        let contender = session.client.clone();
+        let worker = thread::spawn(move || {
+            for (expected, reply) in replies {
+                let request: Value =
+                    serde_json::from_slice(&rx.recv_timeout(Duration::from_secs(2)).unwrap())
+                        .unwrap();
+                assert_eq!(request["method"], expected);
+                assert_eq!(request["params"], json!({}));
+                assert!(contender.request("core/start", json!({})).is_err());
+                assert!(contender.request("settings/update", json!({})).is_err());
+                let pending = shared
+                    .pending
+                    .lock()
+                    .unwrap()
+                    .remove(&request["id"].as_u64().unwrap())
+                    .unwrap();
+                pending.response.send(reply).unwrap();
+            }
+            assert!(rx.try_recv().is_err());
+        });
+        let result = session.shutdown_for_update();
+        assert_eq!(
+            result.as_ref().map_err(|e| e.as_str()),
+            expect.as_ref().map_err(|e| *e)
+        );
+        assert_eq!(session.client.closed(), expect.is_ok());
+        assert_eq!(
+            session.client.shared.draining.load(Ordering::Acquire),
+            expect.is_ok()
+        );
+        worker.join().unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "updater")]
+    fn update_stops_live_modes_then_confirms_restoration_under_one_barrier() {
+        for (running, proxy, tun) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+            (true, true, true),
+        ] {
+            let mut current = frame(running);
+            current["status"]["systemProxyActive"] = json!(proxy);
+            current["status"]["tunActive"] = json!(tun);
+            update_session(
+                vec![
+                    ("state/get", Ok(current)),
+                    ("core/stop", Ok(frame(false))),
+                    ("state/get", Ok(frame(false))),
+                ],
+                Ok(()),
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "updater")]
+    fn update_does_not_exit_on_failed_stop_or_incomplete_cleanup() {
+        let failure = Err("mac_update_restore_failed");
+        update_session(
+            vec![
+                ("state/get", Ok(frame(true))),
+                ("core/stop", Err("mac_proxy_restore_failed".into())),
+            ],
+            failure,
+        );
+        for key in [
+            "tunActive",
+            "systemProxyActive",
+            "proxyRecoveryPending",
+            "macStopDeferred",
+            "systemProxyWaiting",
+            "coreCleanupPending",
+            "runningAsService",
+            "serverInstanceId",
+            "lastError",
+        ] {
+            let mut unsafe_stop = frame(false);
+            if key == "serverInstanceId" {
+                unsafe_stop[key] = json!("changed");
+            } else if key == "lastError" {
+                unsafe_stop["status"][key] = json!("core_restart_required");
+            } else {
+                unsafe_stop["status"][key] = json!(true);
+            }
+            update_session(
+                vec![
+                    ("state/get", Ok(frame(true))),
+                    ("core/stop", Ok(unsafe_stop.clone())),
+                ],
+                failure,
+            );
+            update_session(
+                vec![
+                    ("state/get", Ok(frame(true))),
+                    ("core/stop", Ok(frame(false))),
+                    ("state/get", Ok(unsafe_stop)),
+                ],
+                failure,
+            );
+        }
+        for phase in ["STARTING", "STOPPING", "UNKNOWN"] {
+            let mut current = frame(true);
+            current["status"]["state"] = json!(phase);
+            update_session(vec![("state/get", Ok(current))], Err("mac_update_busy"));
+        }
+    }
+
+    #[test]
+    fn missing_endpoint_cancels_prepare_and_failed_stop_allows_retry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut s, shared, rx) = session_for_test(tmp.path());
         let replies = thread::spawn(move || {
             let mut deferred = frame(false);
             deferred["status"]["proxyRecoveryPending"] = json!(true);
             for (method, reply) in [
                 ("state/get", frame(false)),
                 ("state/get", frame(true)),
+                ("core/stop", deferred.clone()),
                 ("state/get", frame(true)),
                 ("core/prepareBackground", json!(true)),
                 ("core/cancelBackground", json!(true)),

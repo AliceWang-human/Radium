@@ -56,6 +56,32 @@ export const BottomNavigation: React.FC = () => {
   )
 }
 
+// Keep per-second updates inside the visible footer. Disconnected sessions
+// must never show the last traffic sample from a previous connection.
+function SidebarRates({ running, language }: { running: boolean; language?: string }) {
+  const up = useAppStore(s => running ? s.stats.uplinkRate : 0)
+  const down = useAppStore(s => running ? s.stats.downlinkRate : 0)
+  const t = macText(language)
+  const rate = (label: string, arrow: string, n: number, accent: boolean) => {
+    const value = formatSpeed(Number.isFinite(n) && n > 0 ? n : 0)
+    return (
+      <span className="whitespace-nowrap" title={label}
+        style={{ color: !running ? 'var(--hb-text-faint)' : accent ? 'var(--hb-primary)' : 'var(--hb-text-muted)' }}>
+        <span className="sr-only">{label} </span><span aria-hidden="true">{arrow} </span>{value}
+      </span>
+    )
+  }
+  const upload = rate(t('上传', '上傳', 'Upload'), '↑', up, false)
+  const download = rate(t('下载', '下載', 'Download'), '↓', down, true)
+  return (
+    <div className="hb-mono flex justify-between items-center text-[11px] leading-[15px] tabular-nums"
+      data-sidebar-rates="">
+      {download}
+      {upload}
+    </div>
+  )
+}
+
 // macOS keeps one stationary toggle beside the native window controls. Only the
 // other desktop platforms cycle through the intermediate 68px icon rail.
 export const Sidebar: React.FC = () => {
@@ -66,7 +92,7 @@ export const Sidebar: React.FC = () => {
   const settings = useAppStore((s) => s.settings)
   const status = useAppStore((s) => s.status)
   const offline = useAppStore((s) => isMacDesktop && s.coreDisconnected)
-  const stats = useAppStore((s) => isMacDesktop ? null : s.stats)
+  const tooltipRate = useAppStore((s) => isMacDesktop ? 0 : s.stats?.downlinkRate)
   const toggleCore = useAppStore((s) => s.toggleCore)
   const connectionEpoch = useAppStore((s) => s.connectionEpoch)
   const networkAction = useAppStore((s) => s.macNetworkAction)
@@ -218,8 +244,8 @@ export const Sidebar: React.FC = () => {
           <div className="flex flex-col items-center gap-2">
             <PrismTooltip
               content={
-                isMacDesktop ? macStatus : isRunning && stats
-                  ? `${status?.activeProfileName || strings.statusConnected} ↓ ${formatSpeed(stats.downlinkRate)}`
+                isMacDesktop ? macStatus : isRunning
+                  ? `${status?.activeProfileName || strings.statusConnected} ↓ ${formatSpeed(tooltipRate)}`
                   : strings.statusDisconnected
               }
             >
@@ -289,35 +315,30 @@ export const Sidebar: React.FC = () => {
                 </div>
               </div>
 
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={toggle}
-                aria-label={action}
-                title={action}
-                className="h-7 w-7 rounded-full flex items-center justify-center shrink-0 hb-interactive hover:opacity-88 active:scale-90 cursor-pointer disabled:opacity-50"
-                style={powerStyle}
-              >
-                <HacIcon
-                  glyph={stop ? 'Stop' : 'Play'}
-                  size={11}
-                  color={powerStyle.color}
-                  filled
-                />
-              </button>
+              {/* WebKit can retain the previous native title under a stationary pointer after a click. */}
+              <PrismTooltip content={isRustNetworkLab ? (isBusy ? macStatus : action) : undefined} className="shrink-0">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={toggle}
+                  aria-label={action}
+                  title={isRustNetworkLab ? undefined : action}
+                  className="h-7 w-7 rounded-full flex items-center justify-center shrink-0 hb-interactive hover:opacity-88 active:scale-90 cursor-pointer disabled:opacity-50"
+                  style={powerStyle}
+                >
+                  <HacIcon
+                    glyph={stop ? 'Stop' : 'Play'}
+                    size={11}
+                    color={powerStyle.color}
+                    filled
+                  />
+                </button>
+              </PrismTooltip>
             </div>
 
-            {stats && <div
-              className="flex items-center justify-between text-[11px] hb-mono"
-              style={{ color: 'var(--hb-text-muted)' }}
-            >
-              <span className="truncate" style={{ color: isRunning ? 'var(--hb-primary)' : 'var(--hb-text-faint)' }}>
-                ↓ {formatSpeed(stats.downlinkRate)}
-              </span>
-              <span className="truncate" style={{ color: 'var(--hb-text-faint)' }}>
-                ↑ {formatSpeed(stats.uplinkRate)}
-              </span>
-            </div>}
+            {!isHidden && (!isMacDesktop || isRustNetworkLab) && (
+              <SidebarRates running={isRunning && !isBusy} language={settings?.language} />
+            )}
           </div>
         )}
       </div>

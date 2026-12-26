@@ -414,6 +414,8 @@ type Server struct {
 	urlTestBatch    *activeURLTest
 	macProbes       context.Context
 	cancelMacProbes context.CancelFunc
+	// Guarded by opMu. Only an idle automatic lookup is cancelled by Start.
+	cancelIdleEgress context.CancelFunc
 
 	refreshMu             sync.Mutex
 	refreshingGroups      map[int64]bool
@@ -2174,6 +2176,9 @@ func runtimeProfiles(source *store.Store, built *config.RuntimeBuildOutput, acti
 }
 
 func (s *Server) startCoreWithOptionsLocked(built *config.RuntimeBuildOutput, opts startCoreOptions) error {
+	if s.cancelIdleEgress != nil {
+		s.cancelIdleEgress()
+	}
 	if s.coreCleanup != nil {
 		return engine.ErrStopTimeout
 	}
@@ -5083,8 +5088,19 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 	case "egress/inspect":
 		var p struct {
 			OutboundTag string `json:"outboundTag"`
+			IdleOnce    bool   `json:"idleOnce"`
 		}
-		_ = json.Unmarshal(rawParams, &p)
+		if len(rawParams) > 0 {
+			if err := json.Unmarshal(rawParams, &p); err != nil {
+				return nil, err
+			}
+		}
+		if p.IdleOnce {
+			if runtime.GOOS != "darwin" || !model.IsMacRelease() || p.OutboundTag != "" {
+				return nil, errMacServiceBusy
+			}
+			return s.inspectIdleEgress(probeCtx, engine.InspectIdleEgressIP)
+		}
 		settings := s.store.Settings()
 		proxyPort := 0
 		var proxyDialer N.Dialer

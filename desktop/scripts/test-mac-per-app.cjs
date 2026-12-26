@@ -605,3 +605,181 @@ test('cancel overtaking batch submission retries only its ID, stale actions and 
   batches[1].resolve({})
   await next
 })
+
+test('Radium tools group all 14 actions, preserve direct navigation and update tabs at both widths', () => {
+  for (const split of [true, false]) {
+    const f = screen()
+    f.mocks['@/utils/identity'].isRustNetworkLab = true
+    f.state.updateState = { macAutomatic: false, currentVersion: require('../../rust-desktop/tauri.network.conf.json').version }
+    f.state.mcpEndpoint = ''
+    f.state.openUpdateCenter = (tab, wide) => f.calls.push([tab, wide])
+    f.globals.window.hacbox.openDataDir = () => f.calls.push('data')
+    const rows = f.rows(split)
+    const sections = [
+      ['流量统计', '活跃连接', '日志'], ['路由', '规则集', '分应用代理'],
+      ['Tailscale', 'MCP 服务', '开发工具'], ['设置', '云同步', '打开数据目录'],
+      ['软件更新', '内置核心']
+    ]
+    assert.deepEqual(rows.map(row => row.title), sections.flat())
+    assert.equal(f.find('section')['aria-label'], '运行监控')
+    const pages = ['traffic_stats', 'connections', 'logs', 'routing', 'rule_sets', 'app_proxy',
+      'tailscale', 'mcp', 'developer_tools', 'settings', 'cloud_sync']
+    for (const [i, page] of pages.entries()) {
+      rows[i].onClick()
+      assert.equal(f.state.toolsDetail, page)
+      assert.equal(f.state.page, split ? undefined : page)
+      assert.equal(f.rows(split)[i].selected, split)
+    }
+    rows.slice(-3).forEach(row => row.onClick())
+    assert.deepEqual(f.calls.slice(-3), ['data', ['app', split], ['core', split]])
+    f.state.mcpEndpoint = 'http://127.0.0.1:32123/mcp'
+    assert.equal(f.rows(split)[7].valueText, '运行中')
+    f.state.coreDisconnected = true
+    const offline = f.rows(split)
+    assert.ok(!offline.some(n => n.title === '分应用代理'))
+    assert.equal(offline.find(n => n.title === 'MCP 服务').valueText, '—')
+  }
+})
+
+async function radiumFixture(preference) {
+  const f = screen()
+  f.mocks['@/utils/identity'].isRustNetworkLab = true
+  f.mocks.zustand = require('zustand')
+  const polls = []
+  const timers = new Map()
+  let id = 0
+  const persist = new Map()
+  if (preference) persist.set('radium:refreshIdleIp', preference)
+  f.globals.window.localStorage = { getItem: k => persist.get(k) ?? null, setItem: (k, v) => persist.set(k, v) }
+  f.globals.setTimeout = f.globals.window.setTimeout = (fn, ms) => { timers.set(++id, { fn, ms }); return id }
+  f.globals.window.clearTimeout = i => timers.delete(i)
+  const tick = async ms => {
+    for (const [key, timer] of [...timers]) if (timer.ms === ms && timers.delete(key)) timer.fn()
+    await flush()
+  }
+  let revision = 0
+  const snapshot = (state, extra = {}) => ({
+    serverInstanceId: 'test', snapshotRevision: ++revision, settings: f.state.settings, profiles: [],
+    status: { state, macNetwork: release, serverInstanceId: 'test', statusRevision: revision,
+      systemProxyActive: state === 'RUNNING', tunActive: false, mixedPort: 17891, ...extra }
+  })
+  const idle = { ip: '192.0.2.31', org: 'Test Organization', isDirect: true }
+  const api = f.globals.window.hacbox = {
+    getMeta: async () => ({}), updateGetState: async () => null,
+    onCoreEvent(fn) { api.emit = (method, params) => fn({ method: 'event/' + method, params }) },
+    onUpdateStateChange() {},
+    async rpc(method, params) {
+      if (method === 'state/get') return snapshot('STOPPED')
+      if (method === 'core/stop') {
+        api.emit('coreState', snapshot('STOPPED').status)
+        return snapshot('STOPPED')
+      }
+      if (method === 'egress/inspect') {
+        polls.push(structuredClone(params))
+        if (api.inspect) return api.inspect(params)
+        return params?.idleOnce ? idle : { ip: '192.0.2.47', isDirect: false }
+      }
+      throw new Error('unexpected call ' + method)
+    }
+  }
+  const store = f.load('renderer/src/store/useAppStore.ts').useAppStore
+  const get = store.getState
+  await get().bootstrap()
+  return { f, get, api, store, snapshot, tick, polls, persist, idle }
+}
+
+test('Radium checks the IP and organization once on launch and once after a confirmed disconnect', async () => {
+  const { get, api, snapshot, tick, polls, idle } = await radiumFixture()
+  assert.equal(get().refreshIdleIp, true)
+  await tick(500)
+  assert.deepEqual(polls, [{ idleOnce: true }])
+  assert.deepEqual(get().egressIp, idle)
+  get().setAppForeground(false)
+  get().setAppForeground(true)
+  get().setDashboardVisible(false)
+  get().setDashboardVisible(true)
+  get().applySnapshot(snapshot('STOPPED'))
+  await get().inspectEgressIp({ force: true })
+  await tick(500)
+  assert.equal(polls.length, 1)
+  api.emit('coreState', snapshot('RUNNING').status)
+  await tick(80)
+  assert.equal(get().egressIp.isDirect, false)
+  await get().toggleCore()
+  await tick(500)
+  assert.deepEqual(polls, [{ idleOnce: true }, undefined, { idleOnce: true }])
+  assert.equal(get().egressIp.org, idle.org)
+  api.emit('coreState', snapshot('STOPPED').status)
+  await tick(500)
+  assert.equal(polls.length, 3)
+})
+
+test('Radium waits for cleanup and foreground, respects opt-out and skips automatic probes while installing', async () => {
+  const { get, store, snapshot, tick, polls, persist } = await radiumFixture('off')
+  await tick(500)
+  assert.equal(polls.length, 0)
+  get().setRefreshIdleIp(true)
+  assert.equal(persist.get('radium:refreshIdleIp'), 'on')
+  get().applySnapshot(snapshot('RUNNING'))
+  get().applySnapshot(snapshot('STOPPING'))
+  for (const prop of ['coreCleanupPending', 'proxyRecoveryPending', 'macStopDeferred', 'systemProxyActive', 'tunActive', 'systemProxyWaiting']) {
+    get().applySnapshot(snapshot('STOPPED', { [prop]: true }))
+    await tick(500)
+    assert.equal(polls.length, 0)
+  }
+  get().setAppForeground(false)
+  get().applySnapshot(snapshot('STOPPED'))
+  await tick(500)
+  assert.equal(polls.length, 0)
+  get().setAppForeground(true)
+  await tick(500)
+  assert.deepEqual(polls, [{ idleOnce: true }])
+  get().applySnapshot(snapshot('RUNNING'))
+  store.setState({ installPending: true })
+  get().applySnapshot(snapshot('STOPPED'))
+  store.setState({ installPending: false })
+  await tick(500)
+  assert.equal(polls.length, 1)
+  get().applySnapshot(snapshot('RUNNING'))
+  get().applySnapshot(snapshot('STOPPED'))
+  get().setRefreshIdleIp(false)
+  await tick(500)
+  assert.equal(polls.length, 1)
+  assert.equal(persist.get('radium:refreshIdleIp'), 'off')
+})
+
+test('Radium ignores late direct results and does not repeat a failed automatic check', async () => {
+  const { get, api, snapshot, tick, polls, idle } = await radiumFixture()
+  let finish
+  api.inspect = () => new Promise(resolve => { finish = resolve })
+  await tick(500)
+  get().applySnapshot(snapshot('RUNNING'))
+  api.inspect = undefined
+  await tick(80)
+  finish(idle)
+  await flush()
+  assert.equal(get().egressIp.ip, '192.0.2.47')
+  api.inspect = () => { throw new Error('offline') }
+  get().applySnapshot(snapshot('STOPPED'))
+  await tick(500)
+  assert.equal(get().egressIp, null)
+  assert.ok(get().egressError)
+  for (const delay of [1200, 15000, 45000]) await tick(delay)
+  assert.equal(polls.length, 3)
+})
+
+test('Radium MCP actions ignore repeats and stale replies after transport loss', async () => {
+  const { get, api } = await radiumFixture('off')
+  const actions = []
+  let finish
+  api.macMcp = op => new Promise(resolve => { actions.push(op); finish = resolve })
+  const opening = get().mcpAction('enable')
+  await get().mcpAction('enable')
+  assert.deepEqual(actions, ['enable'])
+  assert.ok(get().mcpBusy)
+  api.emit('coreDisconnected', {})
+  finish('http://127.0.0.1:31245/mcp')
+  await opening
+  assert.equal(get().mcpEndpoint, null)
+  assert.equal(get().mcpBusy, false)
+})

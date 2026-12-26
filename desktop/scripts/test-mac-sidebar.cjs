@@ -78,8 +78,35 @@ function desktop(edition = 'release', width = 1120, isRustNetworkLab = false) {
     for (const key of keys) key({ key: 'b', metaKey: true, repeat, preventDefault() {} })
     return render()
   }
-  return { store, window, nodes, render, shortcut }
+  return { store, window, nodes, render, shortcut, App, access: modules['@/utils/macAccess'] }
 }
+
+test('Radium waits for a snapshot without inventing a failed probe or hiding offline recovery', () => {
+  const { store, App } = desktop('release', 1160, true)
+  const boot = App()
+  assert.equal(boot.role, 'status')
+  assert.equal(boot.children, '正在启动 Radium…')
+  store.setState({ coreDisconnected: true })
+  assert.notEqual(App().role, 'status')
+  store.setState({ macStateIssue: 'cannot open data' })
+  assert.equal(App().tag, 'main')
+  assert.notEqual(App().role, 'status')
+  store.setState({ macStateIssue: null, coreDisconnected: false, ready: true })
+  assert.notEqual(App().role, 'status')
+})
+
+test('Radium distinguishes a pending IP lookup from rate limits, timeouts and real errors', () => {
+  const { access } = desktop('release', 1160, true)
+  const label = (error, offline = false, changing = false) =>
+    access.macEgressLabel(access.macText('ZH_CN'), offline, changing, error, 'retry')
+  assert.equal(label(null), '点击检测出口 IP')
+  assert.equal(label(null, false, true), '正在读取网络状态…')
+  assert.equal(label('mac_egress_timeout', true), '暂无出口 IP')
+  assert.match(label('mac_egress_timeout'), /超时/)
+  assert.match(label('mac_egress_limited'), /稍后重试/)
+  assert.match(label('mac_egress_unavailable'), /暂时无法/)
+  assert.equal(label('private provider detail'), 'retry')
+})
 
 test('release sidebar follows the active paths and never infers a start mode from saved switches', () => {
   const f = desktop()
@@ -255,4 +282,49 @@ test('WebKit connected indicators settle after startup and respect reduced motio
     assert.ok(rules.includes(':root[data-rust-webview] .' + name))
   }
   assert.match(html, /@media \(prefers-reduced-motion:reduce\)[^}]+animation: none/)
+})
+
+test('Radium sidebar keeps live rates and clears stale samples on stop, transition and transport loss', () => {
+  const f = desktop('release', 1160, true)
+  const status = { state: 'RUNNING', mixedPort: 17891, serverInstanceId: 'A', systemProxyActive: true,
+    tunActive: false, macNetwork: { edition: 'release', systemProxy: true, tun: true, perApp: true } }
+  const stats = { uplinkRate: 2048, downlinkRate: 3145728 }
+  f.store.setState({ status, stats, coreDisconnected: false })
+  const read = () => {
+    f.render()
+    const child = f.nodes.find(n => n.tag?.name === 'SidebarRates')
+    if (!child) return []
+    const block = child.tag(child)
+    return Array.from(block.children, n => {
+      const [direction, arrow, visibleValue] = n.children
+      assert.equal(n.title, direction.children[0])
+      assert.equal(arrow['aria-hidden'], 'true')
+      return n.title + ' ' + visibleValue
+    })
+  }
+  assert.deepEqual(read(), ['下载 3.00 MB/s', '上传 2.00 KB/s'])
+  f.store.setState({ stats: { ...stats, uplinkRate: 300 } })
+  assert.deepEqual(read(), ['下载 3.00 MB/s', '上传 300 B/s'])
+  for (const changes of [{ coreDisconnected: true }, { macNetworkAction: 'stop' }, { status: { ...status, state: 'STOPPED' } }]) {
+    f.store.setState({ status, coreDisconnected: false, macNetworkAction: null, ...changes })
+    assert.deepEqual(read(), ['下载 0 B/s', '上传 0 B/s'])
+  }
+  f.store.setState({ status, settings: { language: 'EN' }, stats: { uplinkRate: -5, downlinkRate: NaN } })
+  assert.deepEqual(read(), ['Download 0 B/s', 'Upload 0 B/s'])
+  f.store.setState({ sidebarMode: 'hidden' })
+  assert.deepEqual(read(), [])
+})
+
+test('Radium keeps the live action in a dismissible tooltip instead of a cached native title', () => {
+  const f = desktop('release', 1160, true)
+  const status = { state: 'RUNNING', mixedPort: 17891, serverInstanceId: 'A', systemProxyActive: true,
+    tunActive: false, macNetwork: { edition: 'release', systemProxy: true, tun: true, perApp: true } }
+  for (const [state, action] of [['RUNNING', '点击断开'], ['STOPPED', '点击连接'], ['RUNNING', '点击断开']]) {
+    f.store.setState({ status: { ...status, state }, coreDisconnected: false, macNetworkAction: null })
+    f.render()
+    const button = f.nodes.find(n => n.tag === 'button' && n['aria-label'] === action)
+    assert.ok(button)
+    assert.equal(button.title, undefined)
+    assert.ok(f.nodes.some(n => n.tag === 'PrismTooltip' && n.children === button && n.content === action))
+  }
 })

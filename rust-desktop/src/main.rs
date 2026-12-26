@@ -238,6 +238,19 @@ async fn native_action(
     if action == "handoff" && value.is_null() && !d.test {
         return worker(move || lifecycle::handoff(window.app_handle())).await;
     }
+    #[cfg(feature = "network")]
+    if let Some(op) = action.strip_prefix("mcp-") {
+        if d.test || !value.is_null() || (op != "status" && !window.is_visible().unwrap_or(false)) {
+            return Err("mac_mcp_unavailable".into());
+        }
+        #[cfg(feature = "updater")]
+        if update_flow::trial() && op != "status" {
+            return Err("mac_mcp_unavailable".into());
+        }
+        let client = d.client()?;
+        let op = op.to_owned();
+        return worker(move || client.mcp(&op, |text| native::copy_mcp(&window, text))).await;
+    }
     let home = d.home.clone();
     let test = d.test;
     worker(move || native::perform(&window, &action, &value, home, test)).await
@@ -600,6 +613,12 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("Cannot initialize Rust Desktop Lab");
     let code = app.run_return(|app, event| match event {
+        // A process relaunched by the swap helper does not inherit the old
+        // application's frontmost window. Activate once, including on rollback.
+        #[cfg(feature = "updater")]
+        RunEvent::Ready if !app.state::<Desktop>().test && install::relaunching() => {
+            native::show(app)
+        }
         RunEvent::Reopen { .. } => native::show(app),
         #[cfg(feature = "network")]
         RunEvent::ExitRequested { api, code, .. } => {

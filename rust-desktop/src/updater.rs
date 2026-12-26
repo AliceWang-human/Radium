@@ -420,6 +420,7 @@ impl Updater {
             s.error = match code {
                 CANCELLED => None,
                 BUSY => Some(BUSY),
+                "mac_update_restore_failed" => Some("mac_update_restore_failed"),
                 "mac_update_location" => Some("mac_update_location"),
                 _ => Some("mac_update_install_failed"),
             };

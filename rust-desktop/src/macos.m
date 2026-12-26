@@ -95,14 +95,18 @@ void radium_restore_dock_icon(void) {
 bool confirm_update(const char *version) {
     @autoreleasepool {
         NSAlert *dialog = [NSAlert new];
-        BOOL zh = [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"];
-        NSString *format = zh ? @"安装 Radium %s？" : @"Install Radium %s?";
+        NSString *locale = NSLocale.preferredLanguages.firstObject.lowercaseString;
+        BOOL zh = [locale hasPrefix:@"zh"];
+        BOOL trad = [locale hasPrefix:@"zh-hant"] || [locale hasPrefix:@"zh-tw"] || [locale hasPrefix:@"zh-hk"];
+        NSString *format = trad ? @"更新至 Radium %s 並重新啟動？" :
+            zh ? @"更新到 Radium %s 并重启？" : @"Update to Radium %s and restart?";
         dialog.messageText = [NSString stringWithFormat:format, version];
-        dialog.informativeText = zh ?
-          @"将关闭并重启 Radium。新版本首次启动失败时会尝试自动还原旧版。请先保存未完成的操作。" :
-          @"Radium will quit and restart. If startup fails, it will try to restore the previous version. Save unfinished work first.";
+        dialog.informativeText = trad ?
+          @"請先儲存未完成的操作。驗證通過後，Radium 會自動中斷所有代理連線並復原系統網路設定。網路未復原時不會安裝。新版啟動失敗時會嘗試還原舊版。" :
+          zh ? @"请先保存未完成的操作。校验通过后，Radium 会自动断开所有代理连接并恢复系统网络设置。网络未恢复时不会安装。新版启动失败时会尝试还原旧版。" :
+          @"Save your work first. After verification, Radium will close all proxy connections and restore network settings before installing. If startup fails, it will try to restore the previous version.";
         [dialog addButtonWithTitle:zh ? @"取消" : @"Cancel"];
-        [dialog addButtonWithTitle:zh ? @"安装并重启" : @"Install and restart"];
+        [dialog addButtonWithTitle:trad ? @"更新並重新啟動" : zh ? @"更新并重启" : @"Update and Restart"];
         return [dialog runModal] == NSAlertSecondButtonReturn;
     }
 }
@@ -140,9 +144,17 @@ char *lab_choose(int action) {
     }
 }
 
+#ifdef BARIUM_NETWORK
+static NSString *const RadiumMCPSecret = @"io.github.radium.mcp-secret";
+#endif
+
 char *lab_clipboard(int image) {
     @autoreleasepool {
         NSPasteboard *board = NSPasteboard.generalPasteboard;
+#ifdef BARIUM_NETWORK
+        // A copied MCP credential must not round-trip through the WebView.
+        if ([board.types containsObject:RadiumMCPSecret]) return NULL;
+#endif
         if (!image) {
             NSString *text = [board stringForType:NSPasteboardTypeString];
             return text && text.length <= (8 << 20) ? strdup(text.UTF8String) : NULL;
@@ -212,6 +224,21 @@ int lab_action(int action, const char *value) {
             if (!url.host.length || ![@[@"http", @"https"] containsObject:url.scheme.lowercaseString]) return 0;
             return [NSWorkspace.sharedWorkspace openURL:url];
         }
+#ifdef BARIUM_NETWORK
+        case 3: {
+            NSPasteboard *board = NSPasteboard.generalPasteboard;
+            [board prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
+            if (![board setData:[NSData data] forType:RadiumMCPSecret] ||
+                ![board setData:[NSData data] forType:@"org.nspasteboard.ConcealedType"]) return 0;
+            if (![board setString:text forType:NSPasteboardTypeString]) return 0;
+            NSInteger revision = board.changeCount;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC),
+                           dispatch_get_main_queue(), ^{
+                if (board.changeCount == revision) [board clearContents];
+            });
+            return 1;
+        }
+#endif
         default: return 0;
         }
     }

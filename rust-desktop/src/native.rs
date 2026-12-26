@@ -98,6 +98,11 @@ fn action(window: &WebviewWindow, code: i32, value: &str) -> Result<(), String> 
     }
 }
 
+#[cfg(feature = "network")]
+pub fn copy_mcp(window: &WebviewWindow, text: &str) -> Result<(), String> {
+    action(window, 3, text)
+}
+
 pub fn perform(
     window: &WebviewWindow,
     cmd: &str,

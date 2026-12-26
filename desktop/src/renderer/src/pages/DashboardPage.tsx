@@ -1,6 +1,6 @@
 import { MacLocalPortPanel, MacPortDialog } from '@/components/MacLocalPort'
 import { defaultMixedPort, isMacDesktop, macEdition } from '@/utils/identity'
-import { macText, macActiveModes, macNetworkError, macPowerState, macProxyWarning, modeRequest, isCurrentRequest, type MacMode } from '@/utils/macAccess'
+import { macText, macEgressLabel, macActiveModes, macNetworkError, macPowerState, macProxyWarning, modeRequest, isCurrentRequest, type MacMode } from '@/utils/macAccess'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { CountryFlagSvg } from '@/components/CountryFlagSvg'
 import {
@@ -122,9 +122,9 @@ export const DashboardPage: React.FC = () => {
   const failureLabel = probeFailureLabel(strings.timeout, t)
   const offlineLabel = t('内核离线', '核心離線', 'Core offline')
   const unknownMode = t('网络状态未知', '網路狀態未知', 'Network status unknown')
-  const egressPlaceholder = offline ? t('暂无出口 IP', '暫無出口 IP', 'Exit IP unavailable')
-    : isMacDesktop && !egressError && status?.state === 'STOPPED'
-    ? t('点击检测出口 IP', '按一下檢測出口 IP', 'Check exit IP') : strings.egressTapToRetry
+  const egressPlaceholder = isMacDesktop
+    ? macEgressLabel(t, offline, isTransitioning || !status, egressError, strings.egressTapToRetry)
+    : strings.egressTapToRetry
   const refreshEgress = () => void inspectEgressIp({ force: true, manual: true })
   const warning = macProxyWarning(status, settings)
   const recovery = Boolean(warning?.recovery)

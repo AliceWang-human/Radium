@@ -92,6 +92,7 @@ const api: HacBoxBridge = {
   isMacLab: !network,
   macEdition: network ? 'release' : 'lab',
   ...(network && { macHandoff: () => perform('handoff') }),
+  macMcp: network ? action => native<string>('mcp-' + action) : undefined,
   rpc,
   retryCore: () => request('retry_core'),
   reconnectCore: async () => { await request('retry_core'); return { mode: 'stdio' } },

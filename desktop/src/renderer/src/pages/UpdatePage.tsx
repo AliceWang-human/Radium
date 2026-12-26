@@ -1,6 +1,6 @@
 import { RadiumAnimatedIcon } from '@/components/RadiumAnimatedIcon'
 import { radiumNotes } from '@/utils/radiumNotes'
-import { macText, macUpdateActions, macUpdateIdle, macUpdateResult } from '@/utils/macAccess'
+import { macText, macUpdateActions, canPrepareMacUpdate, macUpdateResult } from '@/utils/macAccess'
 import { ReleaseNotesMarkdown } from '@/components/ReleaseNotesMarkdown'
 import { appName, isMacDesktop, isMacLab, isRustNetworkLab, macEdition, macFallbackVersion } from '@/utils/identity'
 import type { AppLanguage } from '@shared/types'
@@ -591,9 +591,9 @@ const HacBoxBouncyAssemblyEmblem: React.FC<{
 const UpdateWordmark: React.FC<{
   name?: string
   palette: GlassPalette
-  majorMinor: string
+  versionLabel: string
   newVersionBadge?: string | null
-}> = ({ palette, majorMinor, name = 'HacBox', newVersionBadge }) => {
+}> = ({ palette, versionLabel, name = 'HacBox', newVersionBadge }) => {
   const { primary, analogBright, analogDeep, isDark } = palette
   const hacTop = isDark ? ([255, 255, 255] as RGB) : lerpRgb([16, 21, 34], analogDeep, 0.28)
   const hacBot = isDark ? lerpRgb([255, 255, 255], analogBright, 0.30) : lerpRgb([40, 52, 78], primary, 0.44)
@@ -633,7 +633,7 @@ const UpdateWordmark: React.FC<{
           backdropFilter: 'blur(12px)'
         }}
       >
-        {majorMinor}
+        {versionLabel}
       </span>
 
       {newVersionBadge && (
@@ -665,7 +665,13 @@ function macUpdateMessage(code: string, t: ReturnType<typeof macText>) {
         'Download failed. Check your connection and free disk space.')
     case 'mac_update_invalid':
       return t('安装包未通过验证，请重新下载。', '安裝檔未通過驗證，請重新下載。', 'Verification failed. Download the update again.')
+    case 'mac_update_restore_failed':
+      return t('无法确认连接已关闭和网络已恢复，已暂停安装。请检查网络状态后重试。',
+        '無法確認連線已關閉且網路已復原，已暫停安裝。請檢查網路狀態後重試。',
+        'Installation paused. Radium could not confirm that connections closed and network settings were restored. Check the network status and retry.')
     case 'mac_update_busy':
+      if (isRustNetworkLab) return t('网络操作尚未完成或内核不可用，请稍后重试。', '網路操作尚未完成或核心無法使用，請稍後重試。',
+        'A network change is in progress or the core is unavailable. Try again shortly.')
       return t(`请先断开 ${appName}，等网络设置恢复后再安装。`, `請先中斷 ${appName} 連線，等網路設定復原後再安裝。`,
         `Disconnect ${appName} and wait for network settings to be restored before installing.`)
     case 'mac_update_location':
@@ -680,9 +686,8 @@ function macUpdateMessage(code: string, t: ReturnType<typeof macText>) {
   }
 }
 
-function MacSoftwareUpdate({ currentVersion, language, onCheck, palette, majorMinor }: {
+function MacSoftwareUpdate({ currentVersion, language, onCheck, palette }: {
   palette: GlassPalette
-  majorMinor: string
   currentVersion: string
   language: AppLanguage
   onCheck: () => void
@@ -692,7 +697,9 @@ function MacSoftwareUpdate({ currentVersion, language, onCheck, palette, majorMi
   const pause = useAppStore((s) => s.pauseDesktopUpdate)
   const cancel = useAppStore((s) => s.cancelDesktopUpdate)
   const install = useAppStore((s) => s.installAndRestartDesktopUpdate)
-  const idle = useAppStore(macUpdateIdle)
+  const canPrepare = useAppStore(canPrepareMacUpdate)
+  const installPending = useAppStore(s => s.installPending)
+  const connected = useAppStore(s => s.status?.state === 'RUNNING' && !s.coreDisconnected)
   const toast = useAppStore((s) => s.toast)
   const t = macText(language)
   const card = 'hb-update-glass-panel rounded-[20px] min-w-0 p-5 space-y-3.5'
@@ -724,8 +731,9 @@ function MacSoftwareUpdate({ currentVersion, language, onCheck, palette, majorMi
   const asset = release?.installerAsset
   const total = state.totalBytes || asset?.size || 0
   const percent = total > 0 ? Math.min(100, Math.floor(100 * state.downloadedBytes / total)) : undefined
-  const busy = phase === 'CHECKING' || phase === 'VERIFYING' || phase === 'INSTALLING'
-  const error = ready && !idle ? 'mac_update_busy' : state.error ||
+  const busy = installPending || phase === 'CHECKING' || phase === 'VERIFYING' || phase === 'INSTALLING'
+  const error = state.error === 'mac_update_restore_failed' ? state.error :
+    ready && !canPrepare ? 'mac_update_busy' : state.error ||
     (phase === 'IDLE' && hasUpdate && !asset ? 'mac_update_no_asset' :
       phase === 'READY' && !ready ? 'mac_update_invalid' : null)
   const title = () => {
@@ -734,7 +742,11 @@ function MacSoftwareUpdate({ currentVersion, language, onCheck, palette, majorMi
       case 'DOWNLOADING': return t('正在下载更新', '正在下載更新', 'Downloading update')
       case 'PAUSED': return t('下载已暂停', '下載已暫停', 'Download paused')
       case 'VERIFYING': return t('正在验证安装包…', '正在驗證安裝檔…', 'Verifying update…')
-      case 'INSTALLING': return t(`正在安装并重启 ${appName}…`, `正在安裝並重新啟動 ${appName}…`, `Installing and restarting ${appName}…`)
+      // The updater reserves this state before opening the confirmation sheet.
+      // Radium exits before the separate installer replaces the application.
+      case 'INSTALLING': return radium
+        ? t('正在准备更新 Radium…', '正在準備更新 Radium…', 'Preparing to update Radium…')
+        : t(`正在安装并重启 ${appName}…`, `正在安裝並重新啟動 ${appName}…`, `Installing and restarting ${appName}…`)
       case 'READY': return ready ? t('更新已验证', '更新已驗證', 'Update verified') : t('无法安装', '無法安裝', 'Cannot install')
       case 'FAILED': return t('未完成更新', '未完成更新', 'Update incomplete')
       default: return !release && radium ? t('尚未检查更新', '尚未檢查更新', 'Not checked yet')
@@ -749,7 +761,7 @@ function MacSoftwareUpdate({ currentVersion, language, onCheck, palette, majorMi
         <div className={radium ? 'flex flex-col items-center text-center gap-2' : 'flex items-center gap-3'}>
           {radium ? <>
             <RadiumAnimatedIcon />
-            <UpdateWordmark name={appName} palette={palette} majorMinor={majorMinor} />
+            <UpdateWordmark name={appName} palette={palette} versionLabel={`v${currentVersion}`} />
           </> : <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl"
             style={{ backgroundColor: 'rgba(var(--hb-primary-rgb), 0.12)', color: 'var(--hb-primary)' }}>
             <HacIcon glyph={ready ? 'Check' : 'Update'} size={24} className={busy ? 'animate-spin' : ''} />
@@ -782,6 +794,13 @@ function MacSoftwareUpdate({ currentVersion, language, onCheck, palette, majorMi
             </div>
           </div>
         )}
+        {isRustNetworkLab && ready && connected && !busy && !error && (
+          <p className="text-center text-[13px] leading-relaxed text-[var(--hb-text-muted)]">
+            {t('确认更新后，Radium 会自动断开所有代理连接，恢复系统网络设置并重启。',
+              '確認更新後，Radium 會自動中斷所有代理連線、復原系統網路設定並重新啟動。',
+              'After you confirm, Radium will close all proxy connections, restore network settings and restart.')}
+          </p>
+        )}
         {error && (
           <p role="status" className="text-[13px] leading-relaxed [overflow-wrap:anywhere]"
             style={{ color: error === 'mac_update_cancelled' || error === 'mac_update_busy' ? 'var(--hb-text-muted)' : 'var(--hb-red)' }}>
@@ -802,8 +821,9 @@ function MacSoftwareUpdate({ currentVersion, language, onCheck, palette, majorMi
               </PrismPillButton>
             )}
             {ready && (
-              <PrismPillButton variant="primary" disabled={!idle} onClick={() => void install()}>
-                {t('安装并重启', '安裝並重新啟動', 'Install and Restart')}
+              <PrismPillButton variant="primary" disabled={!canPrepare || installPending} onClick={() => void install()}>
+                {isRustNetworkLab ? t('更新并重启', '更新並重新啟動', 'Update and Restart') :
+                  t('安装并重启', '安裝並重新啟動', 'Install and Restart')}
               </PrismPillButton>
             )}
             {canCancel ? (
@@ -989,7 +1009,7 @@ export const UpdatePage: React.FC<{ embedded?: boolean }> = ({ embedded = false 
 
         <div key={updateTab} className="hb-page-enter min-w-0 w-full space-y-4">
           {isMacDesktop && updateTab === 'app' ? (
-            <MacSoftwareUpdate currentVersion={currentVersion} language={lang} onCheck={handleRunCheck} palette={palette} majorMinor={majorMinor} />
+            <MacSoftwareUpdate currentVersion={currentVersion} language={lang} onCheck={handleRunCheck} palette={palette} />
           ) : updateTab === 'app' ? (
             <>
               {/* Centered App Hero Stage — 1:1 Android UpdateScreen.kt vertical rhythm */}
@@ -1004,7 +1024,7 @@ export const UpdatePage: React.FC<{ embedded?: boolean }> = ({ embedded = false 
                 <div className="mt-[18px]">
                   <UpdateWordmark
                     palette={palette}
-                    majorMinor={majorMinor}
+                    versionLabel={majorMinor}
                     newVersionBadge={hasNewApp && release ? `v${release.latestVersion}` : null}
                   />
                 </div>

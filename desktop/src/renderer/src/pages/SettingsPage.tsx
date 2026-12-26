@@ -51,6 +51,8 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
   const privilege = useAppStore((s) => s.privilege)
   const updateState = useAppStore((s) => s.updateState)
   const setMacAutomatic = useAppStore((s) => s.setMacAutomatic)
+  const refreshIdleIp = useAppStore(s => s.refreshIdleIp)
+  const setRefreshIdleIp = useAppStore(s => s.setRefreshIdleIp)
   const updateSettings = useAppStore((s) => s.updateSettings)
   const installPrivilege = useAppStore((s) => s.installPrivilege)
   const uninstallPrivilege = useAppStore((s) => s.uninstallPrivilege)
@@ -268,6 +270,20 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
             checked={settings.autoConnect}
             onChange={(v) => void updateSettings({ autoConnect: v }, false)}
           />
+          {isRustNetworkLab && (
+            <>
+              <PrismHairlineDivider startIndent={52} />
+              <PrismSwitchRow glyph="Sync"
+                title={t('自动刷新直连 IP', '自動重新整理直連 IP', 'Refresh direct IP automatically')}
+                checked={refreshIdleIp} onChange={setRefreshIdleIp}
+              />
+              <p className="pl-[52px] pr-4 pb-3 text-[12px] leading-normal text-[var(--hb-text-muted)]">
+                {t('启动时若未连接，或断开后，向 IPQuery 查询一次 IP 和组织。',
+                  '啟動時若未連線，或斷線後，向 IPQuery 查詢一次 IP 和組織。',
+                  'Ask IPQuery for your IP and organization once at startup if disconnected, and once after disconnecting.')}
+              </p>
+            </>
+          )}
           <PrismHairlineDivider startIndent={52} />
           <PrismSwitchRow
             glyph="Apps"

@@ -1,7 +1,7 @@
-import { defaultMixedPort, isMacDesktop, macEdition } from '@/utils/identity'
+import { defaultMixedPort, isMacDesktop, isRustNetworkLab, macEdition } from '@/utils/identity'
 import {
   canInstallMacService, canRevokeMacService, macInstallError, macRevokeError, macNetworkError, macPowerState, macProxyWarning,
-  macServiceRecovering, macStateError, macText, macUpdateActions, macUpdateIdle, type MacMode, type MacNetworkAction
+  macServiceRecovering, macStateError, macText, macUpdateActions, canPrepareMacUpdate, type MacMode, type MacNetworkAction
 } from '@/utils/macAccess'
 import { create } from 'zustand'
 import { resolveStrings } from '@/i18n/strings'
@@ -44,6 +44,8 @@ export type ToolDetailKey =
   | 'logs'
   | 'singbox_dashboard'
   | 'routing'
+  | 'rule_sets'
+  | 'mcp'
   | 'tailscale'
   | 'win_bridge'
   | 'app_proxy'
@@ -112,6 +114,9 @@ interface AppStoreState {
   activeTab: TopTab
   subPage: SubPage
   toolsDetail: ToolDetailKey
+  mcpEndpoint: string | null
+  mcpBusy: boolean
+  mcpAction: (action: Parameters<NonNullable<Window['hacbox']['macMcp']>>[0]) => Promise<void>
   updateTab: 'app' | 'core'
   viewingGroupId: number | null
   sidebarMode: SidebarMode
@@ -151,6 +156,8 @@ interface AppStoreState {
   egressIp: EgressIpInfo | null
   egressLoading: boolean
   egressError: string | null
+  refreshIdleIp: boolean
+  setRefreshIdleIp: (enabled: boolean) => void
   lastDirectCountryCode: string
   testingProfileIds: Record<number, boolean>
   profileBatch: { id: number; cancelling: boolean } | null
@@ -262,7 +269,7 @@ interface AppStoreState {
   closeAllConnections: () => Promise<void>
   subscribeLogs: () => () => void
   clearLogs: () => Promise<void>
-  inspectEgressIp: (opts?: { force?: boolean; manual?: boolean; delayMs?: number; retryStep?: number }) => Promise<void>
+  inspectEgressIp: (opts?: { force?: boolean; manual?: boolean; idleOnce?: boolean; delayMs?: number; retryStep?: number }) => Promise<void>
   setAppForeground: (foreground: boolean) => void
   setDashboardVisible: (visible: boolean) => void
   onHostNetworkChanged: () => void
@@ -279,6 +286,7 @@ interface AppStoreState {
   downloadDesktopUpdate: () => Promise<void>
   pauseDesktopUpdate: () => Promise<void>
   cancelDesktopUpdate: () => Promise<void>
+  installPending: boolean
   installAndRestartDesktopUpdate: () => Promise<void>
 }
 
@@ -636,6 +644,30 @@ let egressDelayTimer: number | null = null
 let egressRetryTimer: number | null = null
 let lastCommittedCoreSig: string | null = null
 let lastCommittedRouteSig: string | null = null
+const IDLE_IP_KEY = 'radium:refreshIdleIp'
+function idleIpPreference() {
+  if (!isRustNetworkLab) return false
+  try { return window.localStorage.getItem(IDLE_IP_KEY) !== 'off' } catch { return false }
+}
+
+// A fresh launch and a completed live session each grant one lookup.
+// Repeated snapshots, tab changes, wakeups and failed starts cannot grant more.
+let idleIpDue = isRustNetworkLab
+let sawLiveSession = false
+function canRefreshIdleIp(s: AppStoreState) {
+  const st = s.status
+  return isRustNetworkLab && s.refreshIdleIp && s.ready && !s.coreDisconnected && !!s.settings &&
+    !s.installPending && !s.macServiceAction && !s.macNetworkAction &&
+    st?.state === 'STOPPED' && st.macNetwork?.edition === 'release' && !!st.serverInstanceId &&
+    st.systemProxyActive === false && st.tunActive === false && !st.systemProxyWaiting &&
+    !st.proxyRecoveryPending && !st.macStopDeferred && !st.coreCleanupPending &&
+    !st.lastError?.includes('core_restart_required')
+}
+function refreshIdleIfDue(s: AppStoreState) {
+  if (!idleIpDue || !appForeground || !canRefreshIdleIp(s)) return
+  idleIpDue = false
+  void s.inspectEgressIp({ idleOnce: true, force: true, delayMs: 500 })
+}
 let installedAppsInFlight: Promise<void> | null = null
 let installedAppsReqSeq = 0
 let runningProcsReqSeq = 0
@@ -807,6 +839,32 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   activeTab: 'dashboard',
   subPage: null,
   toolsDetail: 'connections',
+  mcpEndpoint: null,
+  mcpBusy: false,
+  mcpAction: async (action) => {
+    const bridge = window.hacbox.macMcp
+    if (!bridge || get().coreDisconnected || get().mcpBusy) return
+    const epoch = connectionEpoch
+    const current = () => connectionEpoch === epoch && !get().coreDisconnected
+    const t = macText(get().settings?.language)
+    set({ mcpBusy: true })
+    try {
+      const endpoint = await bridge(action)
+      if (!current()) return
+      set({ mcpEndpoint: endpoint })
+      if (action === 'copy-config' || action === 'copy-token') {
+        get().toast(t('已复制，请在 60 秒内粘贴。', '已複製，請在 60 秒內貼上。', 'Copied. Paste within 60 seconds.'), 'success')
+      } else if (action === 'rotate') {
+        get().toast(t('令牌已重置，请重新复制配置。', '權杖已重設，請重新複製設定。', 'Token reset. Copy the new configuration.'), 'success')
+      }
+    } catch {
+      if (!current()) return
+      if (action === 'status') set({ mcpEndpoint: null })
+      else get().toast(t('MCP 操作失败，请刷新状态后重试。', 'MCP 操作失敗，請重新整理狀態後重試。', 'MCP request failed. Refresh the status and retry.'), 'error')
+    } finally {
+      if (current()) set({ mcpBusy: false })
+    }
+  },
   updateTab: 'app',
   viewingGroupId: null,
   sidebarMode: 'auto',
@@ -856,6 +914,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   egressIp: null,
   egressLoading: false,
   egressError: null,
+  refreshIdleIp: idleIpPreference(),
+  setRefreshIdleIp: (enabled) => {
+    if (!isRustNetworkLab) return
+    try { window.localStorage.setItem(IDLE_IP_KEY, enabled ? 'on' : 'off') } catch {
+      get().toast(macText(get().settings?.language)('仅本次有效，无法保存设置。', '僅本次有效，無法儲存設定。',
+        'Could not save this setting for the next launch.'), 'error')
+    }
+    set({ refreshIdleIp: enabled,
+      ...(!enabled && get().status?.state === 'STOPPED' && get().egressLoading && cancelMacEgress()) })
+  },
   lastDirectCountryCode: '',
   testingProfileIds: {},
   profileBatch: null,
@@ -1043,11 +1111,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           lastCommittedCoreSig = nextCoreSig
           set({
             status: st,
+            ...(isMacDesktop && st.state === 'STOPPED' && prevState !== 'STOPPED' && resetMacLiveData()),
             ...(coreDisconnected ? {} : { coreDisconnected: false, connectionEpoch })
           })
-          if (isMacDesktop && st.state === 'STOPPED') {
-            if (prevState !== 'STOPPED') set(resetMacLiveData())
-          } else if (st.state === 'STOPPED') {
+          if (!isMacDesktop && st.state === 'STOPPED') {
             connectionsReqSeq += 1
             set({ stats: emptyStats, connections: [], runtimeGroups: [] })
           }
@@ -1136,6 +1203,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             testingProfileIds: {},
             testingGroupTags: {},
             coreDisconnected: true,
+            mcpEndpoint: null, mcpBusy: false,
             macStateIssue,
             ruleSetUpdating: false, ruleSetListStale: true, ruleSetFailedTags: [], ruleSetSkippedTags: [],
             refreshProgress: undefined, undoToken: undefined, undoKind: undefined, latestProbeRun: undefined, retryProfileIds: [],
@@ -1169,7 +1237,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           coreDisconnectNotified = false
           // Keep coreDisconnected=true in store until the authoritative post-reconnect
           // snapshot/status lands so embedded surfaces never race ahead of main's guard.
-          set({ connectionEpoch, macNetworkAction: null, ruleSetUpdating: false, refreshProgress: undefined })
+          set({ connectionEpoch, macNetworkAction: null, mcpEndpoint: null, mcpBusy: false, ruleSetUpdating: false, refreshProgress: undefined })
           // Actively hydrate the newly connected daemon's full state even if it stays idle.
           void scheduleSnapshotResync(get, connectionEpoch)
           if (logSubscriberCount > 0) {
@@ -1314,7 +1382,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const grant = !stop && macGrantNeeded(macEdition, settings, status, privilege, macMode)
       if (grant) return get().openTunPrompt(grant)
       set({ macCommandId: command, macNetworkAction: stop ? 'stop' : 'start', dismissedMacRecovery: null,
-        ...(stop && cancelMacEgress()) })
+        ...((stop || isRustNetworkLab) && cancelMacEgress()) })
     }
     try {
       const snap = await window.hacbox.rpc<StateSnapshot>(stop ? 'core/stop' : 'core/start',
@@ -2119,12 +2187,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   inspectEgressIp: async (opts) => {
-    // A forced refresh after wake or a tab change is not a user request to
-    // make a direct connection after Disconnect.
+    const idleOnce = !!opts?.idleOnce
+    if (idleOnce && !canRefreshIdleIp(get())) return
+    // Only a manual action or the single lifecycle lookup may use a stopped core.
     if (isMacDesktop) {
       const { status, coreDisconnected, macNetworkAction } = get()
       if (coreDisconnected || macNetworkAction === 'stop' || status?.macStopDeferred ||
-          (status?.state !== 'RUNNING' && !(status?.state === 'STOPPED' && opts?.manual))) return
+          (status?.state !== 'RUNNING' && !(status?.state === 'STOPPED' && (opts?.manual || idleOnce)))) return
+      if (status.state === 'STOPPED' && opts?.manual) idleIpDue = false
     }
     const force = Boolean(opts?.force)
     const delayMs = opts?.delayMs ?? 0
@@ -2189,10 +2259,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       egressError: null
     })
 
+    const currentProbe = () => {
+      if (egressProbeSeq !== seq) return false
+      if (!idleOnce || (canRefreshIdleIp(get()) && hostEpoch === probeHostEpoch)) return true
+      set(cancelMacEgress())
+      return false
+    }
     const runProbe = async () => {
-      if (egressProbeSeq !== seq) return
+      if (!currentProbe()) return
+      if (idleOnce && !appForeground) {
+        idleIpDue = true
+        set(cancelMacEgress())
+        return
+      }
       try {
-        const inspectParams = targetGroupTag ? { outboundTag: targetGroupTag } : undefined
+        const inspectParams = idleOnce ? { idleOnce: true } : targetGroupTag ? { outboundTag: targetGroupTag } : undefined
         let info: EgressIpInfo
         try {
           info = await window.hacbox.rpc<EgressIpInfo>('egress/inspect', inspectParams)
@@ -2207,7 +2288,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             throw firstErr
           }
         }
-        if (egressProbeSeq !== seq) return
+        if (!currentProbe()) return
         const nowMs = Date.now()
         lastEgressProbeKey = probeKey
         lastEgressSuccessMs = nowMs
@@ -2229,7 +2310,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           lastDirectCountryCode: nextDirectCountry
         })
       } catch (err) {
-        if (egressProbeSeq !== seq) return
+        if (!currentProbe()) return
         inFlightProbeKey = null
         if (macProbeCancelled(err)) {
           set(cancelMacEgress())
@@ -2268,6 +2349,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setAppForeground: (foreground) => {
     const prev = appForeground
     appForeground = foreground
+    if (foreground) refreshIdleIfDue(get())
     if (!foreground) {
       if (egressRetryTimer !== null) {
         window.clearTimeout(egressRetryTimer)
@@ -2652,7 +2734,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   cancelDesktopUpdate: async () => {
     const previous = get().updateState
-    if (isMacDesktop && !macUpdateActions(previous).cancel) return
+    if (isMacDesktop && (get().installPending || !macUpdateActions(previous).cancel)) return
     try {
       const st = await window.hacbox.updateCancel()
       if (!isMacDesktop || get().updateState === previous) set({ updateState: st })
@@ -2663,9 +2745,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
+  installPending: false,
   installAndRestartDesktopUpdate: async () => {
     const previous = get().updateState
-    if (isMacDesktop && (!macUpdateActions(previous).ready || !macUpdateIdle(get()))) return
+    if (isMacDesktop && (get().installPending || !macUpdateActions(previous).ready || !canPrepareMacUpdate(get()))) return
+    if (isMacDesktop) set({ installPending: true })
     try {
       await window.hacbox.updateInstallAndRestart()
     } catch (err) {
@@ -2673,6 +2757,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       else if (get().updateState === previous) get().toast(macText(get().settings?.language)(
         '安装失败，请重试。', '安裝失敗，請重試。', 'Installation failed. Try again.'
       ), 'error')
+    } finally {
+      if (isMacDesktop) set({ installPending: false })
     }
   }
 }))
+
+if (isRustNetworkLab) {
+  useAppStore.subscribe((s, prev) => {
+    if (s.status === prev.status && s.coreDisconnected === prev.coreDisconnected &&
+        s.macNetworkAction === prev.macNetworkAction && s.macServiceAction === prev.macServiceAction &&
+        s.refreshIdleIp === prev.refreshIdleIp && s.installPending === prev.installPending &&
+        s.ready === prev.ready) return
+    if (s.coreDisconnected || !s.refreshIdleIp || s.installPending) {
+      idleIpDue = sawLiveSession = false
+      return
+    }
+    if (s.status?.state === 'RUNNING') {
+      sawLiveSession = true
+      idleIpDue = false
+    } else if (s.status?.state === 'STOPPED' && sawLiveSession) {
+      sawLiveSession = false
+      idleIpDue = true
+    }
+    refreshIdleIfDue(s)
+  })
+}
