@@ -343,6 +343,7 @@ fn finish_test(
     app: AppHandle,
     d: State<'_, Desktop>,
     success: bool,
+    stage: Option<String>,
 ) -> Result<(), String> {
     trusted(&window)?;
     if !d.test || d.done.swap(true, Ordering::AcqRel) {
@@ -357,7 +358,8 @@ fn finish_test(
                 1
             })
         } else {
-            eprintln!("Desktop smoke failed during rendering or state sync");
+            let stage = smoke_stage(stage.as_deref());
+            eprintln!("Desktop smoke failed at {stage}");
             Err(1)
         };
         if result.set(outcome).is_ok() {
@@ -365,6 +367,28 @@ fn finish_test(
         }
     });
     Ok(())
+}
+
+fn smoke_stage(stage: Option<&str>) -> &'static str {
+    const STAGES: [&str; 12] = [
+        "bridge",
+        "renderer",
+        "menu",
+        "mount",
+        "bootstrap",
+        "offline",
+        "seed",
+        "snapshot",
+        "icon",
+        "sync",
+        "theme",
+        "rpc",
+    ];
+    STAGES
+        .into_iter()
+        .chain(PAGES)
+        .find(|s| Some(*s) == stage)
+        .unwrap_or("unknown")
 }
 
 // A cold WebView in a VM can take most of the old 45-second budget to start.
@@ -618,6 +642,14 @@ fn main() {
 #[cfg(test)]
 mod navigation_tests {
     use super::*;
+    #[test]
+    fn smoke_logs_only_known_stages() {
+        assert_eq!(smoke_stage(None), "unknown");
+        assert_eq!(smoke_stage(Some("renderer")), "renderer");
+        assert_eq!(smoke_stage(Some("profiles")), "profiles");
+        assert_eq!(smoke_stage(Some("menu\nprivate")), "unknown");
+    }
+
     #[test]
     fn smoke_has_bounded_progress_and_requires_positive_completion() {
         let s = Duration::from_secs;

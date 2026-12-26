@@ -1,12 +1,9 @@
 package subscription
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -185,101 +182,6 @@ func (b *ParsedBundle) ValidateCompatibility() error {
 	return nil
 }
 
-// FetchAndMergeProxyProviders fetches remote HTTP proxy-providers best-effort and appends their nodes,
-// expanding `use:` lists inside PolicyGroups.
-func FetchAndMergeProxyProviders(ctx context.Context, bundle *ParsedBundle, proxyPort int, userAgent string) {
-	if bundle == nil || len(bundle.ProxyProviders) == 0 {
-		return
-	}
-	tr := &http.Transport{}
-	if proxyPort > 0 {
-		if pu, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", proxyPort)); err == nil {
-			tr.Proxy = http.ProxyURL(pu)
-		}
-	}
-	client := &http.Client{Transport: tr, Timeout: 12 * time.Second}
-	directClient := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 12 * time.Second}
-	if strings.TrimSpace(userAgent) == "" {
-		userAgent = "HacBox/0.2.5 (Prefer ClashMeta Format; clash-verge; mihomo)"
-	}
-
-	// Keep request execution, full body reading, body close, and per-attempt context cancel
-	// in a single scope so chunked/slow responses after flushed headers are never canceled prematurely.
-	const maxProviderBodyBytes = 8 * 1024 * 1024
-	fetchBody := func(c *http.Client, spec ProxyProviderSpec) (body []byte, statusCode int, isReadErr bool, retryable bool, err error) {
-		reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, spec.URL, nil)
-		if err != nil {
-			return nil, 0, false, false, err
-		}
-		req.Header.Set("User-Agent", userAgent)
-		for k, v := range spec.Headers {
-			req.Header.Set(k, v)
-		}
-		resp, err := c.Do(req)
-		if err != nil {
-			return nil, 0, false, true, err
-		}
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, resp.StatusCode, false, false, nil
-		}
-		if resp.ContentLength > maxProviderBodyBytes {
-			return nil, resp.StatusCode, false, false, fmt.Errorf("response exceeds %d-byte safety limit", maxProviderBodyBytes)
-		}
-		b, readErr := io.ReadAll(io.LimitReader(resp.Body, maxProviderBodyBytes+1))
-		if readErr != nil {
-			return nil, resp.StatusCode, true, true, readErr
-		}
-		if int64(len(b)) > maxProviderBodyBytes {
-			return nil, resp.StatusCode, false, false, fmt.Errorf("response exceeds %d-byte safety limit", maxProviderBodyBytes)
-		}
-		return b, resp.StatusCode, false, false, nil
-	}
-
-	for i, spec := range bundle.ProxyProviders {
-		if !strings.EqualFold(spec.Type, "http") || spec.URL == "" {
-			continue
-		}
-		if _, err := url.ParseRequestURI(spec.URL); err != nil {
-			bundle.warn("proxy-providers", i+1, "地址无效，无法加载节点", true)
-			bundle.ProviderFetchFailures = append(bundle.ProviderFetchFailures, spec.Name)
-			continue
-		}
-		body, statusCode, isReadErr, retryable, err := fetchBody(client, spec)
-		if err != nil && retryable && proxyPort > 0 && ctx.Err() == nil {
-			// Fallback to direct once if the running local proxy cannot reach or stream the provider host.
-			body, statusCode, isReadErr, _, err = fetchBody(directClient, spec)
-		}
-		if err != nil {
-			if isReadErr {
-				bundle.warn("proxy-providers", i+1, "读取失败，无法加载节点", true)
-			} else {
-				bundle.warn("proxy-providers", i+1, "下载失败，无法加载节点", true)
-			}
-			bundle.ProviderFetchFailures = append(bundle.ProviderFetchFailures, spec.Name)
-			continue
-		}
-		if statusCode < 200 || statusCode >= 300 {
-			bundle.warn("proxy-providers", i+1, "服务器响应异常，无法加载节点", true)
-			bundle.ProviderFetchFailures = append(bundle.ProviderFetchFailures, spec.Name)
-			continue
-		}
-		added, validBeforeFilter, parseErr := mergeProviderProxiesDetailed(bundle, spec, string(body))
-		if parseErr != nil {
-			bundle.warn("proxy-providers", i+1, "解析失败，无法加载节点", true)
-			bundle.ProviderFetchFailures = append(bundle.ProviderFetchFailures, spec.Name)
-		} else if validBeforeFilter == 0 {
-			bundle.warn("proxy-providers", i+1, "未返回可用节点", true)
-			bundle.ProviderFetchFailures = append(bundle.ProviderFetchFailures, spec.Name)
-		} else if added == 0 {
-			bundle.warn("proxy-providers", i+1, "没有符合筛选条件的节点", false)
-		}
-	}
-	ExpandProviderGroups(bundle)
-}
-
 func mergeClashDNSConfig(parent, child ClashDNSConfig) ClashDNSConfig {
 	out := ClashDNSConfig{
 		proxyServerDefault: parent.proxyServerDefault,
@@ -376,7 +278,7 @@ func mergeProviderProxiesDetailed(bundle *ParsedBundle, spec ProxyProviderSpec, 
 			effectiveDNS = mergeClashDNSConfig(bundle.dnsCfg, extractClashDNSConfig(map[string]any{"dns": doc.DNS}))
 		}
 		for _, m := range doc.Proxies {
-			node, err := parseClashProxyMap(m, effectiveDNS)
+			node, err := ParseClashNode(m, effectiveDNS, false)
 			if err != nil {
 				return 0, 0, err
 			}
@@ -1225,7 +1127,7 @@ func parseClashYAML(content string) (*ParsedBundle, bool, error) {
 			if !ok {
 				continue
 			}
-			p, err := parseClashProxyMap(m, dnsCfg)
+			p, err := ParseClashNode(m, dnsCfg, false)
 			if err != nil {
 				return nil, true, err
 			}
@@ -1568,7 +1470,7 @@ func parseSingBoxJSON(content string, nodesOnly bool) (*ParsedBundle, bool, erro
 				bundle.warn("endpoints", i+1, "端点无效，将被跳过", true)
 			}
 		case "openvpn-client":
-			if p, ok := parseSingBoxOpenVPNEndpoint(m); ok {
+			if p, ok := ParseSingBoxOpenVPNEndpoint(m); ok {
 				if strings.TrimSpace(p.Config.SourceName) == "" {
 					p.Config.SourceName = p.Name
 				}
@@ -1630,7 +1532,7 @@ func parseSingBoxJSON(content string, nodesOnly bool) (*ParsedBundle, bool, erro
 			}
 			bundle.PolicyGroups = append(bundle.PolicyGroups, pg)
 		default:
-			if p, ok := parseSingBoxOutboundMap(m); ok {
+			if p, ok := ParseSingBoxOutbound(m, false); ok {
 				if strings.TrimSpace(p.Config.SourceName) == "" {
 					p.Config.SourceName = p.Name
 				}
@@ -1710,7 +1612,9 @@ func SingBoxTCPOnly(value any) bool {
 	return strings.EqualFold(strings.TrimSpace(strVal(value)), "tcp")
 }
 
-func parseClashProxyMap(m map[string]any, dnsCfg ClashDNSConfig) (*ParsedProxy, error) {
+// ParseClashNode parses one proxy. Only standalone imports may synthesize a
+// display name. Policy groups and providers require explicit reference names.
+func ParseClashNode(m map[string]any, dnsCfg ClashDNSConfig, standalone bool) (*ParsedProxy, error) {
 	t := strings.ToLower(strings.TrimSpace(strVal(m["type"])))
 	if t == "wireguard" {
 		return ParseClashWireGuard(m, dnsCfg)
@@ -1719,28 +1623,24 @@ func parseClashProxyMap(m map[string]any, dnsCfg ClashDNSConfig) (*ParsedProxy, 
 	server := strings.TrimSpace(strVal(m["server"]))
 	port := intVal(m["port"], 0)
 	if port <= 0 {
-		port = parseFirstPort(firstNonEmpty(strVal(m["ports"]), strVal(m["port-range"])))
+		port = FirstPort(firstNonEmpty(strVal(m["ports"]), strVal(m["port-range"])))
 	}
-	if name == "" || server == "" || port <= 0 {
+	if server == "" || port <= 0 || port > 65535 {
 		return nil, nil
 	}
-
-	cfg := topology.ProxyConfig{
-		Server:            server,
-		ServerPort:        port,
-		Method:            "aes-256-gcm",
-		Security:          "auto",
-		PacketEncoding:    "xudp",
-		Transport:         "tcp",
-		CongestionControl: "bbr",
-		UdpRelayMode:      "native",
-		WgLocalAddresses:  []string{"10.0.0.2/32"},
-		WgMtu:             1280,
-		TCPOnly:           ClashTCPOnly(m["udp"]),
-		AllowInsecure:     boolVal(m["skip-cert-verify"]),
-		UtlsFingerprint:   strVal(m["client-fingerprint"]),
-		Alpn:              anyToStringSlice(m["alpn"]),
+	if name == "" {
+		if !standalone {
+			return nil, nil
+		}
+		name = fmt.Sprintf("%s %s:%d", strings.ToUpper(t), server, port)
 	}
+
+	cfg := topology.NodeDefaults()
+	cfg.Server, cfg.ServerPort = server, port
+	cfg.TCPOnly = ClashTCPOnly(m["udp"])
+	cfg.AllowInsecure = boolVal(m["skip-cert-verify"])
+	cfg.UtlsFingerprint = strVal(m["client-fingerprint"])
+	cfg.Alpn = nodeStringList(m["alpn"])
 	dialerProxy := strings.TrimSpace(strVal(m["dialer-proxy"]))
 
 	switch t {
@@ -1800,7 +1700,7 @@ func parseClashProxyMap(m map[string]any, dnsCfg ClashDNSConfig) (*ParsedProxy, 
 		cfg.UpMbps = parseMbps(strVal(m["up"]))
 		cfg.DownMbps = parseMbps(strVal(m["down"]))
 		if ps := strVal(m["ports"]); ps != "" {
-			cfg.ServerPorts = splitCSV(ps)
+			cfg.ServerPorts = SplitCSV(ps)
 		}
 		cfg.HopInterval = strVal(m["hop-interval"])
 	case "hysteria":
@@ -1818,7 +1718,7 @@ func parseClashProxyMap(m map[string]any, dnsCfg ClashDNSConfig) (*ParsedProxy, 
 			cfg.DownMbps = 100
 		}
 		if ps := strVal(m["ports"]); ps != "" {
-			cfg.ServerPorts = splitCSV(ps)
+			cfg.ServerPorts = SplitCSV(ps)
 		}
 		cfg.HopInterval = strVal(m["hop-interval"])
 	case "tuic":
@@ -1876,6 +1776,7 @@ func parseClashProxyMap(m map[string]any, dnsCfg ClashDNSConfig) (*ParsedProxy, 
 		cfg.Username = strVal(m["username"])
 		cfg.Password = strVal(m["password"])
 		cfg.NaiveQuic = boolVal(m["quic"])
+		cfg.NaiveInsecureConcurrency = intVal(m["insecure-concurrency"], 0)
 		cfg.NaiveUot = boolVal(m["udp"]) || boolVal(m["udp-over-tcp"])
 		cfg.TlsEnabled = true
 		cfg.Sni = firstNonEmpty(strVal(m["sni"]), strVal(m["servername"]))
@@ -1936,7 +1837,7 @@ func parseClashProxyMap(m map[string]any, dnsCfg ClashDNSConfig) (*ParsedProxy, 
 			}
 			addrs = append(addrs, ipv6)
 		}
-		if la := anyToStringSlice(m["local-address"]); len(la) > 0 {
+		if la := nodeStringList(m["local-address"]); len(la) > 0 {
 			addrs = append(addrs, la...)
 		}
 		if len(addrs) > 0 {
@@ -2033,7 +1934,7 @@ func AmneziaOptions(raw any) map[string]string {
 // Hysteria2DisplayPort supplies a profile port when sing-box specifies only server_ports.
 func Hysteria2DisplayPort(ports any) int {
 	for _, spec := range anyToStringSlice(ports) {
-		if port := parseFirstPort(spec); port > 0 {
+		if port := FirstPort(spec); port > 0 {
 			return port
 		}
 	}
@@ -2084,31 +1985,32 @@ func ParseOpenConnect(ep map[string]any) (ParsedProxy, bool) {
 	}
 	tls, _ := ep["tls"].(map[string]any)
 	pins := anyToStringSlice(tls["peer_fingerprint"])
+	cfg := topology.NodeDefaults()
+	cfg.Protocol = "OPENCONNECT"
+	cfg.Server = host
+	cfg.ServerPort = port
+	cfg.Username = strVal(ep["username"])
+	cfg.Password = strVal(ep["password"])
+	cfg.OcPath = u.EscapedPath()
+	cfg.OcFlavor = firstNonEmpty(strVal(ep["flavor"]), "anyconnect")
+	cfg.OcAuthGroup = strVal(ep["auth_group"])
+	cfg.OcCookie = strVal(ep["cookie"])
+	cfg.OcNoUdp = boolVal(ep["no_udp"])
+	cfg.Sni = strVal(tls["server_name"])
+	cfg.AllowInsecure = boolVal(tls["insecure"])
+	cfg.OcFingerprint = firstNonEmpty(pins...)
+	cfg.OcCa = strings.Join(anyToStringSlice(tls["certificate_authority"]), "\n")
+	cfg.OcCertificate = strings.Join(anyToStringSlice(tls["client_certificate"]), "\n")
+	cfg.OcKey = strings.Join(anyToStringSlice(tls["client_key"]), "\n")
 	return ParsedProxy{
 		Name:            firstNonEmpty(strVal(ep["tag"]), "OpenConnect "+host),
 		DialerProxyName: strVal(ep["detour"]),
-		Config: topology.ProxyConfig{
-			Protocol:      "OPENCONNECT",
-			Server:        host,
-			ServerPort:    port,
-			Username:      strVal(ep["username"]),
-			Password:      strVal(ep["password"]),
-			OcPath:        u.EscapedPath(),
-			OcFlavor:      firstNonEmpty(strVal(ep["flavor"]), "anyconnect"),
-			OcAuthGroup:   strVal(ep["auth_group"]),
-			OcCookie:      strVal(ep["cookie"]),
-			OcNoUdp:       boolVal(ep["no_udp"]),
-			Sni:           strVal(tls["server_name"]),
-			AllowInsecure: boolVal(tls["insecure"]),
-			OcFingerprint: firstNonEmpty(pins...),
-			OcCa:          strings.Join(anyToStringSlice(tls["certificate_authority"]), "\n"),
-			OcCertificate: strings.Join(anyToStringSlice(tls["client_certificate"]), "\n"),
-			OcKey:         strings.Join(anyToStringSlice(tls["client_key"]), "\n"),
-		},
+		Config:          cfg,
 	}, true
 }
 
-func parseSingBoxOpenVPNEndpoint(ep map[string]any) (ParsedProxy, bool) {
+// ParseSingBoxOpenVPNEndpoint imports a sing-box OpenVPN client endpoint.
+func ParseSingBoxOpenVPNEndpoint(ep map[string]any) (ParsedProxy, bool) {
 	server := strings.TrimSpace(strVal(ep["server"]))
 	port := intVal(ep["server_port"], 1194)
 	if server == "" {
@@ -2123,22 +2025,21 @@ func parseSingBoxOpenVPNEndpoint(ep map[string]any) (ParsedProxy, bool) {
 		return ParsedProxy{}, false
 	}
 	tag := firstNonEmpty(strVal(ep["tag"]), fmt.Sprintf("OpenVPN %s:%d", server, port))
-	cfg := topology.ProxyConfig{
-		Protocol:           "OPENVPN",
-		Server:             server,
-		ServerPort:         port,
-		OvpnMode:           firstNonEmpty(strVal(ep["mode"]), "tls"),
-		OvpnNetwork:        firstNonEmpty(strVal(ep["network"]), "udp"),
-		Username:           strVal(ep["username"]),
-		Password:           strVal(ep["password"]),
-		OvpnStaticKey:      strings.Join(anyToStringSlice(ep["static_key"]), "\n"),
-		OvpnKeyDirection:   strVal(ep["key_direction"]),
-		OvpnCipher:         strVal(ep["cipher"]),
-		OvpnDataCiphers:    anyToStringSlice(ep["data_ciphers"]),
-		OvpnAuth:           strVal(ep["auth"]),
-		OvpnLocalAddresses: anyToStringSlice(ep["address"]),
-		OvpnMtu:            intVal(ep["mtu"], 0),
-	}
+	cfg := topology.NodeDefaults()
+	cfg.Protocol = "OPENVPN"
+	cfg.Server = server
+	cfg.ServerPort = port
+	cfg.OvpnMode = firstNonEmpty(strVal(ep["mode"]), "tls")
+	cfg.OvpnNetwork = firstNonEmpty(strVal(ep["network"]), "udp")
+	cfg.Username = strVal(ep["username"])
+	cfg.Password = strVal(ep["password"])
+	cfg.OvpnStaticKey = strings.Join(anyToStringSlice(ep["static_key"]), "\n")
+	cfg.OvpnKeyDirection = strVal(ep["key_direction"])
+	cfg.OvpnCipher = strVal(ep["cipher"])
+	cfg.OvpnDataCiphers = nodeStringList(ep["data_ciphers"])
+	cfg.OvpnAuth = strVal(ep["auth"])
+	cfg.OvpnLocalAddresses = nodeStringList(ep["address"])
+	cfg.OvpnMtu = intVal(ep["mtu"], 0)
 	if tlsMap, ok := ep["tls"].(map[string]any); ok {
 		cfg.Sni = strVal(tlsMap["server_name"])
 		cfg.OvpnCaCert = strings.Join(anyToStringSlice(tlsMap["certificate"]), "\n")
@@ -2163,7 +2064,9 @@ func parseSingBoxOpenVPNEndpoint(ep map[string]any) (ParsedProxy, bool) {
 	}, true
 }
 
-func parseSingBoxOutboundMap(ob map[string]any) (ParsedProxy, bool) {
+// ParseSingBoxOutbound uses the historical 443 fallback only for standalone
+// imports. Full subscriptions must not infer missing policy targets.
+func ParseSingBoxOutbound(ob map[string]any, standalone bool) (ParsedProxy, bool) {
 	t := strings.ToLower(strings.TrimSpace(strVal(ob["type"])))
 	server := strings.TrimSpace(strVal(ob["server"]))
 	port := intVal(ob["server_port"], 0)
@@ -2175,32 +2078,27 @@ func parseSingBoxOutboundMap(ob map[string]any) (ParsedProxy, bool) {
 		port = Hysteria2DisplayPort(ob["server_ports"])
 	}
 	if port <= 0 && t == "mieru" {
-		port = parseFirstPort(strVal(ob["port_range"]))
+		port = FirstPort(strVal(ob["port_range"]))
 	}
-	if server == "" || port <= 0 {
-		if t == "ssh" && server != "" {
+	if server == "" || port > 65535 {
+		return ParsedProxy{}, false
+	}
+	if port <= 0 {
+		switch {
+		case t == "ssh":
 			port = 22
-		} else if t == "masque" && server != "" {
+		case t == "masque":
 			port = 2408
-		} else {
+		case standalone:
+			port = 443
+		default:
 			return ParsedProxy{}, false
 		}
 	}
 	tag := firstNonEmpty(strVal(ob["tag"]), fmt.Sprintf("%s %s:%d", strings.ToUpper(t), server, port))
-	cfg := topology.ProxyConfig{
-		Server:            server,
-		ServerPort:        port,
-		Method:            "aes-256-gcm",
-		Security:          "auto",
-		PacketEncoding:    "xudp",
-		Transport:         "tcp",
-		CongestionControl: "bbr",
-		UdpRelayMode:      "native",
-		WgLocalAddresses:  []string{"10.0.0.2/32"},
-		WgMtu:             1280,
-		TCPOnly:           SingBoxTCPOnly(ob["network"]),
-	}
-
+	cfg := topology.NodeDefaults()
+	cfg.Server, cfg.ServerPort = server, port
+	cfg.TCPOnly = SingBoxTCPOnly(ob["network"])
 	switch t {
 	case "vless":
 		cfg.Protocol = "VLESS"
@@ -2229,12 +2127,12 @@ func parseSingBoxOutboundMap(ob map[string]any) (ParsedProxy, bool) {
 		cfg.RealmUrl = strVal(realm["server_url"])
 		cfg.RealmId = strVal(realm["realm_id"])
 		cfg.RealmToken = strVal(realm["token"])
-		cfg.RealmStun = anyToStringSlice(realm["stun_servers"])
+		cfg.RealmStun = nodeStringList(realm["stun_servers"])
 		cfg.RealmIpVersion = intVal(realm["ip_version"], 0)
 		cfg.Password = strVal(ob["password"])
 		cfg.UpMbps = intVal(ob["up_mbps"], 0)
 		cfg.DownMbps = intVal(ob["down_mbps"], 0)
-		cfg.ServerPorts = anyToStringSlice(ob["server_ports"])
+		cfg.ServerPorts = nodeStringList(ob["server_ports"])
 		cfg.HopInterval = strVal(ob["hop_interval"])
 		if upper := strVal(ob["hop_interval_max"]); upper != "" && cfg.HopInterval != "" {
 			cfg.HopInterval += "-" + upper
@@ -2256,7 +2154,7 @@ func parseSingBoxOutboundMap(ob map[string]any) (ParsedProxy, bool) {
 			cfg.DownMbps = 100
 		}
 		cfg.ObfsPassword = strVal(ob["obfs"])
-		cfg.ServerPorts = anyToStringSlice(ob["server_ports"])
+		cfg.ServerPorts = nodeStringList(ob["server_ports"])
 		cfg.HopInterval = strVal(ob["hop_interval"])
 		if upper := strVal(ob["hop_interval_max"]); upper != "" && cfg.HopInterval != "" {
 			cfg.HopInterval += "-" + upper
@@ -2366,7 +2264,7 @@ func parseSingBoxOutboundMap(ob map[string]any) (ParsedProxy, bool) {
 		cfg.Protocol = "MASQUE"
 		cfg.MasquePrivateKey = strVal(ob["private_key"])
 		cfg.MasquePublicKey = strVal(ob["public_key"])
-		cfg.MasqueLocalAddresses = anyToStringSlice(ob["local_address"])
+		cfg.MasqueLocalAddresses = nodeStringList(ob["local_address"])
 		cfg.MasqueUri = firstNonEmpty(strVal(ob["uri"]), "https://cloudflareaccess.com")
 		cfg.MasqueMtu = intVal(ob["mtu"], 1280)
 		cfg.CongestionControl = firstNonEmpty(strVal(ob["congestion_control"]), "bbr")
@@ -2389,7 +2287,7 @@ func parseSingBoxOutboundMap(ob map[string]any) (ParsedProxy, bool) {
 		cfg.Sni = strVal(tlsMap["server_name"])
 		cfg.AllowInsecure = boolVal(tlsMap["insecure"])
 		cfg.TlsCertificate = strings.Join(anyToStringSlice(tlsMap["certificate"]), "\n")
-		cfg.Alpn = anyToStringSlice(tlsMap["alpn"])
+		cfg.Alpn = nodeStringList(tlsMap["alpn"])
 		if utlsMap, ok := tlsMap["utls"].(map[string]any); ok && boolVal(utlsMap["enabled"]) {
 			cfg.UtlsFingerprint = strVal(utlsMap["fingerprint"])
 		}
@@ -2500,7 +2398,7 @@ func ApplyClashTransport(cfg *topology.ProxyConfig, m map[string]any) {
 				cfg.TransportHost = firstNonEmpty(strVal(hdrs["Host"]), strVal(hdrs["host"]))
 			}
 			cfg.XhttpMode = strVal(xo["mode"])
-			cfg.XhttpExtra = extractClashXhttpExtra(xo)
+			cfg.XhttpExtra = NormalizeClashXhttpExtra(xo)
 		}
 	}
 }
@@ -2826,10 +2724,6 @@ func NormalizeClashXhttpExtra(xo map[string]any) string {
 	return string(rawEx)
 }
 
-func extractClashXhttpExtra(xo map[string]any) string {
-	return NormalizeClashXhttpExtra(xo)
-}
-
 // ClashDNSConfig keeps resolver order within each policy, including inherited provider settings.
 type ClashDNSConfig struct {
 	proxyServerPolicy  map[string][]string
@@ -3037,7 +2931,8 @@ func normalizeVlessFlow(raw string) string {
 	return s
 }
 
-func parseFirstPort(spec string) int {
+// FirstPort extracts the first valid port from a list or port range.
+func FirstPort(spec string) int {
 	for _, tok := range strings.FieldsFunc(spec, func(r rune) bool { return r == ',' || r == ' ' || r == '-' || r == ':' }) {
 		if p, err := strconv.Atoi(strings.TrimSpace(tok)); err == nil && p > 0 && p <= 65535 {
 			return p
@@ -3069,7 +2964,7 @@ func parseMbps(raw string) int {
 	return int(f)
 }
 
-func splitCSV(raw string) []string {
+func SplitCSV(raw string) []string {
 	var out []string
 	for _, part := range strings.Split(raw, ",") {
 		if s := strings.TrimSpace(part); s != "" {
@@ -3133,10 +3028,18 @@ func boolVal(v any) bool {
 	case int:
 		return x != 0
 	case string:
-		s := strings.ToLower(strings.TrimSpace(x))
-		return s == "true" || s == "1" || s == "yes"
+		return IsTruthy(x)
 	}
 	return false
+}
+
+// Only fields defined as lists of node options accept legacy CSV strings.
+// Group names, HTTP headers and key material may contain literal commas.
+func nodeStringList(v any) []string {
+	if raw, ok := v.(string); ok {
+		return SplitCSV(raw)
+	}
+	return anyToStringSlice(v)
 }
 
 func anyToStringSlice(v any) []string {

@@ -46,7 +46,7 @@ func ParseSingBoxWireGuardEndpoint(ep map[string]any) (*ParsedProxy, error) {
 		addrs = []string{"10.0.0.2/32"}
 	}
 	first := peers[0]
-	cfg := defaultLinkConfig()
+	cfg := topology.NodeDefaults()
 	cfg.Protocol = "WIREGUARD"
 	cfg.Server, cfg.ServerPort = first.Address, first.Port
 	cfg.WgPrivateKey, cfg.WgAmnezia = priv, awg

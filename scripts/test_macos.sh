@@ -33,6 +33,7 @@ cases='^Test(Mac.*|UrlTestResultEventDoesNotLeakAddressOrNodeName|PerAppScopeInR
 cases="$cases|"'^Test(SubscriptionPreview.*|SubscriptionRefreshAll.*|SubscriptionRefreshProviderRetry|ScopedProviderMemberIdentityNoKeywordOrGroupHijack|BackgroundHandoff.*|BackgroundShutdownOwnership|DegradedController.*|WireGuard.*|AmneziaWireGuardImport|SingBoxRoute.*|ImportedSingBoxRulesMatchOriginalConditions|RefreshPreservesSingBoxRuleScope|ProcessRulesNeverBecomeGlobalDNSPolicy|InvertedRules.*|SingBox1146DesktopConfigsAndPerAppRules|TailscaleSingBoxEngineValidation)$'
 cases="$cases|"'^Test(FindProcess|SniffTrigger|DnsTimeout|DoHFallbackBatchIsolation|Campus|CustomDns|IPv6Probe|ProbeIPv6|IPv4OnlyAdaptedDNS|StopWith|StopTimeout|CallWithTimeout|CloseBox|DrainTraffic|TrafficTracker|EngineStopIdempotent|RPCCleanup)'
 cases="$cases|"'^(TestPolicyTemplateLateBindPreservesGroupsAndRules|TestPolicyTemplateCommitPreservesIndependentWrites|TestRoutingProfileSwitchToMissingRuleSetKeepsLiveCoreRunning|TestRPCTailscaleSubfieldDiffAndRollbackPreserveConcurrentLogout|TestProbeCompileFailureClearsStaleLatencyAndClassifiesError|TestRuleSetManagerCustomSrsAndJson|TestSubscriptionCommitKeepsLiveMeasurements|TestSubscriptionCommitDoesNotCopyStatsToReplacement|TestResetDefaultRulesRejectsEmptyProfileAndPreservesOtherSources|TestFullSubRefreshPreservesManualQuickRules|TestRoutingProfilesLifecycleAndEffectiveResolution|TestReview.*)$'
+cases="$cases|"'^Test(SeparateTrafficResetPreservesPendingProfileTraffic|BatchUrlTest.*|ProviderAccountRenumberingPreservesSelectedAccount|ScopedProvider.*|DeterministicProvider.*|ProviderFilter.*|ProviderDetour.*|ProviderPolicyGroup.*|ProviderResponse8MiBBoundaryRejectsOverflowWithoutTruncation|ClashCompatibilityAcrossImportModes|SSSharingAndProviderConversion|SubscriptionCompatibilityUserAgents|SubscriptionStreamPluginRoundTrips|SubscriptionShadowsocksExportAliases|Phase2ProtocolShareLinksAndRoundTrip)$'
 # Stage sources and rule fixtures inside the sandbox. The installed application
 # and the user's home (including a checkout under /Users) remain inaccessible.
 mkdir -p "$scratch/src"
@@ -42,10 +43,12 @@ cp -R scripts/with_clash_names.go scripts/macos "$scratch/src/scripts/"
 (
   cd "$scratch/src/core-shared"
   echo "=== shared subscription rules and controller ==="
-  go test -mod=readonly -trimpath -timeout=90s -exec "$scratch/fence" -count=3 -shuffle=on -tags "$tags" -v ./subscription ./dnsaddress
+  go test -mod=readonly -trimpath -timeout=90s -exec "$scratch/fence" -count=3 -shuffle=on -tags "$tags" -v ./subscription ./dnsaddress ./internal/conntrack ./internal/session ./topology
   go test -mod=readonly -trimpath -timeout=90s -exec "$scratch/fence" -count=3 -shuffle=on -tags "$tags" -v \
-    -run '^Test(SingBoxRoute|SuppressedController|DoHFallback|NodeBootstrap|MultiplexConflict|ShadowsocksUOT|BuildDoHDestination|DoHTransport)' ./subscription ./controller ./runtime ./topology
-  go vet -mod=readonly -tags "$tags" ./subscription ./controller ./topology ./override ./runtime ./dnsaddress
+    -run '^Test(NaiveHTTP2InterfaceUpdatedReleasesOldTCPConn|XHTTPHTTP2ResetReleasesOldTCPConn|(Masque|Juicity)ResetCancelsOpenAndCloseIsFinal)$' ./naiveoutbound ./xhttp ./masqueoutbound ./juicityoutbound
+  go test -mod=readonly -trimpath -timeout=90s -exec "$scratch/fence" -count=3 -shuffle=on -tags "$tags" -v \
+    -run '^Test(SuppressedController|DoHFallback|NodeBootstrap|BuildDoHDestination|DoHTransport|WaitForEndpoint)' ./controller ./runtime
+  go vet -mod=readonly -tags "$tags" ./subscription ./controller ./topology ./override ./runtime ./dnsaddress ./internal/conntrack ./internal/session ./internal/quicutil ./naiveoutbound ./xhttp ./trusttunneloutbound ./masqueoutbound ./juicityoutbound
 )
 (
   cd "$scratch/src/core-daemon"

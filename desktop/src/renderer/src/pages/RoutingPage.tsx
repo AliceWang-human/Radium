@@ -13,7 +13,6 @@ import {
   PrismPopoverMenu,
   PrismSearchBar,
   PrismSegmentedControl,
-  PrismSelect,
   PrismSwitch,
   PrismTextField,
   PrismTooltip,

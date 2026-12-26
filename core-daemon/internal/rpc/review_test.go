@@ -210,3 +210,100 @@ func TestReviewSubscriptionErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReviewProfileActionsUseExplicitScope(t *testing.T) {
+	s := newTestRPCServer(t)
+	group := s.store.Groups()[0].ID
+	other, err := s.store.CreateGroup(model.ProxyGroup{Name: "B", Type: model.GroupManual})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nodes []model.ProxyProfile
+	for i, id := range []int64{group, other.ID, other.ID} {
+		cfg := model.DefaultProxyConfig()
+		cfg.Protocol, cfg.Server, cfg.ServerPort = model.ProtocolSOCKS5, "192.0.2.1", 1080+i
+		p, err := s.store.SaveProfile(model.ProxyProfile{Name: "test", GroupID: id, Protocol: cfg.Protocol, Config: cfg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		nodes = append(nodes, p)
+	}
+	ids := []int64{nodes[0].ID, nodes[1].ID, nodes[2].ID}
+	s.store.BeginProbe(ids, "checked")
+	for _, node := range nodes {
+		if _, ok := s.store.RecordProbe(node, 0, "checked", "timeout"); !ok {
+			t.Fatal("missing probe")
+		}
+	}
+	for _, raw := range []string{`{}`, `{"groupId":0}`, `{"groupId":-1}`, `{"groupId":1,"allGroups":true}`, `{"groupId":"wrong"}`} {
+		if _, err := s.dispatch("profiles/clearLatencies", json.RawMessage(raw)); err == nil {
+			t.Errorf("invalid clear accepted: %s", raw)
+		}
+	}
+	for _, id := range ids {
+		if p, ok := s.store.GetProfile(id); !ok || p.LatencyMs != 0 {
+			t.Error("invalid scope changed measurements")
+		}
+	}
+	view, _ := s.store.PrepareSubscription()
+	params := map[string]any{"allGroups": true, "profileIds": ids[:2], "run": "checked"}
+	del := func() error {
+		raw, _ := json.Marshal(params)
+		_, err := s.dispatch("profiles/deleteTimedOut", raw)
+		return err
+	}
+	if err := del(); err == nil {
+		t.Error("an all-group deletion requires a revision")
+	}
+	params["revision"] = view.StageRevision()
+	params["groupId"] = group
+	if err := del(); err == nil {
+		t.Error("contradictory scope was accepted")
+	}
+	delete(params, "groupId")
+	params["run"] = "stale"
+	if err := del(); err == nil {
+		t.Error("stale run was accepted")
+	}
+	params["run"] = "checked"
+	if err := del(); err != nil {
+		t.Fatal(err)
+	}
+	if left := s.store.Profiles(); len(left) != 1 || left[0].ID != ids[2] {
+		t.Fatal("cleanup crossed preview boundary")
+	}
+	if _, err := s.dispatch("profiles/clearLatencies", json.RawMessage(`{"allGroups":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := s.store.GetProfile(ids[2]); p.LatencyMs != -1 {
+		t.Error("explicit clear failed")
+	}
+}
+
+func TestReviewTrafficResetRequiresValidScope(t *testing.T) {
+	s := newIsolatedRPCServer(t)
+	p, err := s.store.SaveProfile(model.ProxyProfile{Name: "Sample"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	s.traffic.Record(now, []model.AppTrafficDelta{{ProfileID: p.ID, ProxyDown: 20}})
+	s.accumulateProfileTraffic(p.ID, 12, 13)
+	for _, raw := range []string{"null", "[]", "{", `{"includeProfiles":"yes"}`, `{"includeProfiles":null}`, `{"includeProfile":true}`} {
+		if _, err := s.dispatch("traffic/reset", json.RawMessage(raw)); err == nil {
+			t.Errorf("invalid scope accepted: %s", raw)
+		}
+	}
+	if got := s.traffic.Query("day", now).Nodes[p.ID].RxBytes; got != 20 {
+		t.Errorf("invalid request erased history: %d", got)
+	}
+	if _, err := s.dispatch("profiles/resetTraffic", json.RawMessage(`{"groupId":1}`)); err == nil || len(s.pendingProfileTraffic) == 0 {
+		t.Fatal("unexpected scope erased totals")
+	}
+	if _, err := s.dispatch("profiles/resetTraffic", json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if s.traffic.Query("day", now).Nodes[p.ID].RxBytes != 20 || len(s.pendingProfileTraffic) != 0 {
+		t.Fatal("counter-only reset affected history or left samples")
+	}
+}

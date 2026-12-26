@@ -212,3 +212,22 @@ func TestDoHTransportPreservesQueryParamsOnWire(t *testing.T) {
 		)
 	}
 }
+
+func TestBuildDoHDestinationURLAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		host string
+		port uint16
+		want string
+	}{
+		{"resolver.example:9443", 8443, "resolver.example:9443"},
+		{"resolver.example", 8443, "resolver.example:8443"},
+		{"2001:db8::1", 443, "[2001:db8::1]"},
+		{"[2001:db8::1]:8443", 443, "[2001:db8::1]:8443"},
+		{"[2001:db8::1]", 9443, "[2001:db8::1]:9443"},
+	} {
+		got, err := buildDoHDestinationURL(tc.host, tc.port, "/dns-query?profile=A%2FB")
+		if err != nil || got.Host != tc.want || got.RequestURI() != "/dns-query?profile=A%2FB" {
+			t.Errorf("host %s: got %q, err %v", tc.host, got.Host, err)
+		}
+	}
+}

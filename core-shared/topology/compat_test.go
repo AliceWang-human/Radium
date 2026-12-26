@@ -139,3 +139,53 @@ func TestMultiplexConflictNormalisation(t *testing.T) {
 		t.Fatalf("disabled mux emitted: %v", ob["multiplex"])
 	}
 }
+
+func TestEndpointResolverBoundToTarget(t *testing.T) {
+	for _, resolver := range []string{"", "https://endpoint.example/dns-query"} {
+		ep := ProxyConfig{Protocol: "OPENCONNECT", Server: "gateway.example", ServerPort: 443, ServerDns: resolver, DetourRef: "node:2"}
+		hop := ProxyConfig{Protocol: "SOCKS5", Server: "hop.example", ServerPort: 1080, ServerDns: "https://hop-dns.example/dns-query"}
+		req := CompileRequest{ActiveProfileID: 1, ActiveGroupID: 1, Profiles: []ProfileInput{
+			{ID: 2, GroupID: 1, Name: "hop", Protocol: hop.Protocol, Config: hop},
+			{ID: 1, GroupID: 1, Name: "target", Protocol: ep.Protocol, Config: ep},
+		}}
+		batch := NewBatchUrlTestCompiler(req.Profiles, nil, "", "")
+		for _, build := range []func() (*CompileResult, error){
+			func() (*CompileResult, error) { return Compile(req) },
+			func() (*CompileResult, error) { return CompileForUrlTest(req, 1, "test") },
+			func() (*CompileResult, error) { return batch.CompileTarget(1, "test", 1) },
+		} {
+			got, err := build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resolver == "" {
+				if got.DefaultResolverServer != "dns-direct" {
+					t.Errorf("target inherited another hop's DNS")
+				}
+			} else if !reflect.DeepEqual(got.NodeDnsServers[got.DefaultResolverServer], []string{resolver}) {
+				t.Error("wrong resolver chosen for target")
+			}
+		}
+	}
+}
+
+func TestDynamicGroupResolvesActiveProfileWithoutExplicitGroup(t *testing.T) {
+	cfg := ProxyConfig{Protocol: "SOCKS5", Server: "node.example", ServerPort: 1080}
+	req := CompileRequest{ActiveProfileID: 2, PolicyGroupsEnabled: true, Profiles: []ProfileInput{
+		{ID: 1, GroupID: 1, Name: "other", Protocol: cfg.Protocol, Config: cfg},
+		{ID: 2, GroupID: 2, Name: "current", Protocol: cfg.Protocol, Config: cfg},
+	}, PolicyGroups: []PolicyGroupInput{{Tag: "pick", Type: "selector", SourceGroupIds: []int64{-1}}}}
+	got, err := Compile(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ob := range got.Outbounds {
+		if ob["tag"] == "pick" {
+			if !reflect.DeepEqual(ob["outbounds"], []string{"node_2"}) {
+				t.Errorf("implicit active group included unrelated servers: %v", ob["outbounds"])
+			}
+			return
+		}
+	}
+	t.Fatal("missing selector")
+}

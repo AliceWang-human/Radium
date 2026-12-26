@@ -41,17 +41,13 @@ async function policies(scoped) {
   snapshot.settings = settings
   store.setState({ settings })
   Object.assign(f.state, {
-    settings, viewingGroupId: scoped ? 2 : 1,
+    settings, runtimeGroups: [], viewingGroupId: scoped ? 2 : 1,
     groups: [{id: 1, name: 'A'}, {id: 2, name: 'B', importMode: 'FULL_CONFIG'}],
     policyGroups: [{id: 5, tag: 'Local', originGroupId: 0}, {id: 6, tag: 'Remote', originGroupId: 2}],
     rules: [11, 12].map(id => ({id, name: 'rule-' + id, enabled: true, outbound: 'direct', originGroupId: 0})),
     savePolicyGroup: get().savePolicyGroup, saveRule: get().saveRule,
     applyPolicyTemplate: get().applyPolicyTemplate
   })
-  f.mocks['@/components/PolicyGroupsPanel'] = {
-    buildDesktopPolicyModels: groups => groups, PolicyGroupsPanel: 'PolicyGroupsPanel',
-    PolicyGroupEditorDialog: 'PolicyGroupEditorDialog', stripLeadingGroupEmoji: text => text
-  }
   f.render('ProxiesPage')
   return fx
 }
@@ -486,4 +482,205 @@ test('D05 state events stay ignored while disconnected and after instance replac
   api.emit('stateSync', late)
   record(t, { active: 18081, afterRetiredEvent: get().settings.mixedPort })
   assert.equal(get().settings.mixedPort, 18081)
+})
+
+const policyProfiles = () => [1, 2, 3].map(id => ({
+  id, groupId: id === 1 ? 1 : 2, name: 'Server ' + id, protocol: 'SSH',
+  config: { protocol: 'SSH', server: 's' + id + '.example', sourceName: 'Line ' + id }
+}))
+
+test('Policy preview binds imported filters to their own source and keeps explicit members on unsupported syntax', async () => {
+  const { f } = await policies(true)
+  const { buildDesktopPolicyModels, policyProfileIds } = f.mocks['@/components/PolicyGroupsPanel']
+  const dto = { tag: 'Auto', originGroupId: 2, memberRefs: ['node:3', 'direct'], sourceGroupIds: [-1] }
+  const model = (includeRegex, active = 1, rt = [], originGroupId = 2) =>
+    buildDesktopPolicyModels([{ ...dto, includeRegex, originGroupId }], rt, policyProfiles(), false, false, active)
+  assert.deepEqual([...policyProfileIds(model('(?i)line 2'))], [3, 2])
+  assert.deepEqual([...policyProfileIds(model('', 0, [], 0))], [3])
+  const invalid = model('[')
+  assert.equal(invalid[0].previewUnavailable, true)
+  assert.deepEqual([...policyProfileIds(invalid)], [3])
+  const live = model('[', 2, [{ tag: 'Auto', all: ['node_2'] }])
+  assert.equal(live[0].previewUnavailable, false)
+  assert.deepEqual([...policyProfileIds(live)], [2])
+})
+
+test('Policy search, per-group test, batch test and local node switch use the same visible scope', async () => {
+  const { f } = await policies(true)
+  const tested = []
+  Object.assign(f.state, {
+    profiles: policyProfiles(), testProfiles: ids => tested.push([...ids]),
+    testPolicyGroup: () => assert.fail('must not test a live group in another subscription'),
+    policyGroups: [
+      { tag: 'Asia', originGroupId: 2, memberRefs: ['node:2', 'node:3', 'direct'] },
+      { tag: 'Other', originGroupId: 2, memberRefs: ['node:3'] }
+    ]
+  })
+  const testButton = () => f.render().find(n => n.tag === 'PrismPillButton' && n.glyph === 'Bolt')
+  testButton().onClick()
+  f.find('PrismSearchBar').onChange(' S3.exAmple ')
+  testButton().onClick()
+  f.find('PolicyGroupsPanel').onTestGroup('Asia')
+  f.state.testingProfileIds = { 3: true }
+  assert.equal(testButton().disabled, true)
+  f.find('PolicyGroupsPanel').onTestGroup('Asia')
+  f.state.testingProfileIds = {}
+  f.find('PrismSearchBar').onChange('asia')
+  testButton().onClick()
+  f.find('PrismSearchBar').onChange('absent')
+  assert.equal(testButton().disabled, true)
+  assert.deepEqual(tested, [[2, 3], [3], [3], [2, 3]])
+  const switchTo = text => f.render().find(n => n.tag === 'PrismPillButton' && n.children === text).onClick()
+  switchTo('节点列表')
+  testButton().onClick()
+  assert.equal(f.find('PolicyGroupsPanel'), undefined)
+  assert.equal(f.find('PrismSearchBar').value, '')
+  assert.deepEqual(tested.at(-1), [2, 3])
+  switchTo('策略组')
+  f.render()
+  assert.equal(f.find('PolicyGroupsPanel').models.length, 2)
+  assert.equal(f.state.settings.policyGroupsEnabled, true)
+  assert.equal(f.writes.length, 0)
+})
+
+test('Traffic reset asks before each scope and dispatches only what was confirmed', async () => {
+  const { f, api, get, snapshot } = await storeFixture()
+  Object.assign(f.state, { resetTraffic: get().resetTraffic, trafficResetBusy: false })
+  const calls = []
+  api.reply = async (name, params) => {
+    calls.push([name, { ...params }])
+    return name === 'profiles/resetTraffic' ? { ...snapshot, snapshotRevision: 2 } : {}
+  }
+  for (const [label, hint, method, payload] of [
+    ['仅清空历史记录', '保留节点累计流量', 'traffic/reset', { includeProfiles: false }],
+    ['仅重置节点累计流量', '保留历史图表', 'profiles/resetTraffic', {}],
+    ['清空历史记录和节点累计流量', '所有节点的累计流量', 'traffic/reset', { includeProfiles: true }]
+  ]) {
+    const open = () => {
+      f.render('TrafficStatsPage')
+      const action = f.find('PrismPopoverMenu').actions.find(x => x.label === label)
+      assert.equal(action.danger, true)
+      action.onClick()
+      f.render()
+      const modal = f.find('PrismConfirmDialog')
+      assert.ok(modal.open && modal.hint.includes(hint))
+      return modal
+    }
+    open().onClose()
+    await flush()
+    assert.equal(calls.length, 0)
+    const confirm = open()
+    confirm.onConfirm()
+    confirm.onConfirm()
+    await flush()
+    assert.deepEqual(calls.splice(0), [[method, payload]])
+    assert.equal(get().trafficResetBusy, false)
+  }
+})
+
+test('Traffic reset reports failed writes separately from a failed readback', async () => {
+  const { api, get } = await storeFixture()
+  api.rpc = async () => { throw Error('private') }
+  assert.equal(await get().resetTraffic('history'), false)
+  assert.equal(get().trafficResetBusy, false)
+  api.rpc = async method => {
+    if (method === 'state/get') throw Error('private')
+    assert.equal(method, 'traffic/reset')
+    return {}
+  }
+  assert.equal(await get().resetTraffic('all'), true)
+  assert.equal(get().trafficResetBusy, false)
+})
+
+test('Policy cards and the dashboard distinguish untested, failed, invalid and timed-out profiles', async () => {
+  const { f } = await policies(true)
+  const { buildDesktopPolicyModels, probeFailureLabel } = f.mocks['@/components/PolicyGroupsPanel']
+  const label = probeFailureLabel('Timeout', (_cn, _tw, en) => en)
+  const group = { tag: 'Auto', memberRefs: ['node:2'], originGroupId: 2 }
+  for (const [reason, expected] of [[undefined, '--'], ['timeout', 'Timeout'], ['configuration', 'Invalid config'], ['failed', 'Failed'], ['other', '--']]) {
+    const node = { ...policyProfiles()[1], latencyMs: 0, measurement: reason && { reason } }
+    for (const summaryOnly of [false, true]) {
+      const [shown] = buildDesktopPolicyModels([group], [], [node], false, true, 2, { summaryOnly })
+      assert.equal(label(shown.failureReason), expected)
+      if (!summaryOnly) assert.equal(label(shown.candidates[0].failureReason), expected)
+    }
+  }
+  const live = { tag: 'Auto', all: ['node_2'], selected: 'node_2', delays: {node_2: -1}, delayMs: -1 }
+  const [shown] = buildDesktopPolicyModels([group], [live], [{ ...policyProfiles()[1], latencyMs: 42 }], false, true, 2)
+  assert.equal(shown.resolvedLatencyMs, 42)
+  assert.equal(shown.candidates[0].latencyMs, 42)
+})
+
+test('Mac node and subscription pages move crowded actions below the title in compact windows', async () => {
+  const { f } = await policies(true)
+  Object.assign(f.state, { deferredSubscriptionIds: [], routingProfiles: [] })
+  for (const page of ['ProxiesPage', 'ProfilesPage']) {
+    f.render(page)
+    assert.equal(f.find('PrismPageShell').stackActions, true, page)
+  }
+})
+
+test('Traffic thresholds keep exact bytes on reopen and reject malformed values without saving', () => {
+  const f = screen()
+  const writes = []
+  f.globals.localStorage = { getItem: () => null, setItem: (_, v) => writes.push(JSON.parse(v)) }
+  const open = () => {
+    f.render('TrafficStatsPage')
+    f.find('PrismPopoverMenu').actions.find(a => a.glyph === 'Filter').onClick()
+    f.render()
+  }
+  const save = value => {
+    if (value !== undefined) f.find('PrismTextField').onChange(value)
+    f.render()
+    f.find('form').onSubmit({preventDefault() {}})
+  }
+  open()
+  save('1.2345')
+  const exact = Math.floor(1.2345 * 1024 ** 2)
+  assert.equal(writes[0].minBytes, exact)
+  const badge = f.render().find(x => x.tag === 'button' && x.onClick === f.find('PrismPopoverMenu').actions.find(a => a.glyph === 'Filter').onClick)
+  assert.ok(badge)
+  badge.onClick()
+  f.render()
+  save()
+  assert.equal(writes[1].minBytes, exact)
+  open()
+  for (const invalid of ['-1', '.', '1.2.3', '15abc', '1e3', '99999999999999999']) {
+    save(invalid)
+    assert.equal(writes.length, 2)
+    assert.ok(f.render().some(x => x.role === 'alert'))
+    assert.equal(f.find('PrismDialog').open, true)
+  }
+  save('')
+  assert.equal(writes[2].minBytes, 0)
+})
+
+test('App and domain ranking use the same filtered byte totals and expand independently', async () => {
+  const f = screen()
+  const sample = { proxyUp: 120, proxyDown: 170, directUp: 20, directDown: 40 }
+  let ready
+  f.mocks['@/utils/visibility'].pollWhileVisible = (_, fn) => { ready = fn(() => true) }
+  f.state.fetchTrafficStats = async range => ({
+    range, ...sample, buckets: [], apps: [{...sample, appId:'demo.app', label: 'Demo App'}],
+    domains: [{...sample, domain:'edge.invalid'}]
+  })
+  f.render('TrafficStatsPage')
+  await ready
+  const visible = (items, value) => items.some(x => x.tag === 'span' && x.children === value)
+  for (const [tab, name] of [['apps','Demo App'], ['domains','edge.invalid']]) {
+    f.render()
+    f.byTab('apps').onChange(tab)
+    const rows = f.render()
+    assert.ok(visible(rows, name) && visible(rows, '350'))
+    rows.find(x => x.tag === 'button' && x['aria-expanded'] === false).onClick()
+    const details = f.render()
+    for (const n of ['290','60','210','140']) assert.ok(visible(details, n), name+' '+n)
+  }
+  f.find('PrismPopoverMenu').actions[0].onClick()
+  for (const tab of ['apps', 'domains']) {
+    f.render()
+    f.byTab('apps').onChange(tab)
+    const direct = f.render()
+    assert.ok(visible(direct, '60') && !visible(direct, '350'))
+  }
 })

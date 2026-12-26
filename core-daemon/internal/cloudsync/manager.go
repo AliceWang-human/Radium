@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"strings"
@@ -54,6 +54,35 @@ func NewHTTPClient(proxyDialer N.Dialer, timeout time.Duration) *http.Client {
 	return client
 }
 
+func cloneList[T any](in []T) []T { return append([]T{}, in...) }
+
+func platformSnapshot(settings model.AppSettings) json.RawMessage {
+	bypassEntries := cloneList(settings.PerAppBypassEntries)
+	proxyEntries := cloneList(settings.PerAppProxyEntries)
+	bypassBundles := cloneList(settings.TunBypassBundles)
+	proxyBundles := cloneList(settings.TunProxyBundles)
+
+	deskSnap := DesktopPlatformSnapshot{
+		PerAppEnabled:       settings.PerAppEnabled,
+		PerAppBypassMode:    settings.PerAppBypassMode,
+		PerAppEntries:       cloneList(settings.PerAppEntries),
+		PerAppBypassEntries: &bypassEntries,
+		PerAppProxyEntries:  &proxyEntries,
+		TunAppBundles:       cloneList(settings.TunAppBundles),
+		TunBypassBundles:    &bypassBundles,
+		TunProxyBundles:     &proxyBundles,
+	}
+	if runtime.GOOS == "windows" {
+		wbBundles := cloneList(settings.WinBridgeBundles)
+		wbEntries := cloneList(settings.WinBridgeEntries)
+		deskSnap.WinBridgeBundles = &wbBundles
+		deskSnap.WinBridgeEntries = &wbEntries
+	}
+
+	raw, _ := json.Marshal(deskSnap)
+	return raw
+}
+
 func BuildPayload(
 	settings model.AppSettings,
 	groups []model.ProxyGroup,
@@ -76,48 +105,14 @@ func BuildPayload(
 			snaps[k] = v
 		}
 	}
-	nonNilEntries := func(in []model.PerAppEntry) []model.PerAppEntry {
-		if len(in) == 0 {
-			return []model.PerAppEntry{}
-		}
-		return append([]model.PerAppEntry(nil), in...)
+	if runtime.GOOS != "darwin" {
+		snaps[runtime.GOOS] = platformSnapshot(settings)
 	}
-	nonNilStrings := func(in []string) []string {
-		if len(in) == 0 {
-			return []string{}
-		}
-		return append([]string(nil), in...)
-	}
-	bypassEntries := nonNilEntries(settings.PerAppBypassEntries)
-	proxyEntries := nonNilEntries(settings.PerAppProxyEntries)
-	bypassBundles := nonNilStrings(settings.TunBypassBundles)
-	proxyBundles := nonNilStrings(settings.TunProxyBundles)
-	plat := runtime.GOOS
-	deskSnap := DesktopPlatformSnapshot{
-		PerAppEnabled:       settings.PerAppEnabled,
-		PerAppBypassMode:    settings.PerAppBypassMode,
-		PerAppEntries:       nonNilEntries(settings.PerAppEntries),
-		PerAppBypassEntries: &bypassEntries,
-		PerAppProxyEntries:  &proxyEntries,
-		TunAppBundles:       nonNilStrings(settings.TunAppBundles),
-		TunBypassBundles:    &bypassBundles,
-		TunProxyBundles:     &proxyBundles,
-	}
-	if plat == "windows" {
-		wbBundles := nonNilStrings(settings.WinBridgeBundles)
-		wbEntries := nonNilEntries(settings.WinBridgeEntries)
-		deskSnap.WinBridgeBundles = &wbBundles
-		deskSnap.WinBridgeEntries = &wbEntries
-	}
-	if raw, err := json.Marshal(deskSnap); plat != "darwin" && err == nil {
-		snaps[plat] = raw
-	}
-
 	return SyncPayload{
 		SchemaVersion: SchemaVersion,
 		UpdatedAtMs:   model.NowMs(),
 		DeviceName:    DeviceName(),
-		Platform:      plat,
+		Platform:      runtime.GOOS,
 		Groups:        append([]model.ProxyGroup(nil), groups...),
 		Profiles:      append([]model.ProxyProfile(nil), profiles...),
 		Rules:         append([]model.RoutingRule{}, rules...),
@@ -219,107 +214,84 @@ func MergePayloadIntoSettings(local model.AppSettings, payload *SyncPayload) mod
 	if s.ProxySortMode != "" {
 		merged.ProxySortMode = s.ProxySortMode
 	}
-	if len(payload.PolicyGroups) > 0 || s.PolicyGroupsEnabled {
+	if runtime.GOOS == "darwin" || len(payload.PolicyGroups) > 0 || s.PolicyGroupsEnabled {
 		merged.PolicyGroupsEnabled = s.PolicyGroupsEnabled
 	}
 	if s.StripGroupEmojis != nil {
 		merged.StripGroupEmojis = *s.StripGroupEmojis
 	}
-	if s.OverrideJson != "" {
+	if runtime.GOOS == "darwin" || s.OverrideJson != "" {
 		merged.OverrideJson = s.OverrideJson
 	}
-	if strings.TrimSpace(s.ActiveRoutingProfileID) != "" {
+	if runtime.GOOS == "darwin" || strings.TrimSpace(s.ActiveRoutingProfileID) != "" {
 		merged.ActiveRoutingProfileID = strings.TrimSpace(s.ActiveRoutingProfileID)
 	}
 
 	if runtime.GOOS == "darwin" {
-		// The imported dataset replaces these optional references as a unit.
-		// Omitted fields must not leave an override pointing at unrelated nodes.
-		merged.OverrideJson = s.OverrideJson
-		merged.PolicyGroupsEnabled = s.PolicyGroupsEnabled
-		merged.ActiveRoutingProfileID = strings.TrimSpace(s.ActiveRoutingProfileID)
 		merged = model.MergeMacPortableSettings(local, merged)
-		merged.SyncLastAtMs = model.NowMs()
-		merged.SyncLastDevice = payload.DeviceName
-		return merged
-	}
-
-	// Restore per-app lists only if snapshot matches current OS
-	if raw, ok := payload.PlatformSnapshots[runtime.GOOS]; ok && len(raw) > 0 {
+	} else if raw, ok := payload.PlatformSnapshots[runtime.GOOS]; ok && len(raw) > 0 {
 		var ds DesktopPlatformSnapshot
 		if err := json.Unmarshal(raw, &ds); err == nil {
-			cloneEntries := func(in []model.PerAppEntry) []model.PerAppEntry {
-				if len(in) == 0 {
-					return []model.PerAppEntry{}
-				}
-				return append([]model.PerAppEntry(nil), in...)
-			}
-			cloneStrings := func(in []string) []string {
-				if len(in) == 0 {
-					return []string{}
-				}
-				return append([]string(nil), in...)
-			}
 			if !merged.PerAppDualInit {
 				if merged.PerAppBypassMode {
 					if len(merged.PerAppBypassEntries) == 0 && len(merged.PerAppEntries) > 0 {
-						merged.PerAppBypassEntries = cloneEntries(merged.PerAppEntries)
+						merged.PerAppBypassEntries = cloneList(merged.PerAppEntries)
 					}
 					if len(merged.TunBypassBundles) == 0 && len(merged.TunAppBundles) > 0 {
-						merged.TunBypassBundles = cloneStrings(merged.TunAppBundles)
+						merged.TunBypassBundles = cloneList(merged.TunAppBundles)
 					}
 				} else {
 					if len(merged.PerAppProxyEntries) == 0 && len(merged.PerAppEntries) > 0 {
-						merged.PerAppProxyEntries = cloneEntries(merged.PerAppEntries)
+						merged.PerAppProxyEntries = cloneList(merged.PerAppEntries)
 					}
 					if len(merged.TunProxyBundles) == 0 && len(merged.TunAppBundles) > 0 {
-						merged.TunProxyBundles = cloneStrings(merged.TunAppBundles)
+						merged.TunProxyBundles = cloneList(merged.TunAppBundles)
 					}
 				}
 			}
 			merged.PerAppEnabled = ds.PerAppEnabled
 			merged.PerAppBypassMode = ds.PerAppBypassMode
 			if ds.PerAppBypassEntries != nil {
-				merged.PerAppBypassEntries = cloneEntries(*ds.PerAppBypassEntries)
+				merged.PerAppBypassEntries = cloneList(*ds.PerAppBypassEntries)
 			} else if ds.PerAppBypassMode && ds.PerAppEntries != nil {
-				merged.PerAppBypassEntries = cloneEntries(ds.PerAppEntries)
+				merged.PerAppBypassEntries = cloneList(ds.PerAppEntries)
 			}
 			if ds.PerAppProxyEntries != nil {
-				merged.PerAppProxyEntries = cloneEntries(*ds.PerAppProxyEntries)
+				merged.PerAppProxyEntries = cloneList(*ds.PerAppProxyEntries)
 			} else if !ds.PerAppBypassMode && ds.PerAppEntries != nil {
-				merged.PerAppProxyEntries = cloneEntries(ds.PerAppEntries)
+				merged.PerAppProxyEntries = cloneList(ds.PerAppEntries)
 			}
 			// Always project active PerAppEntries from the target mode's slot so switching
 			// directions under legacy/null snapshots can never leak the opposite mode's list.
 			if merged.PerAppBypassMode {
-				merged.PerAppEntries = cloneEntries(merged.PerAppBypassEntries)
+				merged.PerAppEntries = cloneList(merged.PerAppBypassEntries)
 			} else {
-				merged.PerAppEntries = cloneEntries(merged.PerAppProxyEntries)
+				merged.PerAppEntries = cloneList(merged.PerAppProxyEntries)
 			}
 
 			if ds.TunBypassBundles != nil {
-				merged.TunBypassBundles = cloneStrings(*ds.TunBypassBundles)
+				merged.TunBypassBundles = cloneList(*ds.TunBypassBundles)
 			} else if ds.PerAppBypassMode && ds.TunAppBundles != nil {
-				merged.TunBypassBundles = cloneStrings(ds.TunAppBundles)
+				merged.TunBypassBundles = cloneList(ds.TunAppBundles)
 			}
 			if ds.TunProxyBundles != nil {
-				merged.TunProxyBundles = cloneStrings(*ds.TunProxyBundles)
+				merged.TunProxyBundles = cloneList(*ds.TunProxyBundles)
 			} else if !ds.PerAppBypassMode && ds.TunAppBundles != nil {
-				merged.TunProxyBundles = cloneStrings(ds.TunAppBundles)
+				merged.TunProxyBundles = cloneList(ds.TunAppBundles)
 			}
 			if merged.PerAppBypassMode {
-				merged.TunAppBundles = cloneStrings(merged.TunBypassBundles)
+				merged.TunAppBundles = cloneList(merged.TunBypassBundles)
 			} else {
-				merged.TunAppBundles = cloneStrings(merged.TunProxyBundles)
+				merged.TunAppBundles = cloneList(merged.TunProxyBundles)
 			}
 
 			merged.PerAppDualInit = true
 			if runtime.GOOS == "windows" {
 				if ds.WinBridgeBundles != nil {
-					merged.WinBridgeBundles = cloneStrings(*ds.WinBridgeBundles)
+					merged.WinBridgeBundles = cloneList(*ds.WinBridgeBundles)
 				}
 				if ds.WinBridgeEntries != nil {
-					merged.WinBridgeEntries = cloneEntries(*ds.WinBridgeEntries)
+					merged.WinBridgeEntries = cloneList(*ds.WinBridgeEntries)
 				}
 			}
 		}
@@ -330,89 +302,53 @@ func MergePayloadIntoSettings(local model.AppSettings, payload *SyncPayload) mod
 	return merged
 }
 
-// DownloadRaw fetches the raw envelope bytes from WebDAV.
-func DownloadRaw(
-	ctx context.Context,
-	settings *model.AppSettings,
-	proxyDialer N.Dialer,
-	validator ...*string,
-) ([]byte, error) {
+// Use one immutable target for direct and proxied attempts. Only retry
+// transport failures. A missing file, rejected login or failed precondition
+// must reach the caller without a second write or credential submission.
+func withWebDAV[T any](ctx context.Context, settings *model.AppSettings, proxy N.Dialer, timeout time.Duration, run func(*http.Client, WebDAVConfig, bool) (T, error)) (T, error) {
 	if strings.TrimSpace(settings.WebdavUrl) == "" {
-		return nil, fmt.Errorf("configure a WebDAV server first")
+		var empty T
+		return empty, errors.New("configure a WebDAV server first")
 	}
-	cfg := WebDAVConfig{
-		BaseURL:  settings.WebdavUrl,
-		Username: settings.WebdavUsername,
-		Password: settings.WebdavPassword,
-		FileName: settings.SyncFileName,
-	}
-	directClient := NewHTTPClient(nil, 20*time.Second)
-	raw, err := WebDAVDownload(ctx, directClient, cfg, validator...)
-	if err != nil && !errors.Is(err, ErrRemoteNotFound) && proxyDialer != nil {
-		proxyClient := NewHTTPClient(proxyDialer, 25*time.Second)
-		if raw2, err2 := WebDAVDownload(ctx, proxyClient, cfg, validator...); err2 == nil || errors.Is(err2, ErrRemoteNotFound) {
-			return raw2, err2
+	cfg := WebDAVConfig{BaseURL: settings.WebdavUrl, Username: settings.WebdavUsername, Password: settings.WebdavPassword, FileName: settings.SyncFileName}
+	attempt := func(d N.Dialer) (T, error) {
+		limit := timeout
+		if d != nil && limit < 25*time.Second {
+			limit += 5 * time.Second
 		}
+		c := NewHTTPClient(d, limit)
+		defer c.CloseIdleConnections()
+		return run(c, cfg, d != nil)
 	}
-	return raw, err
+	result, err := attempt(nil)
+	var transportErr *url.Error
+	if proxy == nil || ctx.Err() != nil || !errors.As(err, &transportErr) {
+		return result, err
+	}
+	return attempt(proxy)
 }
 
-func UploadRaw(
-	ctx context.Context,
-	settings *model.AppSettings,
-	proxyDialer N.Dialer,
-	data []byte,
-	match ...string,
-) error {
-	if strings.TrimSpace(settings.WebdavUrl) == "" {
-		return fmt.Errorf("configure a WebDAV server first")
-	}
-	cfg := WebDAVConfig{
-		BaseURL:  settings.WebdavUrl,
-		Username: settings.WebdavUsername,
-		Password: settings.WebdavPassword,
-		FileName: settings.SyncFileName,
-	}
-	directClient := NewHTTPClient(nil, 25*time.Second)
-	err := WebDAVUpload(ctx, directClient, cfg, data, match...)
-	if errors.Is(err, ErrRemoteConflict) || errors.Is(err, ErrNoValidator) {
-		return err
-	}
-	if err != nil && proxyDialer != nil {
-		proxyClient := NewHTTPClient(proxyDialer, 25*time.Second)
-		if err2 := WebDAVUpload(ctx, proxyClient, cfg, data, match...); errors.Is(err2, ErrRemoteConflict) || errors.Is(err2, ErrNoValidator) {
-			return err2
-		} else if err2 == nil {
-			return nil
-		}
-	}
+func DownloadRaw(ctx context.Context, settings *model.AppSettings, proxyDialer N.Dialer, validator ...*string) ([]byte, error) {
+	return withWebDAV(ctx, settings, proxyDialer, 20*time.Second, func(client *http.Client, cfg WebDAVConfig, _ bool) ([]byte, error) {
+		return WebDAVDownload(ctx, client, cfg, validator...)
+	})
+}
+
+func UploadRaw(ctx context.Context, settings *model.AppSettings, proxyDialer N.Dialer, data []byte, match ...string) error {
+	_, err := withWebDAV(ctx, settings, proxyDialer, 25*time.Second, func(client *http.Client, cfg WebDAVConfig, _ bool) (struct{}, error) {
+		return struct{}{}, WebDAVUpload(ctx, client, cfg, data, match...)
+	})
 	return err
 }
 
-func TestProvider(
-	ctx context.Context,
-	settings *model.AppSettings,
-	proxyDialer N.Dialer,
-) (string, error) {
-	if strings.TrimSpace(settings.WebdavUrl) == "" {
-		return "", fmt.Errorf("configure a WebDAV server first")
-	}
-	cfg := WebDAVConfig{
-		BaseURL:  settings.WebdavUrl,
-		Username: settings.WebdavUsername,
-		Password: settings.WebdavPassword,
-		FileName: settings.SyncFileName,
-	}
-	directClient := NewHTTPClient(nil, 15*time.Second)
-	err := WebDAVTest(ctx, directClient, cfg)
-	if err != nil && proxyDialer != nil {
-		proxyClient := NewHTTPClient(proxyDialer, 20*time.Second)
-		if err2 := WebDAVTest(ctx, proxyClient, cfg); err2 == nil {
+func TestProvider(ctx context.Context, settings *model.AppSettings, proxyDialer N.Dialer) (string, error) {
+	return withWebDAV(ctx, settings, proxyDialer, 15*time.Second, func(client *http.Client, cfg WebDAVConfig, viaProxy bool) (string, error) {
+		if err := WebDAVTest(ctx, client, cfg); err != nil {
+			return "", err
+		}
+		if viaProxy {
 			return "WebDAV OK (via proxy)", nil
 		}
-	}
-	if err != nil {
-		return "", err
-	}
-	return "WebDAV OK", nil
+		return "WebDAV OK", nil
+	})
 }

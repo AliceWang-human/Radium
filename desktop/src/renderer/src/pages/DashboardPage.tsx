@@ -13,7 +13,7 @@ import {
   type DesktopDashboardStyle,
   type DesktopIntakeItem
 } from '@/components/DashboardStylesDesktop'
-import { buildDesktopPolicyModels } from '@/components/PolicyGroupsPanel'
+import { buildDesktopPolicyModels, probeFailureLabel, QuietLatencySpan } from '@/components/PolicyGroupsPanel'
 import { TrafficChart } from '@/components/TrafficChart'
 import { resolveStrings, systemProxyBadge } from '@/i18n/strings'
 import { HacIcon } from '@/prism/HacIcon'
@@ -119,6 +119,7 @@ export const DashboardPage: React.FC = () => {
   const isStopping = status?.state === 'STOPPING'
   const isTransitioning = status?.state === 'STARTING' || isStopping || Boolean(networkAction)
   const t = macText(settings?.language)
+  const failureLabel = probeFailureLabel(strings.timeout, t)
   const offlineLabel = t('内核离线', '核心離線', 'Core offline')
   const unknownMode = t('网络状态未知', '網路狀態未知', 'Network status unknown')
   const egressPlaceholder = offline ? t('暂无出口 IP', '暫無出口 IP', 'Exit IP unavailable')
@@ -948,28 +949,12 @@ export const DashboardPage: React.FC = () => {
                             }}
                             className="px-1.5 py-1 rounded-[8px] cursor-pointer hover:opacity-80"
                           >
-                            <span
-                              className="text-[11.5px] hb-mono font-medium whitespace-nowrap"
-                              style={{
-                                color: testingGroupTags[shownGroup.tag]
-                                  ? 'var(--hb-text-faint)'
-                                  : shownGroup.resolvedLatencyMs > 0
-                                    ? shownGroup.resolvedLatencyMs < 350
-                                      ? 'var(--hb-green)'
-                                      : shownGroup.resolvedLatencyMs < 800
-                                        ? 'var(--hb-amber)'
-                                        : 'var(--hb-red)'
-                                    : 'var(--hb-text-faint)'
-                              }}
-                            >
-                              {testingGroupTags[shownGroup.tag]
-                                ? '…'
-                                : shownGroup.resolvedLatencyMs > 0
-                                  ? `${shownGroup.resolvedLatencyMs}ms`
-                                  : shownGroup.resolvedLatencyMs === 0
-                                    ? strings.timeout
-                                    : '--'}
-                            </span>
+                            <QuietLatencySpan
+                              latencyMs={shownGroup.resolvedLatencyMs}
+                              testing={Boolean(testingGroupTags[shownGroup.tag])}
+                              failureLabel={failureLabel(shownGroup.failureReason)}
+                              fallback="--"
+                            />
                           </button>
                           <button
                             type="button"
@@ -1035,28 +1020,12 @@ export const DashboardPage: React.FC = () => {
                             }}
                             className="px-1.5 py-1 rounded-[8px] cursor-pointer hover:opacity-80"
                           >
-                            <span
-                              className="text-[11.5px] hb-mono font-medium whitespace-nowrap"
-                              style={{
-                                color: testingIds[selectedProfile.id]
-                                  ? 'var(--hb-text-faint)'
-                                  : selectedProfile.latencyMs > 0
-                                    ? selectedProfile.latencyMs < 350
-                                      ? 'var(--hb-green)'
-                                      : selectedProfile.latencyMs < 800
-                                        ? 'var(--hb-amber)'
-                                        : 'var(--hb-red)'
-                                    : 'var(--hb-text-faint)'
-                              }}
-                            >
-                              {testingIds[selectedProfile.id]
-                                ? '…'
-                                : selectedProfile.latencyMs > 0
-                                  ? `${selectedProfile.latencyMs}ms`
-                                  : selectedProfile.latencyMs === 0
-                                    ? strings.timeout
-                                    : '--'}
-                            </span>
+                            <QuietLatencySpan
+                              latencyMs={selectedProfile.latencyMs}
+                              testing={Boolean(testingIds[selectedProfile.id])}
+                              failureLabel={failureLabel(selectedProfile.measurement?.reason)}
+                              fallback="--"
+                            />
                           </button>
                           <HacIcon glyph="ChevronRight" size={14} color="var(--hb-text-faint)" />
                         </div>

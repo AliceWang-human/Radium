@@ -102,7 +102,7 @@ func hopIntervals(raw string) (string, string, error) {
 // CompatibilityError checks node-local settings only. Never return credentials,
 // option values or subscription URLs in an error intended for the UI.
 func CompatibilityError(c ProxyConfig) error {
-	switch strings.ToUpper(c.Protocol) {
+	switch strings.ToUpper(string(c.Protocol)) {
 	case "SHADOWSOCKS":
 		plugin := SSPlugin(c.Plugin)
 		if plugin != "" {
@@ -145,7 +145,7 @@ func CompatibilityError(c ProxyConfig) error {
 				return err
 			}
 		}
-		if strings.EqualFold(c.Protocol, "HYSTERIA2") && c.ObfsType != "" {
+		if strings.EqualFold(string(c.Protocol), "HYSTERIA2") && c.ObfsType != "" {
 			if (c.ObfsType != "salamander" && c.ObfsType != "gecko") || c.ObfsPassword == "" {
 				return errors.New("invalid Hysteria2 obfuscation")
 			}

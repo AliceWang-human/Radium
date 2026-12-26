@@ -36,16 +36,58 @@ func ParseProviderLink(raw string) (*ParsedProxy, bool) {
 		return parseTuic(line)
 	case strings.HasPrefix(lower, "anytls://"):
 		return parseAnyTLS(line)
+	case strings.HasPrefix(lower, "openconnect://"):
+		return parseOpenConnectLink(line)
+	case strings.HasPrefix(lower, "shadowtls://"):
+		return parseShadowTLS(line)
+	case strings.HasPrefix(lower, "ssh://"):
+		return parseSSH(line)
+	case strings.HasPrefix(lower, "snell://"):
+		return parseSnell(line)
+	case strings.HasPrefix(lower, "wireguard://"), strings.HasPrefix(lower, "wg://"):
+		return parseWireGuard(line)
+	case strings.HasPrefix(lower, "naive+https://"), strings.HasPrefix(lower, "naive+quic://"), strings.HasPrefix(lower, "naive://"):
+		return parseNaive(line)
+	case strings.HasPrefix(lower, "ssr://"):
+		return parseShadowsocksR(line)
+	case strings.HasPrefix(lower, "juicity://"):
+		return parseJuicity(line)
+	case strings.HasPrefix(lower, "mierus://"), strings.HasPrefix(lower, "mieru://"):
+		return parseMieru(line)
+	case strings.HasPrefix(lower, "trusttunnel://"), strings.HasPrefix(lower, "tt://"):
+		return parseTrustTunnel(line)
+	case strings.HasPrefix(lower, "masque://"):
+		return parseMasque(line)
+	case strings.HasPrefix(lower, "openvpn://"), strings.HasPrefix(lower, "ovpn://"):
+		return parseOpenVPNLink(line)
+	case strings.HasPrefix(lower, "socks5://"), strings.HasPrefix(lower, "socks5h://"), strings.HasPrefix(lower, "socks4a://"), strings.HasPrefix(lower, "socks4://"), strings.HasPrefix(lower, "socks://"):
+		return parseSocks(line)
 	}
 	return nil, false
 }
 
-func defaultLinkConfig() topology.ProxyConfig {
-	return topology.ProxyConfig{
-		ServerPort: 443, Method: "aes-256-gcm", Security: "auto",
-		PacketEncoding: "xudp", Transport: "tcp", CongestionControl: "bbr",
-		UdpRelayMode: "native", WgLocalAddresses: []string{"10.0.0.2/32"}, WgMtu: 1280,
+// ShareName decodes the original escape sequences once. URL.Fragment has
+// already been unescaped, so applying QueryUnescape to it would change an
+// encoded plus into a space and a literal "%20" into another space.
+func ShareName(u *url.URL) string {
+	return PercentDecode(u.EscapedFragment())
+}
+
+func readLinkTransport(cfg *topology.ProxyConfig, q url.Values) {
+	cfg.Transport = NormalizeTransport(firstNonEmpty(q.Get("type"), q.Get("net"), q.Get("network"), "tcp"))
+	cfg.TransportPath = q.Get("path")
+	cfg.WsEarlyData, _ = strconv.Atoi(q.Get("ed"))
+	if cfg.WsEarlyData < 0 {
+		cfg.WsEarlyData = 0
 	}
+	cfg.WsEarlyDataHeader = q.Get("eh")
+	if cfg.WsEarlyData > 0 && !q.Has("eh") {
+		cfg.WsEarlyDataHeader = "Sec-WebSocket-Protocol"
+	}
+	cfg.TransportHost = q.Get("host")
+	cfg.GrpcServiceName = firstNonEmpty(q.Get("serviceName"), q.Get("service_name"))
+	cfg.XhttpMode = q.Get("mode")
+	cfg.XhttpExtra = q.Get("extra")
 }
 
 func parseVless(line string) (*ParsedProxy, bool) {
@@ -60,41 +102,27 @@ func parseVless(line string) (*ParsedProxy, bool) {
 	if uuid == "" {
 		return nil, false
 	}
-	port := parsePortOrDefault(u.Port(), 443)
+	port := PortOrDefault(u.Port(), 443)
 	q := u.Query()
 	sec := strings.ToLower(q.Get("security"))
 	isReality := sec == "reality"
 	isTls := sec == "tls" || sec == "xtls" || isReality
-	transport := NormalizeTransport(firstNonEmpty(q.Get("type"), q.Get("net"), q.Get("network"), "tcp"))
-	name := percentDecode(u.Fragment)
+	name := ShareName(u)
 	if name == "" {
 		name = fmt.Sprintf("VLESS %s:%d", u.Hostname(), port)
 	}
-	cfg := defaultLinkConfig()
+	cfg := topology.NodeDefaults()
 	cfg.Protocol = "VLESS"
 	cfg.VlessEncryption = q.Get("encryption")
 	cfg.Server = u.Hostname()
 	cfg.ServerPort = port
 	cfg.UUID = uuid
-	cfg.Flow = linkFlow(q.Get("flow"))
+	cfg.Flow = NormalizeLinkFlow(q.Get("flow"))
 	cfg.PacketEncoding = firstNonEmpty(q.Get("packetEncoding"), "xudp")
-	cfg.Transport = transport
-	cfg.TransportPath = q.Get("path")
-	cfg.WsEarlyData, _ = strconv.Atoi(q.Get("ed"))
-	if cfg.WsEarlyData < 0 {
-		cfg.WsEarlyData = 0
-	}
-	cfg.WsEarlyDataHeader = q.Get("eh")
-	if cfg.WsEarlyData > 0 && !q.Has("eh") {
-		cfg.WsEarlyDataHeader = "Sec-WebSocket-Protocol"
-	}
-	cfg.TransportHost = q.Get("host")
-	cfg.GrpcServiceName = firstNonEmpty(q.Get("serviceName"), q.Get("service_name"))
-	cfg.XhttpMode = q.Get("mode")
-	cfg.XhttpExtra = q.Get("extra")
+	readLinkTransport(&cfg, q)
 	cfg.TlsEnabled = isTls
 	cfg.Sni = firstNonEmpty(q.Get("sni"), q.Get("peer"))
-	cfg.Alpn = splitCSV(q.Get("alpn"))
+	cfg.Alpn = SplitCSV(q.Get("alpn"))
 	cfg.AllowInsecure = resolveAllowInsecure(q.Get("allowInsecure"), q.Get("insecure"), q.Get("allow_insecure"), q.Get("skip-cert-verify"))
 	cfg.UtlsFingerprint = firstNonEmpty(q.Get("fp"), q.Get("fingerprint"))
 	cfg.RealityEnabled = isReality
@@ -109,7 +137,7 @@ func parseVless(line string) (*ParsedProxy, bool) {
 
 func parseVmess(line string) (*ParsedProxy, bool) {
 	body := strings.TrimSpace(line[len("vmess://"):])
-	if decoded, err := decodeBase64Flexible(body); err == nil && strings.HasPrefix(strings.TrimSpace(decoded), "{") {
+	if decoded, err := DecodeBase64(body); err == nil && strings.HasPrefix(strings.TrimSpace(decoded), "{") {
 		var obj map[string]any
 		if err := json.Unmarshal([]byte(decoded), &obj); err != nil {
 			return nil, false
@@ -127,7 +155,7 @@ func parseVmess(line string) (*ParsedProxy, bool) {
 		if name == "" {
 			name = fmt.Sprintf("VMess %s:%d", server, port)
 		}
-		cfg := defaultLinkConfig()
+		cfg := topology.NodeDefaults()
 		cfg.Protocol = "VMESS"
 		cfg.Server = server
 		cfg.ServerPort = port
@@ -152,7 +180,7 @@ func parseVmess(line string) (*ParsedProxy, bool) {
 		cfg.XhttpExtra = linkJSONValue(obj["extra"])
 		cfg.TlsEnabled = isTls
 		cfg.Sni = firstNonEmpty(strVal(obj["sni"]), strVal(obj["host"]))
-		cfg.Alpn = splitCSV(strVal(obj["alpn"]))
+		cfg.Alpn = SplitCSV(strVal(obj["alpn"]))
 		cfg.UtlsFingerprint = strVal(obj["fp"])
 		if isReality {
 			cfg.RealityEnabled = true
@@ -172,35 +200,22 @@ func parseVmess(line string) (*ParsedProxy, bool) {
 		return nil, false
 	}
 	q := u.Query()
-	port := parsePortOrDefault(u.Port(), 443)
-	name := percentDecode(u.Fragment)
+	port := PortOrDefault(u.Port(), 443)
+	name := ShareName(u)
 	if name == "" {
 		name = fmt.Sprintf("VMess %s:%d", u.Hostname(), port)
 	}
-	cfg := defaultLinkConfig()
+	cfg := topology.NodeDefaults()
 	cfg.Protocol = "VMESS"
 	cfg.Server = u.Hostname()
 	cfg.ServerPort = port
 	cfg.UUID = u.User.Username()
 	cfg.Security = firstNonEmpty(q.Get("encryption"), "auto")
-	cfg.Transport = NormalizeTransport(firstNonEmpty(q.Get("type"), q.Get("net"), q.Get("network"), "tcp"))
-	cfg.TransportPath = q.Get("path")
-	cfg.WsEarlyData, _ = strconv.Atoi(q.Get("ed"))
-	if cfg.WsEarlyData < 0 {
-		cfg.WsEarlyData = 0
-	}
-	cfg.WsEarlyDataHeader = q.Get("eh")
-	if cfg.WsEarlyData > 0 && !q.Has("eh") {
-		cfg.WsEarlyDataHeader = "Sec-WebSocket-Protocol"
-	}
-	cfg.TransportHost = q.Get("host")
-	cfg.GrpcServiceName = firstNonEmpty(q.Get("serviceName"), q.Get("service_name"))
-	cfg.XhttpMode = q.Get("mode")
-	cfg.XhttpExtra = q.Get("extra")
+	readLinkTransport(&cfg, q)
 	isReality := strings.EqualFold(q.Get("security"), "reality") || strings.EqualFold(q.Get("tls"), "reality")
-	cfg.TlsEnabled = isReality || strings.EqualFold(q.Get("tls"), "tls") || isTruthy(q.Get("tls")) || strings.EqualFold(q.Get("security"), "tls")
+	cfg.TlsEnabled = isReality || strings.EqualFold(q.Get("tls"), "tls") || IsTruthy(q.Get("tls")) || strings.EqualFold(q.Get("security"), "tls")
 	cfg.Sni = q.Get("sni")
-	cfg.Alpn = splitCSV(q.Get("alpn"))
+	cfg.Alpn = SplitCSV(q.Get("alpn"))
 	cfg.UtlsFingerprint = firstNonEmpty(q.Get("fp"), q.Get("fingerprint"))
 	if isReality {
 		cfg.RealityEnabled = true
@@ -219,7 +234,7 @@ func parseShadowsocks(line string) (*ParsedProxy, bool) {
 	rest := strings.TrimSpace(line[len("ss://"):])
 	name := ""
 	if idx := strings.IndexByte(rest, '#'); idx >= 0 {
-		name = percentDecode(rest[idx+1:])
+		name = PercentDecode(rest[idx+1:])
 		rest = rest[:idx]
 	}
 	rawQuery := ""
@@ -234,7 +249,7 @@ func parseShadowsocks(line string) (*ParsedProxy, bool) {
 		userPart := rest[:at]
 		hostPort := strings.TrimSuffix(rest[at+1:], "/")
 		if !strings.Contains(userPart, ":") {
-			if dec, err := decodeBase64Flexible(userPart); err == nil {
+			if dec, err := DecodeBase64(userPart); err == nil {
 				userPart = dec
 			}
 		} else {
@@ -247,17 +262,17 @@ func parseShadowsocks(line string) (*ParsedProxy, bool) {
 			return nil, false
 		}
 		method, password = m, p
-		h, pStr, err := splitHostPort(hostPort)
+		h, pStr, err := SplitHostPort(hostPort)
 		if err != nil {
 			return nil, false
 		}
 		host = h
-		port = parsePortOrDefault(pStr, 0)
+		port = PortOrDefault(pStr, 0)
 		if port == 0 {
 			return nil, false
 		}
 	} else {
-		dec, err := decodeBase64Flexible(rest)
+		dec, err := DecodeBase64(rest)
 		if err != nil {
 			return nil, false
 		}
@@ -270,12 +285,12 @@ func parseShadowsocks(line string) (*ParsedProxy, bool) {
 			return nil, false
 		}
 		method, password = m, p
-		h, pStr, err := splitHostPort(dec[at+1:])
+		h, pStr, err := SplitHostPort(dec[at+1:])
 		if err != nil {
 			return nil, false
 		}
 		host = h
-		port = parsePortOrDefault(pStr, 0)
+		port = PortOrDefault(pStr, 0)
 		if port == 0 {
 			return nil, false
 		}
@@ -296,7 +311,7 @@ func parseShadowsocks(line string) (*ParsedProxy, bool) {
 	if pluginStr != "" {
 		plugin, pluginOpts, _ = strings.Cut(pluginStr, ";")
 	}
-	cfg := defaultLinkConfig()
+	cfg := topology.NodeDefaults()
 	cfg.Protocol = "SHADOWSOCKS"
 	cfg.Server = host
 	cfg.ServerPort = port
@@ -316,36 +331,23 @@ func parseTrojan(line string) (*ParsedProxy, bool) {
 	if p, ok := u.User.Password(); ok && p != "" {
 		pass = pass + ":" + p
 	}
-	port := parsePortOrDefault(u.Port(), 443)
+	port := PortOrDefault(u.Port(), 443)
 	q := u.Query()
-	name := percentDecode(u.Fragment)
+	name := ShareName(u)
 	if name == "" {
 		name = fmt.Sprintf("Trojan %s:%d", u.Hostname(), port)
 	}
-	cfg := defaultLinkConfig()
+	cfg := topology.NodeDefaults()
 	cfg.Protocol = "TROJAN"
 	cfg.Server = u.Hostname()
 	cfg.ServerPort = port
 	cfg.Password = pass
 	cfg.TlsEnabled = true
 	cfg.Sni = firstNonEmpty(q.Get("sni"), q.Get("peer"))
-	cfg.Alpn = splitCSV(q.Get("alpn"))
+	cfg.Alpn = SplitCSV(q.Get("alpn"))
 	cfg.AllowInsecure = resolveAllowInsecure(q.Get("allowInsecure"), q.Get("insecure"), q.Get("allow_insecure"), q.Get("skip-cert-verify"))
 	cfg.UtlsFingerprint = firstNonEmpty(q.Get("fp"), q.Get("fingerprint"))
-	cfg.Transport = NormalizeTransport(firstNonEmpty(q.Get("type"), q.Get("net"), q.Get("network"), "tcp"))
-	cfg.TransportPath = q.Get("path")
-	cfg.WsEarlyData, _ = strconv.Atoi(q.Get("ed"))
-	if cfg.WsEarlyData < 0 {
-		cfg.WsEarlyData = 0
-	}
-	cfg.WsEarlyDataHeader = q.Get("eh")
-	if cfg.WsEarlyData > 0 && !q.Has("eh") {
-		cfg.WsEarlyDataHeader = "Sec-WebSocket-Protocol"
-	}
-	cfg.TransportHost = q.Get("host")
-	cfg.GrpcServiceName = firstNonEmpty(q.Get("serviceName"), q.Get("service_name"))
-	cfg.XhttpMode = q.Get("mode")
-	cfg.XhttpExtra = q.Get("extra")
+	readLinkTransport(&cfg, q)
 	if strings.EqualFold(q.Get("security"), "reality") {
 		cfg.RealityEnabled = true
 		cfg.RealityPublicKey = q.Get("pbk")
@@ -410,24 +412,24 @@ func parseHysteria2(line string) (*ParsedProxy, bool) {
 			pass = pass + ":" + p
 		}
 	}
-	port := parsePortOrDefault(u.Port(), 443)
+	port := PortOrDefault(u.Port(), 443)
 	q := u.Query()
-	name := percentDecode(u.Fragment)
+	name := ShareName(u)
 	if name == "" {
 		name = fmt.Sprintf("HY2 %s:%d", u.Hostname(), port)
 	}
-	cfg := defaultLinkConfig()
+	cfg := topology.NodeDefaults()
 	cfg.Protocol = "HYSTERIA2"
 	cfg.Server = u.Hostname()
 	cfg.ServerPort = port
 	cfg.Password = pass
 	cfg.ServerPorts = ports
-	cfg.Alpn = splitCSV(q.Get("alpn"))
+	cfg.Alpn = SplitCSV(q.Get("alpn"))
 	if strings.HasPrefix(u.Scheme, "hysteria2+realm") {
 		scheme := "https"
 		if strings.HasSuffix(u.Scheme, "+http") {
 			scheme = "http"
-			cfg.ServerPort = parsePortOrDefault(u.Port(), 80)
+			cfg.ServerPort = PortOrDefault(u.Port(), 80)
 		}
 		cfg.RealmUrl = scheme + "://" + u.Host
 		cfg.RealmId = strings.TrimPrefix(u.Path, "/")
@@ -461,7 +463,7 @@ func parseHysteria2(line string) (*ParsedProxy, bool) {
 	cfg.UpMbps = parseMbps(firstNonEmpty(q.Get("upmbps"), q.Get("up")))
 	cfg.DownMbps = parseMbps(firstNonEmpty(q.Get("downmbps"), q.Get("down")))
 	if mp := firstNonEmpty(q.Get("mport"), q.Get("ports")); mp != "" {
-		cfg.ServerPorts = splitCSV(mp)
+		cfg.ServerPorts = SplitCSV(mp)
 	}
 	cfg.HopInterval = firstNonEmpty(q.Get("hop-interval"), q.Get("hop_interval"))
 	return &ParsedProxy{Name: name, Config: cfg}, true
@@ -476,24 +478,24 @@ func parseHysteria(line string) (*ParsedProxy, bool) {
 	if err != nil || u.Hostname() == "" {
 		return nil, false
 	}
-	port := parsePortOrDefault(u.Port(), 443)
+	port := PortOrDefault(u.Port(), 443)
 	q := u.Query()
 	auth := firstNonEmpty(q.Get("auth"), q.Get("auth_str"), q.Get("password"))
 	if auth == "" && u.User != nil {
 		auth = u.User.Username()
 	}
-	name := percentDecode(u.Fragment)
+	name := ShareName(u)
 	if name == "" {
 		name = fmt.Sprintf("HY1 %s:%d", u.Hostname(), port)
 	}
-	cfg := defaultLinkConfig()
+	cfg := topology.NodeDefaults()
 	cfg.Protocol = "HYSTERIA"
 	cfg.Server = u.Hostname()
 	cfg.ServerPort = port
 	cfg.Password = auth
 	cfg.TlsEnabled = true
 	cfg.Sni = firstNonEmpty(q.Get("peer"), q.Get("sni"))
-	cfg.Alpn = splitCSV(q.Get("alpn"))
+	cfg.Alpn = SplitCSV(q.Get("alpn"))
 	cfg.AllowInsecure = resolveAllowInsecure(q.Get("insecure"), q.Get("allowInsecure"), q.Get("allow_insecure"), q.Get("skip-cert-verify"))
 	cfg.ObfsType = q.Get("obfs")
 	cfg.ObfsPassword = firstNonEmpty(q.Get("obfsParam"), q.Get("obfs-password"))
@@ -506,7 +508,7 @@ func parseHysteria(line string) (*ParsedProxy, bool) {
 		cfg.DownMbps = 100
 	}
 	if mp := firstNonEmpty(q.Get("mport"), q.Get("ports")); mp != "" {
-		cfg.ServerPorts = splitCSV(mp)
+		cfg.ServerPorts = SplitCSV(mp)
 	}
 	cfg.HopInterval = firstNonEmpty(q.Get("hop-interval"), q.Get("hop_interval"))
 	return &ParsedProxy{Name: name, Config: cfg}, true
@@ -524,20 +526,20 @@ func parseAnyTLS(line string) (*ParsedProxy, bool) {
 			pass = pass + ":" + p
 		}
 	}
-	port := parsePortOrDefault(u.Port(), 443)
+	port := PortOrDefault(u.Port(), 443)
 	q := u.Query()
-	name := percentDecode(u.Fragment)
+	name := ShareName(u)
 	if name == "" {
 		name = fmt.Sprintf("AnyTLS %s:%d", u.Hostname(), port)
 	}
-	cfg := defaultLinkConfig()
+	cfg := topology.NodeDefaults()
 	cfg.Protocol = "ANYTLS"
 	cfg.Server = u.Hostname()
 	cfg.ServerPort = port
 	cfg.Password = pass
 	cfg.TlsEnabled = true
 	cfg.Sni = firstNonEmpty(q.Get("sni"), q.Get("peer"))
-	cfg.Alpn = splitCSV(q.Get("alpn"))
+	cfg.Alpn = SplitCSV(q.Get("alpn"))
 	cfg.AllowInsecure = resolveAllowInsecure(q.Get("insecure"), q.Get("allowInsecure"), q.Get("allow_insecure"), q.Get("skip-cert-verify"))
 	cfg.UtlsFingerprint = firstNonEmpty(q.Get("fp"), q.Get("fingerprint"))
 	cfg.IdleSessionCheckInterval = firstNonEmpty(q.Get("idle_session_check_interval"), q.Get("idle-session-check-interval"))
@@ -558,13 +560,13 @@ func parseTuic(line string) (*ParsedProxy, bool) {
 	}
 	uuid := u.User.Username()
 	pass, _ := u.User.Password()
-	port := parsePortOrDefault(u.Port(), 443)
+	port := PortOrDefault(u.Port(), 443)
 	q := u.Query()
-	name := percentDecode(u.Fragment)
+	name := ShareName(u)
 	if name == "" {
 		name = fmt.Sprintf("TUIC %s:%d", u.Hostname(), port)
 	}
-	cfg := defaultLinkConfig()
+	cfg := topology.NodeDefaults()
 	cfg.Protocol = "TUIC"
 	cfg.Server = u.Hostname()
 	cfg.ServerPort = port
@@ -572,15 +574,15 @@ func parseTuic(line string) (*ParsedProxy, bool) {
 	cfg.Password = pass
 	cfg.TlsEnabled = true
 	cfg.Sni = q.Get("sni")
-	cfg.Alpn = splitCSV(q.Get("alpn"))
+	cfg.Alpn = SplitCSV(q.Get("alpn"))
 	cfg.AllowInsecure = resolveAllowInsecure(q.Get("allow_insecure"), q.Get("insecure"), q.Get("allowInsecure"), q.Get("skip-cert-verify"))
 	cfg.CongestionControl = firstNonEmpty(q.Get("congestion_control"), "bbr")
 	cfg.UdpRelayMode = firstNonEmpty(q.Get("udp_relay_mode"), "native")
-	cfg.ZeroRttHandshake = isTruthy(q.Get("reduce_rtt"))
+	cfg.ZeroRttHandshake = IsTruthy(q.Get("reduce_rtt"))
 	return &ParsedProxy{Name: name, Config: cfg}, true
 }
 
-func decodeBase64BytesFlexible(raw string) ([]byte, error) {
+func DecodeBase64Bytes(raw string) ([]byte, error) {
 	s := strings.TrimSpace(raw)
 	s = strings.NewReplacer("\r", "", "\n", "", " ", "").Replace(s)
 	if m := len(s) % 4; m != 0 {
@@ -599,12 +601,12 @@ func decodeBase64BytesFlexible(raw string) ([]byte, error) {
 	return base64.RawURLEncoding.DecodeString(sNoPad)
 }
 
-func decodeBase64Flexible(raw string) (string, error) {
-	b, err := decodeBase64BytesFlexible(raw)
+func DecodeBase64(raw string) (string, error) {
+	b, err := DecodeBase64Bytes(raw)
 	return string(b), err
 }
 
-func percentDecode(s string) string {
+func PercentDecode(s string) string {
 	if s == "" {
 		return ""
 	}
@@ -617,7 +619,7 @@ func percentDecode(s string) string {
 	return strings.TrimSpace(s)
 }
 
-func isTruthy(v string) bool {
+func IsTruthy(v string) bool {
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "1", "true", "yes", "on":
 		return true
@@ -644,14 +646,14 @@ func resolveAllowInsecure(values ...string) bool {
 	return sawTrue
 }
 
-func parsePortOrDefault(raw string, def int) int {
+func PortOrDefault(raw string, def int) int {
 	if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n > 0 && n <= 65535 {
 		return n
 	}
 	return def
 }
 
-func splitHostPort(hp string) (string, string, error) {
+func SplitHostPort(hp string) (string, string, error) {
 	if strings.HasPrefix(hp, "[") {
 		return net.SplitHostPort(hp)
 	}
@@ -675,7 +677,7 @@ func linkJSONValue(v any) string {
 	return string(raw)
 }
 
-func linkFlow(f string) string {
+func NormalizeLinkFlow(f string) string {
 	f = strings.TrimSpace(f)
 	if strings.HasPrefix(f, "xtls-rprx-vision") {
 		return "xtls-rprx-vision"

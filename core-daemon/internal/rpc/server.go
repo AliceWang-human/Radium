@@ -849,6 +849,9 @@ func (s *Server) accumulateProfileTrafficForGen(profileID, txDelta, rxDelta int6
 	if s.profileResetGen != expectedProfileGen {
 		return
 	}
+	if s.traffic != nil && profileID > 0 {
+		profileID = s.traffic.CurrentNode(profileID)
+	}
 	if s.pendingProfileTraffic == nil {
 		s.pendingProfileTraffic = make(map[int64][2]int64)
 	}
@@ -914,13 +917,33 @@ func (s *Server) commitSubscription(commit func() error, remap map[int64]int64) 
 	if err := commit(); err != nil {
 		return err
 	}
-	if s.traffic != nil && len(remap) != 0 {
+	s.remapTrafficLocked(remap)
+	return nil
+}
+
+// Caller holds trafficMu. Pending per-profile samples and daily totals must
+// be redirected at the same point, only after the store commit succeeds.
+func (s *Server) remapTrafficLocked(remap map[int64]int64) {
+	if len(remap) == 0 {
+		return
+	}
+	if len(s.pendingProfileTraffic) > 0 {
+		pending := make(map[int64][2]int64, len(s.pendingProfileTraffic))
+		for id, pair := range s.pendingProfileTraffic {
+			if next := remap[id]; next > 0 {
+				id = next
+			}
+			total := pending[id]
+			pending[id] = [2]int64{total[0] + pair[0], total[1] + pair[1]}
+		}
+		s.pendingProfileTraffic = pending
+	}
+	if s.traffic != nil {
 		s.traffic.RemapNodes(remap)
 		if err := s.traffic.Flush(); err != nil {
 			s.engine.LogHub().AppendSystem(3, "failed to persist remapped node traffic: "+err.Error())
 		}
 	}
-	return nil
 }
 
 func (s *Server) resetTrafficAll(resetAppHistory, resetProfileCounters bool) error {
@@ -4179,16 +4202,22 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 		return snap, nil
 
 	case "profiles/clearLatencies":
-		var p struct {
-			GroupID int64 `json:"groupId"`
+		groupID, err := s.parseScopedGroupParam(rawParams)
+		if err != nil {
+			return nil, err
 		}
-		_ = json.Unmarshal(rawParams, &p)
-		if err := s.store.ClearGroupLatencies(p.GroupID); err != nil {
+		if err := s.store.ClearGroupLatencies(groupID); err != nil {
 			return nil, err
 		}
 		return s.stateSnapshot(), nil
 
 	case "profiles/resetTraffic":
+		if len(rawParams) > 0 {
+			var params map[string]json.RawMessage
+			if err := json.Unmarshal(rawParams, &params); err != nil || params == nil || len(params) != 0 {
+				return nil, errors.New("unexpected profile traffic reset scope")
+			}
+		}
 		if err := s.resetTrafficAll(false, true); err != nil {
 			return nil, err
 		}
@@ -4207,11 +4236,15 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 		return model.TrafficStatsResponse{Range: "day"}, nil
 
 	case "traffic/reset":
-		var p struct {
-			IncludeProfiles bool `json:"includeProfiles"`
+		// Older clients send {} for history only. A malformed or unknown scope
+		// must never turn into a successful destructive default.
+		var params map[string]*bool
+		if err := json.Unmarshal(rawParams, &params); err != nil || params == nil || len(params) > 1 ||
+			(len(params) == 1 && params["includeProfiles"] == nil) {
+			return nil, errors.New("invalid traffic reset scope")
 		}
-		_ = json.Unmarshal(rawParams, &p)
-		if err := s.resetTrafficAll(true, p.IncludeProfiles); err != nil {
+		include := params["includeProfiles"]
+		if err := s.resetTrafficAll(true, include != nil && *include); err != nil {
 			return nil, err
 		}
 		if s.traffic != nil {
@@ -4307,10 +4340,16 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 			IDs      []int64 `json:"profileIds"`
 			Run      string  `json:"run"`
 			Revision *uint64 `json:"revision"`
-			GroupID  int64   `json:"groupId"`
 		}
 		if err := json.Unmarshal(rawParams, &p); err != nil {
 			return nil, err
+		}
+		groupID, err := s.parseScopedGroupParam(rawParams)
+		if err != nil {
+			return nil, err
+		}
+		if groupID == 0 && p.Revision == nil {
+			return nil, store.ErrStagedRevisionConflict
 		}
 		var removed int
 		var undo *store.Undo
@@ -4321,7 +4360,7 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 			if p.Revision != nil && staged.StageRevision() != *p.Revision {
 				return false, store.ErrStagedRevisionConflict
 			}
-			removed, err = staged.DeleteTimedOutProfiles(p.GroupID, p.IDs, p.Run)
+			removed, err = staged.DeleteTimedOutProfiles(groupID, p.IDs, p.Run)
 			if err == nil {
 				undo = staged.UndoFor("timeouts")
 			}
@@ -4374,17 +4413,14 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 			}
 			return changedRuntime || staged.Settings().SelectedProfileId != prevSel || staged.Settings().PolicyGroupsEnabled, nil
 		})
+		if dedupErr == nil && len(remapped) > 0 {
+			s.trafficMu.Lock()
+			s.remapTrafficLocked(remapped)
+			s.trafficMu.Unlock()
+		}
 		s.opMu.Unlock()
 		if dedupErr != nil {
 			return nil, dedupErr
-		}
-		if len(remapped) > 0 && s.traffic != nil {
-			s.trafficMu.Lock()
-			s.traffic.RemapNodes(remapped)
-			if err := s.traffic.Flush(); err != nil {
-				s.engine.LogHub().AppendSystem(3, "failed to persist remapped deduplicated node traffic: "+err.Error())
-			}
-			s.trafficMu.Unlock()
 		}
 		snap := s.stateSnapshot()
 		s.broadcast("event/stateSync", snap)
@@ -5600,7 +5636,7 @@ func (s *Server) handleSyncPush(confirm string) (any, error) {
 	var etag string
 	prevRaw, dlErr := cloudsync.DownloadRaw(ctx, &st, s.activeProxyDialer(), &etag)
 	if dlErr != nil {
-		if confirm != "" {
+		if confirm != "" && errors.Is(dlErr, cloudsync.ErrRemoteNotFound) {
 			return nil, cloudsync.ErrRemoteConflict
 		}
 		if !errors.Is(dlErr, cloudsync.ErrRemoteNotFound) {
@@ -5658,8 +5694,13 @@ func (s *Server) handleSyncPush(confirm string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if runtime.GOOS == "darwin" && (len(encoded) > backupMaxFile || !s.store.StageCurrent(view)) {
-		return nil, errBackupStale
+	if runtime.GOOS == "darwin" {
+		if len(encoded) > backupMaxFile {
+			return nil, errBackupSize
+		}
+		if !s.store.StageCurrent(view) {
+			return nil, errBackupStale
+		}
 	}
 	if err := cloudsync.UploadRaw(ctx, &st, s.activeProxyDialer(), encoded, etag); err != nil {
 		return nil, err
@@ -5736,10 +5777,6 @@ func (s *Server) handleSyncPull() (any, error) {
 
 func (s *Server) importSubscriptionURL(rawURL, customName string) (any, error) {
 	return s.importSubscriptionURLWithOptions(rawURL, customName, "NODES_ONLY", "", true, 24)
-}
-
-func (s *Server) importSubscriptionURLWithMode(rawURL, customName, importMode string) (any, error) {
-	return s.importSubscriptionURLWithOptions(rawURL, customName, importMode, "", true, 24)
 }
 
 func normalizeImportMode(raw string) string {
@@ -5820,7 +5857,7 @@ func (s *Server) addSubscription(
 		ImportMode:    mode,
 	}
 
-	if mode == "FULL_CONFIG" {
+	if mode == "FULL_CONFIG" || res.HasProviders {
 		applyCtx, applyCancel := context.WithTimeout(context.Background(), 20*time.Second)
 		count, pgCount, ruleCount, warnings, handled, fErr := s.applyFullSubscriptionWithPublisher(applyCtx, &grp, res.RawBody, proxyPort, false, nil, nil, confirmed)
 		applyCancel()
@@ -6003,7 +6040,7 @@ func (s *Server) refreshConfirmedSubscription(grp model.ProxyGroup, automatic bo
 		return nil
 	}
 
-	if isFullMode {
+	if isFullMode || res.HasProviders {
 		applyCtx, applyCancel := context.WithTimeout(context.Background(), 20*time.Second)
 		count, pgCount, ruleCount, warnings, handled, fErr := s.applyFullSubscriptionWithPublisher(
 			applyCtx,

@@ -2,6 +2,8 @@
 
 Radium 修改部分 © 2026 Radium contributors。2026 年 12 月 23 日，基于 Barium v1.0.8 和 Radium Build 14 整理首版源码。桌面外壳、后台交接和更新安装流程由 Rust 实现，保留 React 界面、Go 网络核心与上游修改。首版独立更新源、分语言日志及更新界面见 rust-desktop/UPDATES.md。
 
+Radium v1.0.3 调整了多来源订阅刷新、策略组与节点列表、测速范围、流量统计、分享链接、WebDAV 和更新日志显示。详见 [v1.0.3 更新日志](docs/releases/v1.0.3.md)。
+
 Radium v1.0.2 整合了订阅与手动分组、测速清理、策略组与规则保存、备份恢复、WebDAV 同步和连接状态等改动，更新了 macOS 图标与软件更新页动效。详见 [v1.0.2 更新日志](docs/releases/v1.0.2.md)。
 
 项目按 GPL-3.0-or-later 提供。请保留 LICENSE 和 NOTICE。当前图标来源、历史图稿许可及品牌说明见 rust-desktop/icons/SOURCE.md（安装包内为 icon-source.md）。第三方组件各自的声明见 THIRD_PARTY_NOTICES.txt。以下历史记录中的 Electron 和旧版图标指原 Barium。

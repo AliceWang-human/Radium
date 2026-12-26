@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hacrubin/hacbox/core-shared/internal/conntrack"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/common/dialer"
@@ -66,19 +67,19 @@ var (
 
 type Outbound struct {
 	outbound.Adapter
-	ctx           context.Context
-	logger        logger.ContextLogger
-	dnsRouter     adapter.DNSRouter
-	queryOpts     adapter.DNSQueryOptions
-	serverAddr    M.Socksaddr
-	serverHost    string
-	authHeader    string
-	transport     http.RoundTripper
-	closeIdleFn   func()
-	closeAllFn    func() error
-	streamMu      sync.Mutex
-	streams       int
-	closeIdle     bool
+	ctx         context.Context
+	logger      logger.ContextLogger
+	dnsRouter   adapter.DNSRouter
+	queryOpts   adapter.DNSQueryOptions
+	serverAddr  M.Socksaddr
+	serverHost  string
+	authHeader  string
+	transport   http.RoundTripper
+	closeIdleFn func()
+	closeAllFn  func() error
+	streamMu    sync.Mutex
+	streams     int
+	closeIdle   bool
 }
 
 func NewOutbound(ctx context.Context, _ adapter.Router, logger log.ContextLogger, tag string, options OutboundOptions) (adapter.Outbound, error) {
@@ -149,8 +150,8 @@ func NewOutbound(ctx context.Context, _ adapter.Router, logger log.ContextLogger
 			return nil, err
 		}
 	} else {
-		tracker := newConnTracker()
-		tlsDialer := sTLS.NewDialer(&trackingDialer{Dialer: outboundDialer, tracker: tracker}, tlsConfig)
+		tracker := conntrack.New(outboundDialer)
+		tlsDialer := sTLS.NewDialer(tracker, tlsConfig)
 		h2Tr := &http2.Transport{
 			ReadIdleTimeout:    30 * time.Second,
 			PingTimeout:        15 * time.Second,
@@ -163,8 +164,7 @@ func NewOutbound(ctx context.Context, _ adapter.Router, logger log.ContextLogger
 		closeIdleFn = h2Tr.CloseIdleConnections
 		closeAllFn = func() error {
 			h2Tr.CloseIdleConnections()
-			tracker.closeAll(true)
-			return nil
+			return tracker.Close()
 		}
 	}
 
@@ -562,77 +562,4 @@ func padIPTo16(addr netip.Addr) (out [16]byte) {
 	v4 := addr.As4()
 	copy(out[12:16], v4[:])
 	return out
-}
-
-type connTracker struct {
-	mu     sync.Mutex
-	closed bool
-	conns  map[*trackedConn]struct{}
-}
-
-func newConnTracker() *connTracker {
-	return &connTracker{conns: make(map[*trackedConn]struct{})}
-}
-
-func (t *connTracker) track(raw net.Conn) (net.Conn, error) {
-	t.mu.Lock()
-	if t.closed {
-		t.mu.Unlock()
-		_ = raw.Close()
-		return nil, net.ErrClosed
-	}
-	tc := &trackedConn{Conn: raw, tracker: t}
-	t.conns[tc] = struct{}{}
-	t.mu.Unlock()
-	return tc, nil
-}
-
-func (t *connTracker) closeAll(permanent bool) {
-	t.mu.Lock()
-	if permanent {
-		t.closed = true
-	}
-	conns := make([]*trackedConn, 0, len(t.conns))
-	for c := range t.conns {
-		conns = append(conns, c)
-	}
-	clear(t.conns)
-	t.mu.Unlock()
-	for _, c := range conns {
-		_ = c.Conn.Close()
-	}
-}
-
-type trackedConn struct {
-	net.Conn
-	tracker   *connTracker
-	closeOnce sync.Once
-}
-
-func (c *trackedConn) Close() error {
-	var err error
-	c.closeOnce.Do(func() {
-		c.tracker.mu.Lock()
-		delete(c.tracker.conns, c)
-		c.tracker.mu.Unlock()
-		err = c.Conn.Close()
-	})
-	return err
-}
-
-func (c *trackedConn) Upstream() any {
-	return c.Conn
-}
-
-type trackingDialer struct {
-	N.Dialer
-	tracker *connTracker
-}
-
-func (d *trackingDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
-	conn, err := d.Dialer.DialContext(ctx, network, destination)
-	if err != nil {
-		return nil, err
-	}
-	return d.tracker.track(conn)
 }

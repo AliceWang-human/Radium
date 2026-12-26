@@ -24,10 +24,13 @@ if (window.location.hash === '#tray') {
     })
     .catch(reportFailure)
 } else {
+  // Keep the host's startup message visible while WebKit loads the main
+  // chunk. A null fallback would erase it before the first page can paint.
+  const label = root.querySelector('.startup')?.textContent
   const App = React.lazy(() => import('./App'))
   ReactDOM.createRoot(root).render(
     <React.StrictMode>
-      <Suspense fallback={null}>
+      <Suspense fallback={label ? <div className="startup" role="status">{label}</div> : null}>
         <App />
       </Suspense>
     </React.StrictMode>

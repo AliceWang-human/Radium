@@ -4,7 +4,7 @@
   <p><strong>按应用和网站分流的开源 macOS 代理客户端</strong></p>
   <p>
     <a href="docs/index.md"><img src="docs/badges/website.svg" alt="Website · Radium" height="20"></a>
-    <a href="https://github.com/AliceWang-human/Radium/releases/latest"><img src="docs/badges/release.svg" alt="Radium · v1.0.2" height="20"></a>
+    <a href="https://github.com/AliceWang-human/Radium/releases/latest"><img src="docs/badges/release.svg" alt="Radium · v1.0.3" height="20"></a>
     <a href="#开始使用"><img src="docs/badges/platform.svg" alt="Platform · macOS 14" height="20"></a>
     <a href="https://github.com/SagerNet/sing-box"><img src="docs/badges/core.svg" alt="Core · sing-box" height="20"></a>
     <a href="#云端同步"><img src="docs/badges/cloud.svg" alt="Cloud · WebDAV" height="20"></a>
@@ -12,12 +12,12 @@
   </p>
   <p><strong>简体中文</strong> &nbsp;|&nbsp; <a href="README.en.md">English</a> &nbsp;|&nbsp; <a href="docs/index.md">项目主页</a></p>
   <p>
-    <a href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.2/Radium-v1.0.2-macos-arm64.dmg"><img src="docs/badges/download-zh.svg" width="278" alt="下载 Radium · Apple 芯片 Mac (DMG)"></a>
+    <a href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.3/Radium-v1.0.3-macos-arm64.dmg"><img src="docs/badges/download-zh.svg" width="278" alt="下载 Radium · Apple 芯片 Mac (DMG)"></a>
   </p>
   <p>
-    <a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.2">v1.0.2 正式版</a> &nbsp;|&nbsp;
-    <a href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.2/SHA256SUMS">SHA-256</a> &nbsp;|&nbsp;
-    <a href="docs/releases/v1.0.2.md#简体中文">更新日志</a>
+    <a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.3">v1.0.3 正式版</a> &nbsp;|&nbsp;
+    <a href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.3/SHA256SUMS">SHA-256</a> &nbsp;|&nbsp;
+    <a href="docs/releases/v1.0.3.md#简体中文">更新日志</a>
   </p>
 </div>
 
@@ -25,20 +25,31 @@
 
 看视频走直连，Git 拉代码走代理，访达照常访问家里的 NAS。在 Radium 里把这些选择存成一套路由方案，切换节点时仍能沿用。想知道某个请求走了哪条线路，打开「活跃连接」就能看到应用、出站和命中的规则。
 
-## v1.0.2 有哪些变化？
+## v1.0.3 有哪些变化？
 
-- **刷新订阅时保留自己的设置。** 手动导入的节点存入本地分组。刷新完整订阅时，Radium 会保留你新建的本地策略组。批量更新时能看到每组进度，失败的组可以单独重试。
-- **测速中断后接着测。** 已完成的结果会保留，点「重试未完成项」即可继续。清理前可以逐个核对本次明确超时的节点，误删后可撤销一次。
-- **换 Mac 时带上自定义规则。** 加密备份可附带最多 8 MiB 的自定义规则文件，恢复前会列出缺失项。WebDAV 同步发现云端有改动时，会先让你比较两边的配置。
-- **从程序坞查看连接状态。** 蓝色 R 图标的圆角外侧透明。代理核心运行时，程序坞图标右下角会亮起绿点。软件更新页的高光会沿 R 的笔画扫过，未连接时也能看到。
+- **刷新不完整时保留旧订阅。** 刷新已有订阅时，只要有一个子来源下载失败，Radium 就会保留上次的完整配置。首次仅导入节点时，可以先用成功导入的部分。
+- **在同一页查看策略组和节点。** 在「代理节点」切换「策略组」与「节点列表」，当前出站保持不变。不同订阅里即使有同名策略组，也能分别查看各自的成员。
+- **只测筛选出来的节点。** 搜索后再批量测速或重试，范围跟随当前筛选。没有测出结果的节点显示为 `--`，清理前可以核对本次明确超时的可见节点。
+- **自己选择清空哪些流量记录。** 想从今天重新看图表，可以单独清空历史记录，保留每个节点的累计用量。也可以只重置节点累计流量，或同时清空两者。
 
-[完整更新日志](docs/releases/v1.0.2.md#简体中文) · [从旧版升级](#从旧版升级) · [使用手册](RADIUM.md)
+[完整更新日志](docs/releases/v1.0.3.md#简体中文) · [从旧版升级](#从旧版升级) · [使用手册](RADIUM.md)
 
-![路由方案中的规则顺序、应用匹配与出站选择](docs/images/routing.png)
+![Radium v1.0.3 的策略组视图，工作和影音分别选择不同节点](docs/images/groups-zh.png)
 
-_截图取自 macOS 14 上的早期版本，使用虚构的演示节点。新版采用蓝色 R 图标。_
+<details>
+<summary>点开查看同一分组的节点列表</summary>
+
+![从策略组切换到节点列表，原有选择仍然保留](docs/images/servers-zh.png)
+
+在「代理节点」左上方点「节点列表」，可以按名称、地址或路径搜索。点「策略组」返回，当前出站保持不变。
+
+</details>
+
+_上图使用 v1.0.3 界面与虚构的节点、延迟数据。下文部分截图取自早期版本。_
 
 ## 开始使用
+
+**手动验包**　将 DMG 和标为「SHA-256」的 `SHA256SUMS` 下载到同一文件夹。在该目录的终端中运行 `shasum -a 256 -c SHA256SUMS`，确认安装包一行显示 `OK`。若校验失败，请先停止安装，核对两份文件的版本和来源。
 
 1. 打开 DMG，将 **Radium** 拖到系统的「应用程序」文件夹，从 `/Applications/Radium.app` 启动。先确认其他代理核心没有占用端口或接管系统网络。
 2. 在「订阅配置」添加订阅，或在「代理节点」导入链接。测速后选择一个节点。
@@ -46,11 +57,16 @@ _截图取自 macOS 14 上的早期版本，使用虚构的演示节点。新版
 
 ### 从旧版升级
 
-从 v1.0.1 升级，可在「工具 → 软件更新」检查更新。手动安装时，建议先在「订阅配置 → 完整配置」导出加密备份，断开代理并完全退出，再将新版拖到「应用程序」，选择「替换」。如果提示更新网络权限，从新安装的 Radium 进入设置重新授权。
+从 v1.0.2 或 v1.0.1 升级前，建议在「订阅配置 → 完整配置」导出加密备份，妥善保管密码。
+
+- **应用内更新**　在「工具 → 软件更新」检查更新，下载并校验后断开代理，点「安装并重启」。
+- **手动安装 DMG**　断开代理并完全退出 Radium，将新版拖到「应用程序」，选择「替换」。
+
+重新打开后，核对订阅、选中节点和路由方案。若提示网络授权失效，请在「工具 → 设置 → 系统网络权限」重新授权。
 
 **程序坞仍有旧白框？** 完全退出后，直接点程序坞原来的 Radium 图标打开一次即可。无需移除图标或清理缓存。
 
-使用版本号高于 1.0.2 的测试版时，请先看[迁移说明](RADIUM.md#从测试版迁移)。Barium 和 Radium 分开保存数据，两者默认都使用端口 17891。
+使用版本号高于 1.0.3 的测试版时，请先看[迁移说明](RADIUM.md#从测试版迁移)。Barium 和 Radium 分开保存数据，两者默认都使用端口 17891。
 
 ## 让不同应用和网站走不同线路
 
@@ -69,7 +85,7 @@ _截图取自 macOS 14 上的早期版本，使用虚构的演示节点。新版
 
 一个页面往往从多个域名加载内容。到「工具 → 活跃连接」搜索域名或进程，查看每条连接的实际出站、命中规则和传输量。用「分流到…」调整走向，再刷新页面，用新连接验证。
 
-在「工具 → 路由」可以按域名、IP、应用和规则集排列规则。将更具体的规则放在宽泛规则之前。节点测速只反映测速目标的情况。
+在「工具 → 路由」的[路由方案](docs/images/routing.png)里，可以按域名、IP、应用和规则集排列规则。将更具体的规则放在宽泛规则之前。节点测速只反映测速目标的情况。
 
 ### 窗口收起来，下载继续
 

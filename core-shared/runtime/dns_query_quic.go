@@ -6,8 +6,8 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
-	"net/url"
 	"sync"
 
 	mDNS "github.com/miekg/dns"
@@ -22,11 +22,7 @@ import (
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	sQUIC "github.com/sagernet/sing-quic"
-	"github.com/sagernet/sing/common"
-	"github.com/sagernet/sing/common/buf"
 	E "github.com/sagernet/sing/common/exceptions"
-	"github.com/sagernet/sing/common/logger"
-	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
 
@@ -36,12 +32,7 @@ func registerQueryAwareHTTP3(registry *dns.TransportRegistry) {
 
 type queryAwareHTTP3Transport struct {
 	dns.TransportAdapter
-	logger          logger.ContextLogger
-	dialer          N.Dialer
-	destination     *url.URL
-	headers         http.Header
-	serverAddr      M.Socksaddr
-	tlsConfig       tls.Config
+	*dohEndpoint
 	transportAccess sync.Mutex
 	transport       *http3.Transport
 }
@@ -52,55 +43,17 @@ func newQueryAwareHTTP3(
 	tag string,
 	options option.RemoteHTTPSDNSServerOptions,
 ) (adapter.DNSTransport, error) {
-	transportDialer, err := dns.NewRemoteDialer(ctx, options.RemoteDNSServerOptions)
+	e, err := newDoHEndpoint(ctx, logger, options)
 	if err != nil {
 		return nil, err
 	}
-	tlsOptions := common.PtrValueOrDefault(options.TLS)
-	tlsOptions.Enabled = true
-	tlsConfig, err := tls.NewClientWithOptions(tls.ClientOptions{
-		Context:        ctx,
-		Logger:         logger,
-		ServerAddress:  options.Server,
-		Options:        tlsOptions,
-		DomainResolver: options.DomainResolver,
-		DirectResolver: true,
-	})
-	if err != nil {
+	e.tlsConfig.SetNextProtos([]string{http3.NextProtoH3})
+	if _, err = e.tlsConfig.STDConfig(); err != nil {
 		return nil, err
-	}
-	tlsConfig.SetNextProtos([]string{http3.NextProtoH3})
-	if _, err = tlsConfig.STDConfig(); err != nil {
-		return nil, err
-	}
-	headers := options.Headers.Build()
-	host := headers.Get("Host")
-	if host != "" {
-		headers.Del("Host")
-	} else if tlsConfig.ServerName() != "" {
-		host = tlsConfig.ServerName()
-	} else {
-		host = options.Server
-	}
-	destinationURL, err := buildDoHDestinationURL(host, options.ServerPort, options.Path)
-	if err != nil {
-		return nil, err
-	}
-	serverAddr := options.DNSServerAddressOptions.Build()
-	if serverAddr.Port == 0 {
-		serverAddr.Port = 443
-	}
-	if !serverAddr.IsValid() {
-		return nil, E.New("invalid server address: ", serverAddr)
 	}
 	t := &queryAwareHTTP3Transport{
 		TransportAdapter: dns.NewTransportAdapterWithRemoteOptions(C.DNSTypeHTTP3, tag, options.RemoteDNSServerOptions),
-		logger:           logger,
-		dialer:           transportDialer,
-		destination:      &destinationURL,
-		headers:          headers,
-		serverAddr:       serverAddr,
-		tlsConfig:        tlsConfig,
+		dohEndpoint:      e,
 	}
 	t.transport = t.newTransport()
 	return t, nil
@@ -134,44 +87,55 @@ func (t *queryAwareHTTP3Transport) Start(stage adapter.StartStage, scope *adapte
 	if stage != adapter.StartStateStart {
 		return nil
 	}
-	scope.Add(func() error {
-		t.transportAccess.Lock()
-		defer t.transportAccess.Unlock()
-		return t.transport.Close()
-	})
+	scope.Add(t.close)
 	return dialer.InitializeDetour(t.dialer)
+}
+
+func (t *queryAwareHTTP3Transport) close() error {
+	t.transportAccess.Lock()
+	old := t.transport
+	t.transport = nil
+	t.transportAccess.Unlock()
+	if old == nil {
+		return nil
+	}
+	return old.Close()
 }
 
 func (t *queryAwareHTTP3Transport) Reset() {
 	t.transportAccess.Lock()
-	defer t.transportAccess.Unlock()
-	_ = t.transport.Close()
-	t.transport = t.newTransport()
+	old := t.transport
+	if old != nil {
+		t.transport = t.newTransport()
+	}
+	t.transportAccess.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
 }
 
 func (t *queryAwareHTTP3Transport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
+	t.transportAccess.Lock()
+	currentTransport := t.transport
+	t.transportAccess.Unlock()
+	if currentTransport == nil {
+		return nil, net.ErrClosed
+	}
 	exMessage := message.Copy()
 	exMessage.Id = 0
 	exMessage.Compress = true
-	requestBuffer := buf.NewSize(1 + message.Len())
-	rawMessage, err := exMessage.PackBuffer(requestBuffer.FreeBytes())
+	rawMessage, err := exMessage.Pack()
 	if err != nil {
-		requestBuffer.Release()
 		return nil, err
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, t.destination.String(), bytes.NewReader(rawMessage))
 	if err != nil {
-		requestBuffer.Release()
 		return nil, err
 	}
 	request.Header = t.headers.Clone()
 	request.Header.Set("Content-Type", transport.MimeType)
 	request.Header.Set("Accept", transport.MimeType)
-	t.transportAccess.Lock()
-	currentTransport := t.transport
-	t.transportAccess.Unlock()
 	response, err := currentTransport.RoundTrip(request)
-	requestBuffer.Release()
 	if err != nil {
 		return nil, err
 	}
@@ -179,26 +143,29 @@ func (t *queryAwareHTTP3Transport) Exchange(ctx context.Context, message *mDNS.M
 	if response.StatusCode != http.StatusOK {
 		return nil, E.New("unexpected status: ", response.Status)
 	}
-	var responseMessage mDNS.Msg
-	if response.ContentLength > 0 {
-		responseBuffer := buf.NewSize(int(response.ContentLength))
-		defer responseBuffer.Release()
-		_, err = responseBuffer.ReadFullFrom(response.Body, int(response.ContentLength))
-		if err != nil {
-			return nil, err
-		}
-		err = responseMessage.Unpack(responseBuffer.Bytes())
-	} else {
-		rawMessage, err = io.ReadAll(response.Body)
-		if err != nil {
-			return nil, err
-		}
-		err = responseMessage.Unpack(rawMessage)
+	return readDoH3Message(response.Body, response.ContentLength)
+}
+
+// A DNS wire message fits in 65535 bytes, with or without Content-Length.
+func readDoH3Message(body io.Reader, size int64) (*mDNS.Msg, error) {
+	if size > mDNS.MaxMsgSize {
+		return nil, E.New("DNS response exceeds message limit")
 	}
+	raw, err := io.ReadAll(io.LimitReader(body, mDNS.MaxMsgSize+1))
 	if err != nil {
 		return nil, err
 	}
-	return &responseMessage, nil
+	if len(raw) > mDNS.MaxMsgSize {
+		return nil, E.New("DNS response exceeds message limit")
+	}
+	if size >= 0 && int64(len(raw)) != size {
+		return nil, io.ErrUnexpectedEOF
+	}
+	var message mDNS.Msg
+	if err := message.Unpack(raw); err != nil {
+		return nil, err
+	}
+	return &message, nil
 }
 
 func (t *queryAwareHTTP3Transport) ExchangeAsync(ctx context.Context, message *mDNS.Msg, callback func(response *mDNS.Msg, err error)) {

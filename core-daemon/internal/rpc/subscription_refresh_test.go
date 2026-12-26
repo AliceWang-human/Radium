@@ -2824,3 +2824,52 @@ func TestR10ExplicitSuffixEditAndFixedGroupMemberDrift(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewNodesOnlyRefreshRejectsPartialProviders(t *testing.T) {
+	for _, state := range []string{"unavailable", "provider-partial", "parent-partial"} {
+		t.Run(state, func(t *testing.T) {
+			var updated atomic.Bool
+			child := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if updated.Load() && r.URL.Path == "/a" {
+					if state == "unavailable" {
+						w.WriteHeader(503)
+						return
+					}
+					if state == "provider-partial" {
+						w.WriteHeader(http.StatusPartialContent)
+					}
+				}
+				n := strings.TrimPrefix(r.URL.Path, "/")
+				_, _ = fmt.Fprintf(w, "proxies:\n  - {name: %s, type: socks5, server: %s.example, port: 1080}\n", n, n)
+			}))
+			defer child.Close()
+			parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if updated.Load() && state == "parent-partial" {
+					w.WriteHeader(http.StatusPartialContent)
+				}
+				_, _ = fmt.Fprintf(w, "proxy-providers:\n  a: {type: http, url: %s/a}\n  b: {type: http, url: %s/b}\n", child.URL, child.URL)
+			}))
+			defer parent.Close()
+			s := newTestRPCServer(t)
+			g, err := s.store.CreateGroup(model.ProxyGroup{Name: "test", Type: model.GroupSubscription, ImportMode: "NODES_ONLY", SubscriptionUrl: parent.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.refreshSubscriptionGroup(g); err != nil {
+				t.Fatal(err)
+			}
+			before := s.groupProfiles(g.ID)
+			if len(before) != 2 {
+				t.Fatalf("initial count %d", len(before))
+			}
+			updated.Store(true)
+			if _, err = s.refreshSubscriptionGroup(g); err == nil {
+				t.Error("published a partial response")
+			}
+			after := s.groupProfiles(g.ID)
+			if len(after) != 2 || after[0].ID != before[0].ID || after[1].ID != before[1].ID {
+				t.Errorf("lost original nodes, count %d", len(after))
+			}
+		})
+	}
+}

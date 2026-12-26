@@ -261,8 +261,9 @@ export const ProfilesPage: React.FC = () => {
   return (
     <PrismPageShell
       title={strings.navProfiles}
+      stackActions
       actions={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           {window.hacbox.macShare && <PrismPillButton size="sm" glyph="Folder" onClick={()=>setConfigOpen(true)}>
             {t('完整配置','完整設定','Full configuration')}
           </PrismPillButton>}

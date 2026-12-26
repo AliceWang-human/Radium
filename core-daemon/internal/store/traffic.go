@@ -159,6 +159,17 @@ func (s *TrafficStore) RemapNodes(remap map[int64]int64) {
 	}
 }
 
+// CurrentNode applies the same session-only redirect as Record to a late
+// per-profile sample. RemapNodes has already flattened previous redirects.
+func (s *TrafficStore) CurrentNode(id int64) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if next := s.redirects[id]; next > 0 {
+		return next
+	}
+	return id
+}
+
 func (s *TrafficStore) BeginSession() {
 	s.mu.Lock()
 	s.redirects = nil

@@ -156,13 +156,30 @@ func (s *Store) RecordRemoteBase(key, digest string) error {
 
 // Memory-only probe ownership. Loading an old backup cannot authorize cleanup.
 func (s *Store) BeginProbe(ids []int64, run string) {
+	if run == "" || len(ids) == 0 {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.probeRuns == nil {
-		s.probeRuns = map[int64]string{}
-	}
+	// A skipped or stale ID must not claim a future profile with that ID.
+	targets := make(map[int64]struct{}, min(len(ids), len(s.data.Profiles)))
 	for _, id := range ids {
-		s.probeRuns[id] = run
+		if id > 0 && id < s.data.NextProfileID {
+			targets[id] = struct{}{}
+		}
+	}
+	if s.probeRuns == nil {
+		s.probeRuns = make(map[int64]string, len(targets))
+	}
+	for i := range s.data.Profiles {
+		id := s.data.Profiles[i].ID
+		if _, ok := targets[id]; ok {
+			s.probeRuns[id] = run
+			delete(targets, id)
+			if len(targets) == 0 {
+				break
+			}
+		}
 	}
 }
 

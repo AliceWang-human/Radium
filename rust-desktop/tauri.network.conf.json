@@ -1,6 +1,6 @@
 {
   "productName": "Radium",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "identifier": "io.github.beargrandfather.boreallab.rust.network",
   "build": { "frontendDist": "ui/dist" },
   "app": {

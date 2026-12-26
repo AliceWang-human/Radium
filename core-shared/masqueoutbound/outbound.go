@@ -25,6 +25,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hacrubin/hacbox/core-shared/internal/quicutil"
+	"github.com/hacrubin/hacbox/core-shared/internal/session"
+
 	"github.com/sagernet/gvisor/pkg/buffer"
 	"github.com/sagernet/gvisor/pkg/tcpip"
 	"github.com/sagernet/gvisor/pkg/tcpip/adapters/gonet"
@@ -42,8 +45,6 @@ import (
 	"github.com/sagernet/sing-box/common/dialer"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
-	congestion_meta1 "github.com/sagernet/sing-quic/congestion_meta1"
-	congestion_meta2 "github.com/sagernet/sing-quic/congestion_meta2"
 	tun "github.com/sagernet/sing-tun"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/json/badoption"
@@ -90,7 +91,6 @@ var (
 
 type Outbound struct {
 	outbound.Adapter
-	ctx               context.Context
 	logger            logger.ContextLogger
 	dialer            N.Dialer
 	dnsRouter         adapter.DNSRouter
@@ -102,9 +102,7 @@ type Outbound struct {
 	localAddresses    []netip.Prefix
 	congestionControl string
 
-	mu      sync.Mutex
-	tunnel  *masqueTunnel
-	closed  bool
+	tunnels session.Shared[*masqueTunnel]
 }
 
 func NewOutbound(ctx context.Context, _ adapter.Router, logger log.ContextLogger, tag string, options OutboundOptions) (adapter.Outbound, error) {
@@ -174,7 +172,6 @@ func NewOutbound(ctx context.Context, _ adapter.Router, logger log.ContextLogger
 
 	return &Outbound{
 		Adapter:           outbound.NewAdapterWithDialerOptions(TypeMasque, tag, networks, options.DialerOptions),
-		ctx:               ctx,
 		logger:            logger,
 		dialer:            outboundDialer,
 		dnsRouter:         dnsRouter,
@@ -197,65 +194,16 @@ func (h *Outbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 }
 
 func (h *Outbound) Close() error {
-	h.mu.Lock()
-	h.closed = true
-	t := h.tunnel
-	h.tunnel = nil
-	h.mu.Unlock()
-	if t != nil {
-		t.close()
-	}
+	h.tunnels.Close()
 	return nil
 }
 
 func (h *Outbound) InterfaceUpdated(_ context.Context) {
-	h.mu.Lock()
-	t := h.tunnel
-	h.tunnel = nil
-	h.mu.Unlock()
-	if t != nil {
-		t.close()
-	}
+	h.tunnels.Reset()
 }
 
 func (h *Outbound) ensureTunnel(ctx context.Context) (*masqueTunnel, error) {
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		return nil, net.ErrClosed
-	}
-	if h.tunnel != nil && h.tunnel.active() {
-		t := h.tunnel
-		h.mu.Unlock()
-		return t, nil
-	}
-	old := h.tunnel
-	h.tunnel = nil
-	h.mu.Unlock()
-	if old != nil {
-		old.close()
-	}
-
-	t, err := h.dialTunnel(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		t.close()
-		return nil, net.ErrClosed
-	}
-	if h.tunnel != nil && h.tunnel.active() {
-		existing := h.tunnel
-		h.mu.Unlock()
-		t.close()
-		return existing, nil
-	}
-	h.tunnel = t
-	h.mu.Unlock()
-	return t, nil
+	return h.tunnels.Get(ctx, h.dialTunnel)
 }
 
 func (h *Outbound) dialTunnel(ctx context.Context) (*masqueTunnel, error) {
@@ -277,7 +225,7 @@ func (h *Outbound) dialTunnel(ctx context.Context) (*masqueTunnel, error) {
 		_ = rawConn.Close()
 		return nil, E.Cause(err, "masque: QUIC handshake")
 	}
-	applyCongestionControl(quicConn, h.congestionControl)
+	quicutil.SetCongestionControl(quicConn, h.congestionControl)
 
 	h3Tr := &http3.Transport{
 		EnableDatagrams: true,
@@ -306,6 +254,10 @@ func (h *Outbound) dialTunnel(ctx context.Context) (*masqueTunnel, error) {
 		return nil, E.Cause(err, "masque: open HTTP/3 request stream")
 	}
 
+	// OpenRequestStream observes ctx, but ReadResponse may block after
+	// the stream has opened. Wake it on an interface change or shutdown.
+	stop := context.AfterFunc(ctx, func() { _ = reqStream.SetDeadline(time.Now()) })
+	defer stop()
 	parsedURI, err := url.Parse(h.connectURI)
 	if err != nil {
 		_ = reqStream.Close()
@@ -484,12 +436,12 @@ func newMasqueTunnel(
 	go t.readCapsuleLoop()
 	go func() {
 		<-quicConn.Context().Done()
-		t.close()
+		t.Shutdown()
 	}()
 	return t, nil
 }
 
-func (t *masqueTunnel) active() bool {
+func (t *masqueTunnel) Alive() bool {
 	select {
 	case <-t.closed:
 		return false
@@ -500,7 +452,7 @@ func (t *masqueTunnel) active() bool {
 	}
 }
 
-func (t *masqueTunnel) close() {
+func (t *masqueTunnel) Shutdown() {
 	t.closeOnce.Do(func() {
 		close(t.closed)
 		if t.ipStack != nil {
@@ -523,7 +475,7 @@ func (t *masqueTunnel) readDatagramLoop() {
 }
 
 func (t *masqueTunnel) readCapsuleLoop() {
-	defer t.close()
+	defer t.Shutdown()
 	parser := http3.NewCapsuleParser(t.reqStream)
 	for {
 		ct, r, err := parser.Next()
@@ -650,12 +602,14 @@ type masqueLinkEndpoint masqueTunnel
 
 var _ stack.LinkEndpoint = (*masqueLinkEndpoint)(nil)
 
-func (e *masqueLinkEndpoint) MTU() uint32                                     { return e.mtu }
-func (e *masqueLinkEndpoint) SetMTU(mtu uint32)                               { e.mtu = mtu }
-func (e *masqueLinkEndpoint) MaxHeaderLength() uint16                         { return 0 }
-func (e *masqueLinkEndpoint) LinkAddress() tcpip.LinkAddress                  { return "" }
-func (e *masqueLinkEndpoint) SetLinkAddress(tcpip.LinkAddress)                {}
-func (e *masqueLinkEndpoint) Capabilities() stack.LinkEndpointCapabilities    { return stack.CapabilityNone }
+func (e *masqueLinkEndpoint) MTU() uint32                      { return e.mtu }
+func (e *masqueLinkEndpoint) SetMTU(mtu uint32)                { e.mtu = mtu }
+func (e *masqueLinkEndpoint) MaxHeaderLength() uint16          { return 0 }
+func (e *masqueLinkEndpoint) LinkAddress() tcpip.LinkAddress   { return "" }
+func (e *masqueLinkEndpoint) SetLinkAddress(tcpip.LinkAddress) {}
+func (e *masqueLinkEndpoint) Capabilities() stack.LinkEndpointCapabilities {
+	return stack.CapabilityNone
+}
 func (e *masqueLinkEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 	e.dispatcherMu.Lock()
 	e.dispatcher = dispatcher
@@ -667,12 +621,12 @@ func (e *masqueLinkEndpoint) IsAttached() bool {
 	e.dispatcherMu.RUnlock()
 	return attached
 }
-func (e *masqueLinkEndpoint) Wait()                                           {}
-func (e *masqueLinkEndpoint) ARPHardwareType() header.ARPHardwareType         { return header.ARPHardwareNone }
-func (e *masqueLinkEndpoint) AddHeader(*stack.PacketBuffer)                   {}
-func (e *masqueLinkEndpoint) ParseHeader(*stack.PacketBuffer) bool            { return true }
-func (e *masqueLinkEndpoint) Close()                                          {}
-func (e *masqueLinkEndpoint) SetOnCloseAction(func())                         {}
+func (e *masqueLinkEndpoint) Wait()                                   {}
+func (e *masqueLinkEndpoint) ARPHardwareType() header.ARPHardwareType { return header.ARPHardwareNone }
+func (e *masqueLinkEndpoint) AddHeader(*stack.PacketBuffer)           {}
+func (e *masqueLinkEndpoint) ParseHeader(*stack.PacketBuffer) bool    { return true }
+func (e *masqueLinkEndpoint) Close()                                  {}
+func (e *masqueLinkEndpoint) SetOnCloseAction(func())                 {}
 
 func (e *masqueLinkEndpoint) WritePackets(list stack.PacketBufferList) (int, tcpip.Error) {
 	sent := 0
@@ -861,26 +815,6 @@ func decodeBase64Any(s string) ([]byte, error) {
 		}
 	}
 	return nil, E.New("invalid base64 key")
-}
-
-func applyCongestionControl(conn *quic.Conn, cc string) {
-	initialPacketSize := conn.InitialPacketSize()
-	switch strings.ToLower(strings.TrimSpace(cc)) {
-	case "bbr", "":
-		conn.SetCongestionControl(congestion_meta2.NewBbrSenderWithProfile(initialPacketSize, congestion_meta2.ProfileStandard))
-	case "cubic":
-		conn.SetCongestionControl(congestion_meta1.NewCubicSender(
-			congestion_meta1.DefaultClock{TimeFunc: time.Now},
-			initialPacketSize,
-			false,
-		))
-	case "new_reno", "reno":
-		conn.SetCongestionControl(congestion_meta1.NewCubicSender(
-			congestion_meta1.DefaultClock{TimeFunc: time.Now},
-			initialPacketSize,
-			true,
-		))
-	}
 }
 
 // unused guard for bytes import if needed

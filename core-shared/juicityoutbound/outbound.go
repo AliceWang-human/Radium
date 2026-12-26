@@ -19,6 +19,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hacrubin/hacbox/core-shared/internal/quicutil"
+	"github.com/hacrubin/hacbox/core-shared/internal/session"
+
 	"github.com/gofrs/uuid/v5"
 	"github.com/sagernet/quic-go"
 	"github.com/sagernet/sing-box/adapter"
@@ -28,8 +31,6 @@ import (
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	sQUIC "github.com/sagernet/sing-quic"
-	congestion_meta1 "github.com/sagernet/sing-quic/congestion_meta1"
-	congestion_meta2 "github.com/sagernet/sing-quic/congestion_meta2"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
@@ -73,7 +74,6 @@ var (
 
 type Outbound struct {
 	outbound.Adapter
-	ctx               context.Context
 	logger            logger.ContextLogger
 	dialer            N.Dialer
 	serverAddr        M.Socksaddr
@@ -84,7 +84,7 @@ type Outbound struct {
 	congestionControl string
 
 	connMu    sync.Mutex
-	session   *quicSession
+	sessions  session.Shared[*quicSession]
 	closeIdle bool
 	streams   int
 }
@@ -96,7 +96,7 @@ type quicSession struct {
 	once     sync.Once
 }
 
-func (s *quicSession) active() bool {
+func (s *quicSession) Alive() bool {
 	select {
 	case <-s.closed:
 		return false
@@ -107,7 +107,7 @@ func (s *quicSession) active() bool {
 	}
 }
 
-func (s *quicSession) close() {
+func (s *quicSession) Shutdown() {
 	s.once.Do(func() {
 		close(s.closed)
 		_ = s.quicConn.CloseWithError(0, "closed")
@@ -194,7 +194,6 @@ func NewOutbound(ctx context.Context, _ adapter.Router, logger log.ContextLogger
 
 	return &Outbound{
 		Adapter:           outbound.NewAdapterWithDialerOptions(TypeJuicity, tag, []string{N.NetworkTCP, N.NetworkUDP}, options.DialerOptions),
-		ctx:               ctx,
 		logger:            logger,
 		dialer:            outboundDialer,
 		serverAddr:        options.ServerOptions.Build(),
@@ -215,13 +214,7 @@ func (h *Outbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 }
 
 func (h *Outbound) Close() error {
-	h.connMu.Lock()
-	s := h.session
-	h.session = nil
-	h.connMu.Unlock()
-	if s != nil {
-		s.close()
-	}
+	h.sessions.Close()
 	return nil
 }
 
@@ -230,65 +223,42 @@ func (h *Outbound) MultiplexEnabled() bool {
 }
 
 func (h *Outbound) InterfaceUpdated(_ context.Context) {
-	_ = h.Close()
+	h.sessions.Reset()
 }
 
 func (h *Outbound) SetKeepIdleConnections(keep bool) {
 	h.connMu.Lock()
 	h.closeIdle = !keep
-	idle := !keep && h.streams == 0
-	var s *quicSession
-	if idle {
-		s = h.session
-		h.session = nil
-	}
-	h.connMu.Unlock()
-	if s != nil {
-		s.close()
-	}
+	h.finishIdleLocked(!keep)
 }
 
 func (h *Outbound) CloseIdleConnections() {
 	h.connMu.Lock()
-	var s *quicSession
-	if h.streams == 0 {
-		s = h.session
-		h.session = nil
-	}
-	h.connMu.Unlock()
-	if s != nil {
-		s.close()
-	}
+	h.finishIdleLocked(true)
 }
 
 func (h *Outbound) releaseStream(keepSession bool) {
 	h.connMu.Lock()
 	h.streams--
-	var s *quicSession
-	if h.closeIdle && !keepSession && h.streams == 0 {
-		s = h.session
-		h.session = nil
+	h.finishIdleLocked(h.closeIdle && !keepSession)
+}
+
+func (h *Outbound) finishIdleLocked(drop bool) {
+	var idle *quicSession
+	if drop && h.streams == 0 {
+		idle = h.sessions.TakeIdle()
 	}
 	h.connMu.Unlock()
-	if s != nil {
-		s.close()
+	if idle != nil {
+		idle.Shutdown()
 	}
 }
 
 func (h *Outbound) getSession(ctx context.Context) (*quicSession, error) {
-	h.connMu.Lock()
-	if h.session != nil && h.session.active() {
-		s := h.session
-		h.connMu.Unlock()
-		return s, nil
-	}
-	old := h.session
-	h.session = nil
-	h.connMu.Unlock()
-	if old != nil {
-		old.close()
-	}
+	return h.sessions.Get(ctx, h.dialSession)
+}
 
+func (h *Outbound) dialSession(ctx context.Context) (*quicSession, error) {
 	rawConn, err := h.dialer.DialContext(adapter.ContextForMultiplexSession(ctx), N.NetworkUDP, h.serverAddr)
 	if err != nil {
 		return nil, E.Cause(err, "juicity: dial UDP")
@@ -320,7 +290,7 @@ func (h *Outbound) getSession(ctx context.Context) (*quicSession, error) {
 		}
 	}
 
-	applyCongestionControl(quicConn, h.congestionControl)
+	quicutil.SetCongestionControl(quicConn, h.congestionControl)
 
 	if err := h.sendAuthenticate(quicConn); err != nil {
 		_ = quicConn.CloseWithError(0, "auth failed")
@@ -335,18 +305,9 @@ func (h *Outbound) getSession(ctx context.Context) (*quicSession, error) {
 	}
 	go func() {
 		<-quicConn.Context().Done()
-		sess.close()
+		sess.Shutdown()
 	}()
 
-	h.connMu.Lock()
-	if h.session != nil && h.session.active() {
-		existing := h.session
-		h.connMu.Unlock()
-		sess.close()
-		return existing, nil
-	}
-	h.session = sess
-	h.connMu.Unlock()
 	return sess, nil
 }
 
@@ -393,12 +354,7 @@ func (h *Outbound) openStream(ctx context.Context) (*quic.Stream, func(), error)
 			h.releaseStream(keepSession)
 			return nil, nil, ctx.Err()
 		}
-		sess.close()
-		h.connMu.Lock()
-		if h.session == sess {
-			h.session = nil
-		}
-		h.connMu.Unlock()
+		sess.Shutdown()
 		if attempt == 1 {
 			h.releaseStream(keepSession)
 			return nil, nil, err
@@ -417,10 +373,10 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination 
 			return nil, err
 		}
 		return &juicityStreamConn{
-			stream:   stream,
-			network:  networkByteTCP,
-			dst:      destination,
-			onClose:  release,
+			stream:  stream,
+			network: networkByteTCP,
+			dst:     destination,
+			onClose: release,
 		}, nil
 	case N.NetworkUDP:
 		pc, err := h.ListenPacket(ctx, destination)
@@ -703,24 +659,4 @@ func decodeCertPin(raw string) ([]byte, error) {
 		return b, nil
 	}
 	return nil, E.New("expected 32-byte base64 or hex SHA256 hash")
-}
-
-func applyCongestionControl(conn *quic.Conn, cc string) {
-	initialPacketSize := conn.InitialPacketSize()
-	switch strings.ToLower(strings.TrimSpace(cc)) {
-	case "bbr", "":
-		conn.SetCongestionControl(congestion_meta2.NewBbrSenderWithProfile(initialPacketSize, congestion_meta2.ProfileStandard))
-	case "cubic":
-		conn.SetCongestionControl(congestion_meta1.NewCubicSender(
-			congestion_meta1.DefaultClock{TimeFunc: time.Now},
-			initialPacketSize,
-			false,
-		))
-	case "new_reno", "reno":
-		conn.SetCongestionControl(congestion_meta1.NewCubicSender(
-			congestion_meta1.DefaultClock{TimeFunc: time.Now},
-			initialPacketSize,
-			true,
-		))
-	}
 }

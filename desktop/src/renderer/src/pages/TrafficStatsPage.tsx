@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import type { ProxyProfile, TrafficRange, TrafficStatsResponse } from '@shared/types'
+import type { AppTrafficRankItem, DomainTrafficRankItem, ProxyProfile, TrafficRange, TrafficStatsResponse } from '@shared/types'
 import { resolveStrings } from '@/i18n/strings'
 import { HacIcon } from '@/prism/HacIcon'
 import { PrismPageShell } from '@/prism/PrismLayout'
@@ -16,12 +16,22 @@ import {
   PrismTopIconButton,
   TinyTagPill
 } from '@/prism/PrismKit'
-import { useAppStore } from '@/store/useAppStore'
+import { useAppStore, type TrafficReset } from '@/store/useAppStore'
 import { formatBytes, protocolShortTag } from '@/utils/format'
 import { pollWhileVisible } from '@/utils/visibility'
 
 type RankTab = 'apps' | 'domains' | 'nodes'
-type ThresholdUnit = 'KB' | 'MB' | 'GB'
+const byteUnits = { KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 }
+type ThresholdUnit = keyof typeof byteUnits
+
+function thresholdBytes(raw: string, unit: ThresholdUnit): number | null {
+  const value = raw.trim()
+  if (!value) return 0
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)) return null
+  const bytes = Math.floor(Number(value) * byteUnits[unit])
+  return Number.isSafeInteger(bytes) ? bytes : null
+}
+
 type TrafficView = TrafficStatsResponse & {
   labels: Map<number, Pick<ProxyProfile, 'name' | 'protocol'>>
 }
@@ -34,6 +44,19 @@ interface TrafficFilterPrefs {
   minBytes: number
 }
 
+function rankTraffic<T extends AppTrafficRankItem | DomainTrafficRankItem>(
+  rows: T[] = [], { includeProxy, includeDirect, minBytes }: TrafficFilterPrefs
+) {
+  return rows.map(row => {
+    const proxyUp = includeProxy ? row.proxyUp : 0
+    const proxyDown = includeProxy ? row.proxyDown : 0
+    const directUp = includeDirect ? row.directUp : 0
+    const directDown = includeDirect ? row.directDown : 0
+    return { ...row, proxyUp, proxyDown, directUp, directDown, totalBytes: proxyUp + proxyDown + directUp + directDown }
+  }).filter(row => row.totalBytes > 0 && row.totalBytes >= minBytes)
+    .sort((a, b) => b.totalBytes - a.totalBytes)
+}
+
 function loadTrafficFilterPrefs(): TrafficFilterPrefs {
   try {
     const raw = localStorage.getItem(TRAFFIC_FILTER_STORAGE_KEY)
@@ -41,7 +64,7 @@ function loadTrafficFilterPrefs(): TrafficFilterPrefs {
     const parsed = JSON.parse(raw) as Partial<TrafficFilterPrefs>
     const includeProxy = parsed.includeProxy !== false
     const includeDirect = parsed.includeDirect !== false
-    const minBytes = typeof parsed.minBytes === 'number' && parsed.minBytes > 0 ? Math.floor(parsed.minBytes) : 0
+    const minBytes = typeof parsed.minBytes === 'number' && Number.isSafeInteger(parsed.minBytes) && parsed.minBytes > 0 ? parsed.minBytes : 0
     return {
       includeProxy: includeProxy || !includeDirect,
       includeDirect: includeDirect || !includeProxy,
@@ -65,7 +88,8 @@ export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = 
   const installedApps = useAppStore((s) => s.installedApps)
   const loadInstalledApps = useAppStore((s) => s.loadInstalledApps)
   const fetchTrafficStats = useAppStore((s) => s.fetchTrafficStats)
-  const resetAllTrafficHistory = useAppStore((s) => s.resetAllTrafficHistory)
+  const resetTraffic = useAppStore((s) => s.resetTraffic)
+  const resetting = useAppStore((s) => s.trafficResetBusy)
   const goBack = useAppStore((s) => s.goBack)
 
   const strings = resolveStrings(settings?.language || 'ZH_CN')
@@ -80,7 +104,7 @@ export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = 
   const pending = range !== requestedRange
   const [expandedKey, setExpandedKey] = useState<string | null>(null)
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
-  const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
+  const [resetScope, setResetScope] = useState<TrafficReset | null>(null)
   const [filters, setFilters] = useState<TrafficFilterPrefs>(() => loadTrafficFilterPrefs())
   const [thresholdDialogOpen, setThresholdDialogOpen] = useState(false)
   const [thresholdUnit, setThresholdUnit] = useState<ThresholdUnit>('MB')
@@ -100,30 +124,15 @@ export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = 
     }
   }, [])
 
-  const openThresholdDialog = () => {
-    const cur = filters.minBytes
-    if (cur <= 0) {
-      setThresholdUnit('MB')
-      setThresholdAmount('')
-    } else if (cur >= 1024 ** 3 && cur % 1024 ** 3 === 0) {
-      setThresholdUnit('GB')
-      setThresholdAmount(String(cur / 1024 ** 3))
-    } else if (cur >= 1024 ** 2) {
-      setThresholdUnit('MB')
-      const val = cur / 1024 ** 2
-      setThresholdAmount(Number.isInteger(val) ? String(val) : val.toFixed(1))
-    } else {
-      setThresholdUnit('KB')
-      setThresholdAmount(String(Math.max(1, Math.round(cur / 1024))))
-    }
-    setThresholdDialogOpen(true)
+  const threshold = thresholdBytes(thresholdAmount, thresholdUnit)
+  const editThreshold = (bytes: number) => {
+    const unit = bytes >= byteUnits.GB ? 'GB' : bytes >= byteUnits.MB || !bytes ? 'MB' : 'KB'
+    setThresholdUnit(unit)
+    setThresholdAmount(bytes ? String(bytes / byteUnits[unit]) : '')
   }
-
-  const computeThresholdBytes = (amt: string, u: ThresholdUnit): number => {
-    const num = Number.parseFloat(amt.trim())
-    if (!Number.isFinite(num) || num <= 0) return 0
-    const mul = u === 'GB' ? 1024 ** 3 : u === 'MB' ? 1024 ** 2 : 1024
-    return Math.max(0, Math.floor(num * mul))
+  const openThresholdDialog = () => {
+    editThreshold(filters.minBytes)
+    setThresholdDialogOpen(true)
   }
 
   useEffect(() => {
@@ -189,49 +198,13 @@ export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = 
     [data?.buckets, includeProxy, includeDirect]
   )
 
-  const apps = useMemo(
-    () =>
-      (data?.apps ?? [])
-        .map((a) => {
-          const proxyUp = includeProxy ? a.proxyUp : 0
-          const proxyDown = includeProxy ? a.proxyDown : 0
-          const directUp = includeDirect ? a.directUp : 0
-          const directDown = includeDirect ? a.directDown : 0
-          return {
-            ...a,
-            proxyUp,
-            proxyDown,
-            directUp,
-            directDown,
-            totalBytes: proxyUp + proxyDown + directUp + directDown
-          }
-        })
-        .filter((a) => a.totalBytes > 0 && a.totalBytes >= minBytes)
-        .sort((a, b) => b.totalBytes - a.totalBytes),
-    [data?.apps, includeProxy, includeDirect, minBytes]
-  )
-
-  const domains = useMemo(
-    () =>
-      (data?.domains ?? [])
-        .map((d) => {
-          const proxyUp = includeProxy ? d.proxyUp : 0
-          const proxyDown = includeProxy ? d.proxyDown : 0
-          const directUp = includeDirect ? d.directUp : 0
-          const directDown = includeDirect ? d.directDown : 0
-          return {
-            ...d,
-            proxyUp,
-            proxyDown,
-            directUp,
-            directDown,
-            totalBytes: proxyUp + proxyDown + directUp + directDown
-          }
-        })
-        .filter((d) => d.totalBytes > 0 && d.totalBytes >= minBytes)
-        .sort((a, b) => b.totalBytes - a.totalBytes),
-    [data?.domains, includeProxy, includeDirect, minBytes]
-  )
+  // Only rank the visible tab on each poll.
+  const ranked = useMemo(() => {
+    if (rankTab === 'apps') return rankTraffic(data?.apps, filters)
+    if (rankTab === 'domains') return rankTraffic(data?.domains, filters)
+    return []
+  }, [rankTab, data?.apps, data?.domains, filters])
+  const maxRowBytes = Math.max(1, ranked[0]?.totalBytes ?? 0)
 
   const maxBucketBytes = useMemo(
     () => Math.max(1, ...buckets.map((b) => b.totalBytes)),
@@ -239,18 +212,8 @@ export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = 
   )
   const hasBucketData = useMemo(() => buckets.some((b) => b.totalBytes > 0), [buckets])
 
-  const maxAppBytes = useMemo(
-    () => (apps[0] ? Math.max(1, apps[0].totalBytes) : 1),
-    [apps]
-  )
-
-  const maxDomainBytes = useMemo(
-    () => (domains[0] ? Math.max(1, domains[0].totalBytes) : 1),
-    [domains]
-  )
-
   const rankedNodes = useMemo(() => {
-    if (!includeProxy) return []
+    if (rankTab !== 'nodes' || !includeProxy) return []
     return Object.entries(data?.nodes ?? {})
       .map(([key, bytes]) => {
         const id = Number(key)
@@ -260,17 +223,18 @@ export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = 
       })
       .filter((node) => node.txBytes + node.rxBytes >= Math.max(1, minBytes))
       .sort((a, b) => b.txBytes + b.rxBytes - (a.txBytes + a.rxBytes))
-  }, [data, strings.trafficArchivedNodes, includeProxy, minBytes])
+  }, [rankTab, data, strings.trafficArchivedNodes, includeProxy, minBytes])
 
   const maxNodeBytes = rankedNodes[0]
     ? Math.max(1, (rankedNodes[0].txBytes || 0) + (rankedNodes[0].rxBytes || 0))
     : 1
 
-  const hasAnyHistory =
-    (data?.totalBytes ?? 0) > 0 ||
-    (data?.apps?.length ?? 0) > 0 ||
-    (data?.domains?.length ?? 0) > 0 ||
-    Object.keys(data?.nodes ?? {}).length > 0
+  const resets = [
+    { scope: 'history', label: strings.trafficHistoryOnlyTitle, hint: strings.trafficHistoryOnlyHint },
+    { scope: 'profiles', label: strings.trafficResetConfirmTitle, hint: strings.trafficResetConfirmHint },
+    { scope: 'all', label: strings.trafficClearAllTitle, hint: strings.trafficClearAllHint }
+  ] as const
+  const confirmation = resets.find(item => item.scope === resetScope)
   const activeBucket = hoveredIdx !== null ? buckets[hoveredIdx] ?? null : null
 
   const axisLabels = useMemo(() => {
@@ -291,7 +255,7 @@ export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = 
           trigger={(open) => (
             <PrismTopIconButton
               glyph="More"
-              title={strings.trafficFilterMinTitle}
+              title={strings.trafficStatsTitle}
               active={open}
               onClick={() => {}}
             />
@@ -324,15 +288,10 @@ export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = 
               selected: minBytes > 0,
               onClick: openThresholdDialog
             },
-            ...(hasAnyHistory
-              ? [
-                  {
-                    label: strings.trafficResetHistoryBtn,
-                    glyph: 'Delete' as const,
-                    onClick: () => setClearConfirmOpen(true)
-                  }
-                ]
-              : [])
+            ...resets.map(({ scope, label }) => ({
+              label, glyph: 'Delete' as const, danger: true, disabled: resetting,
+              onClick: () => setResetScope(scope)
+            }))
           ]}
         />
       }
@@ -541,34 +500,36 @@ export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = 
               />
             </div>
 
-            {rankTab === 'apps' ? (
-              apps.length === 0 ? (
+            {rankTab !== 'nodes' ? (
+              ranked.length === 0 ? (
                 <div className="px-5 py-8 text-center text-[13px]" style={{ color: 'var(--hb-text-muted)' }}>
-                  {strings.trafficAppEmpty}
+                  {rankTab === 'apps' ? strings.trafficAppEmpty : strings.trafficDomainEmpty}
                 </div>
               ) : (
                 <div>
-                  {apps.map((app, idx) => {
-                    const rowKey = `app:${app.appId}`
+                  {ranked.map((row, idx) => {
+                    const isApp = 'appId' in row
+                    const rowKey = isApp ? `app:${row.appId}` : `dom:${row.domain}`
                     const expanded = expandedKey === rowKey
-                    const pathKey = app.processPath?.replace(/\\/g, '/').toLowerCase() || ''
-                    const meta =
-                      (pathKey ? appMetaByKey.get(pathKey) : undefined) ||
-                      appMetaByKey.get(normalizeExeKey(app.processPath || app.appId))
-                    const displayName = !app.appId
-                      ? strings.trafficOtherApps
-                      : meta?.name || app.label || app.appId
-                    const totalPct = Math.max(3, Math.round((app.totalBytes / maxAppBytes) * 100))
-                    const appProxy = app.proxyUp + app.proxyDown
-                    const appDirect = app.directUp + app.directDown
-                    const proxyPct = app.totalBytes > 0 ? Math.round((appProxy / app.totalBytes) * 100) : 0
-                    const directPct = app.totalBytes > 0 ? 100 - proxyPct : 0
+                    const path = isApp ? row.processPath?.replace(/\\/g, '/').toLowerCase() : undefined
+                    const meta = isApp && row.appId
+                      ? (path && appMetaByKey.get(path)) || appMetaByKey.get(normalizeExeKey(row.processPath || row.appId))
+                      : undefined
+                    const displayName = isApp
+                      ? (row.appId ? meta?.name || row.label || row.appId : strings.trafficOtherApps)
+                      : row.domain
+                    const totalPct = Math.max(3, Math.round((row.totalBytes / maxRowBytes) * 100))
+                    const proxy = row.proxyUp + row.proxyDown
+                    const direct = row.directUp + row.directDown
+                    const proxyPct = 100 * proxy / row.totalBytes
+                    const directPct = 100 * direct / row.totalBytes
 
                     return (
                       <React.Fragment key={rowKey}>
                         {idx > 0 && <PrismHairlineDivider startIndent={64} endIndent={16} />}
                         <button
                           type="button"
+                          aria-expanded={expanded}
                           onClick={() => setExpandedKey(expanded ? null : rowKey)}
                           className="w-full text-left px-4 py-3 transition-colors hover:bg-[var(--hb-hover)]"
                         >
@@ -580,7 +541,7 @@ export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = 
                               {meta?.iconData ? (
                                 <img src={meta.iconData} alt="" className="h-6 w-6 object-contain" />
                               ) : (
-                                <HacIcon glyph="Apps" size={17} color="var(--hb-text-muted)" />
+                                <HacIcon glyph={isApp ? 'Apps' : 'Proxies'} size={17} color="var(--hb-text-muted)" />
                               )}
                             </div>
 
@@ -588,7 +549,7 @@ export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = 
                               <div className="flex items-center justify-between gap-3">
                                 <span className="text-[13.5px] font-medium truncate">{displayName}</span>
                                 <span className="text-[13px] font-semibold hb-mono shrink-0">
-                                  {formatBytes(app.totalBytes)}
+                                  {formatBytes(row.totalBytes)}
                                 </span>
                               </div>
                               <div
@@ -626,135 +587,19 @@ export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = 
                               className="ml-12 mt-2.5 rounded-[12px] px-3 py-2 grid grid-cols-2 gap-x-6 gap-y-1.5 text-[11.5px]"
                               style={{ backgroundColor: 'var(--hb-block)', color: 'var(--hb-text-muted)' }}
                             >
-                              <div className="flex items-center justify-between gap-2">
-                                <span>{strings.outboundProxy}</span>
-                                <span className="hb-mono font-medium" style={{ color: 'var(--hb-text)' }}>
-                                  {formatBytes(appProxy)}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between gap-2">
-                                <span>{strings.outboundDirect}</span>
-                                <span className="hb-mono font-medium" style={{ color: 'var(--hb-text)' }}>
-                                  {formatBytes(appDirect)}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between gap-2">
-                                <span>{strings.trafficDownloadLabel}</span>
-                                <span className="hb-mono font-medium" style={{ color: 'var(--hb-text)' }}>
-                                  {formatBytes(app.proxyDown + app.directDown)}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between gap-2">
-                                <span>{strings.trafficUploadLabel}</span>
-                                <span className="hb-mono font-medium" style={{ color: 'var(--hb-text)' }}>
-                                  {formatBytes(app.proxyUp + app.directUp)}
-                                </span>
-                              </div>
-                            </div>
-                          )}
-                        </button>
-                      </React.Fragment>
-                    )
-                  })}
-                </div>
-              )
-            ) : rankTab === 'domains' ? (
-              domains.length === 0 ? (
-                <div className="px-5 py-8 text-center text-[13px]" style={{ color: 'var(--hb-text-muted)' }}>
-                  {strings.trafficDomainEmpty}
-                </div>
-              ) : (
-                <div>
-                  {domains.map((dom, idx) => {
-                    const rowKey = `dom:${dom.domain}`
-                    const expanded = expandedKey === rowKey
-                    const totalPct = Math.max(3, Math.round((dom.totalBytes / maxDomainBytes) * 100))
-                    const domProxy = dom.proxyUp + dom.proxyDown
-                    const domDirect = dom.directUp + dom.directDown
-                    const proxyPct = dom.totalBytes > 0 ? Math.round((domProxy / dom.totalBytes) * 100) : 0
-                    const directPct = dom.totalBytes > 0 ? 100 - proxyPct : 0
-
-                    return (
-                      <React.Fragment key={rowKey}>
-                        {idx > 0 && <PrismHairlineDivider startIndent={64} endIndent={16} />}
-                        <button
-                          type="button"
-                          onClick={() => setExpandedKey(expanded ? null : rowKey)}
-                          className="w-full text-left px-4 py-3 transition-colors hover:bg-[var(--hb-hover)]"
-                        >
-                          <div className="flex items-center gap-3">
-                            <div
-                              className="h-9 w-9 rounded-[10px] shrink-0 flex items-center justify-center"
-                              style={{ backgroundColor: 'var(--hb-block)' }}
-                            >
-                              <HacIcon glyph="Proxies" size={17} color="var(--hb-text-muted)" />
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center justify-between gap-3">
-                                <span className="text-[13.5px] font-medium truncate">{dom.domain}</span>
-                                <span className="text-[13px] font-semibold hb-mono shrink-0">
-                                  {formatBytes(dom.totalBytes)}
-                                </span>
-                              </div>
-                              <div
-                                className="h-[5px] w-full rounded-full overflow-hidden mt-2"
-                                style={{ backgroundColor: 'var(--hb-block)' }}
-                              >
-                                <div className="h-full flex items-center" style={{ width: `${totalPct}%` }}>
-                                  {proxyPct > 0 && (
-                                    <div
-                                      className="h-full rounded-full"
-                                      style={{
-                                        width: `${proxyPct}%`,
-                                        minWidth: 5,
-                                        backgroundColor: 'var(--hb-primary)'
-                                      }}
-                                    />
-                                  )}
-                                  {directPct > 0 && (
-                                    <div
-                                      className="h-full rounded-full"
-                                      style={{
-                                        width: `${directPct}%`,
-                                        minWidth: 5,
-                                        backgroundColor: 'var(--hb-chart-direct)'
-                                      }}
-                                    />
-                                  )}
+                              {([
+                                [strings.outboundProxy, proxy],
+                                [strings.outboundDirect, direct],
+                                [strings.trafficDownloadLabel, row.proxyDown + row.directDown],
+                                [strings.trafficUploadLabel, row.proxyUp + row.directUp]
+                              ] as const).map(([label, bytes]) => (
+                                <div key={label} className="flex items-center justify-between gap-2">
+                                  <span>{label}</span>
+                                  <span className="hb-mono font-medium" style={{ color: 'var(--hb-text)' }}>
+                                    {formatBytes(bytes)}
+                                  </span>
                                 </div>
-                              </div>
-                            </div>
-                          </div>
-
-                          {expanded && (
-                            <div
-                              className="ml-12 mt-2.5 rounded-[12px] px-3 py-2 grid grid-cols-2 gap-x-6 gap-y-1.5 text-[11.5px]"
-                              style={{ backgroundColor: 'var(--hb-block)', color: 'var(--hb-text-muted)' }}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span>{strings.outboundProxy}</span>
-                                <span className="hb-mono font-medium" style={{ color: 'var(--hb-text)' }}>
-                                  {formatBytes(domProxy)}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between gap-2">
-                                <span>{strings.outboundDirect}</span>
-                                <span className="hb-mono font-medium" style={{ color: 'var(--hb-text)' }}>
-                                  {formatBytes(domDirect)}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between gap-2">
-                                <span>{strings.trafficDownloadLabel}</span>
-                                <span className="hb-mono font-medium" style={{ color: 'var(--hb-text)' }}>
-                                  {formatBytes(dom.proxyDown + dom.directDown)}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between gap-2">
-                                <span>{strings.trafficUploadLabel}</span>
-                                <span className="hb-mono font-medium" style={{ color: 'var(--hb-text)' }}>
-                                  {formatBytes(dom.proxyUp + dom.directUp)}
-                                </span>
-                              </div>
+                              ))}
                             </div>
                           )}
                         </button>
@@ -838,7 +683,8 @@ export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = 
           className="space-y-3.5"
           onSubmit={(e) => {
             e.preventDefault()
-            updateFilters({ ...filters, minBytes: computeThresholdBytes(thresholdAmount, thresholdUnit) })
+            if (threshold === null) return
+            updateFilters({ ...filters, minBytes: threshold })
             setThresholdDialogOpen(false)
           }}
         >
@@ -850,23 +696,12 @@ export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = 
               { label: '10 MB', bytes: 10 * 1024 ** 2 },
               { label: '100 MB', bytes: 100 * 1024 ** 2 }
             ].map((preset) => {
-              const cur = computeThresholdBytes(thresholdAmount, thresholdUnit)
-              const active = cur === preset.bytes
+              const active = threshold === preset.bytes
               return (
                 <button
                   key={preset.label}
                   type="button"
-                  onClick={() => {
-                    if (preset.bytes === 0) {
-                      setThresholdAmount('')
-                    } else if (preset.bytes >= 1024 ** 2) {
-                      setThresholdUnit('MB')
-                      setThresholdAmount(String(preset.bytes / 1024 ** 2))
-                    } else {
-                      setThresholdUnit('KB')
-                      setThresholdAmount(String(preset.bytes / 1024))
-                    }
-                  }}
+                  onClick={() => editThreshold(preset.bytes)}
                   className="px-3 py-1 rounded-full text-[12px] font-medium cursor-pointer transition-colors"
                   style={{
                     backgroundColor: active ? 'var(--hb-primary)' : 'var(--hb-block)',
@@ -892,16 +727,16 @@ export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = 
             mono
             label={`${strings.trafficFilterCustomValue} (${thresholdUnit})`}
             value={thresholdAmount}
-            onChange={(v) => {
-              const cleaned = v.replace(/[^0-9.]/g, '')
-              if ((cleaned.match(/\./g) || []).length <= 1) setThresholdAmount(cleaned.slice(0, 8))
-            }}
+            onChange={setThresholdAmount}
           />
+          {threshold === null && (
+            <p role="alert" className="text-xs" style={{ color: 'var(--hb-red)' }}>{strings.trafficFilterInvalid}</p>
+          )}
           <div className="flex justify-end gap-2 pt-1">
             <PrismPillButton variant="ghost" onClick={() => setThresholdDialogOpen(false)}>
               {strings.cancel}
             </PrismPillButton>
-            <PrismPillButton type="submit" variant="primary">
+            <PrismPillButton type="submit" variant="primary" disabled={threshold === null}>
               {strings.save}
             </PrismPillButton>
           </div>
@@ -909,19 +744,21 @@ export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = 
       </PrismDialog>
 
       <PrismConfirmDialog
-        open={clearConfirmOpen}
-        title={strings.trafficClearAllTitle}
+        open={!!confirmation}
+        title={confirmation?.label ?? ''}
         confirmText={strings.trafficResetHistoryBtn}
         cancelText={strings.cancel}
-        hint={strings.trafficClearAllHint}
+        hint={confirmation?.hint}
         onConfirm={() => {
-          setClearConfirmOpen(false)
-          void resetAllTrafficHistory().then(() => {
+          if (!confirmation || resetting) return
+          setResetScope(null)
+          void resetTraffic(confirmation.scope).then(ok => {
+            if (!ok || confirmation.scope === 'profiles') return
             setData(null)
-            setRevision((value) => value + 1)
+            setRevision(value => value + 1)
           })
         }}
-        onClose={() => setClearConfirmOpen(false)}
+        onClose={() => setResetScope(null)}
       />
     </PrismPageShell>
   )

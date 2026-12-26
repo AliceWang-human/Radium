@@ -752,3 +752,20 @@ test('repairing legacy pins is explicit and preserves valid members until save',
   assert.equal(saved.selected, '')
   assert.deepEqual(initial.memberRefs, ['node:3', 'node:44', 'direct'])
 })
+
+test('WebDAV access, encryption and file version errors have distinct localized recovery actions', async () => {
+  for (const [lang, label, access, password, tag] of [
+    ['EN', 'Test connection', 'login password', 'encryption password', 'filename'],
+    ['ZH_CN', '测试连接', '登录密码', '加密口令', '另存'],
+    ['ZH_TW', '測試連線', '登入密碼', '加密密碼', '另存']
+  ]) {
+    const f = renderer('CloudSyncPage', true, lang)
+    for (const [code, expected] of [['sync_auth_failed', access], ['backup_password', password], ['sync_no_etag', tag]]) {
+      f.hacbox.rpc = async () => { throw new Error('sensitive server detail ' + code) }
+      f.buttons(label)[0].onClick()
+      await f.tick()
+      assert.ok(f.notices.at(-1).includes(expected))
+      assert.doesNotMatch(f.notices.at(-1), /sensitive|must-not-prefill/)
+    }
+  }
+})

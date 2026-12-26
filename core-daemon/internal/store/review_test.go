@@ -79,6 +79,12 @@ func TestReviewProbeOwnershipAndCleanup(t *testing.T) {
 	if !ok || a.TxBytes != 50 || len(s.Profiles()) != 3 {
 		t.Fatal("undo failed")
 	}
+	if _, ok := s.RecordProbe(a, 10, "next", ""); ok {
+		t.Fatal("undo reactivated deleted probe")
+	}
+	if _, ok := s.RecordProbe(b, 12, "new", ""); !ok {
+		t.Fatal("unrelated probe cancelled")
+	}
 	v, _ = s.PrepareSubscription()
 	if v.RestoreUndo(undo) == nil {
 		t.Fatal("stale undo")
@@ -172,5 +178,133 @@ func TestReviewDefaultUndo(t *testing.T) {
 		if !reflect.DeepEqual(before.Rules, after.Rules) || !reflect.DeepEqual(before.PolicyGroups, after.PolicyGroups) {
 			t.Fatal(kind, "undo failed")
 		}
+	}
+}
+
+func TestReviewStagedProbeChangeAndRollback(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.SaveProfile(model.ProxyProfile{Name: "A", Config: model.ProxyConfig{Server: "a.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.BeginProbe([]int64{p.ID, 9999, -1}, "first")
+	if len(s.probeRuns) != 1 {
+		t.Error("nonexistent probe targets were retained")
+	}
+	change := func(next model.ProxyProfile) func() error {
+		view, commit := s.PrepareSubscription()
+		if _, err := view.SaveProfile(next); err != nil {
+			t.Fatal(err)
+		}
+		return commit
+	}
+	edited := p
+	edited.Config.Server = "b.example"
+	failed := change(edited)
+	if _, err := s.UpdateSettings(func(st *model.AppSettings) { st.LightweightDelaySec = 99 }); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(failed(), ErrStagedRevisionConflict) {
+		t.Fatal("stale edit succeeded")
+	}
+	if _, ok := s.RecordProbe(p, 31, "first", ""); !ok {
+		t.Fatal("rolled back edit cancelled probe")
+	}
+	if err := change(edited)(); err != nil {
+		t.Fatal(err)
+	}
+	if err := change(p)(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.RecordProbe(p, 4, "first", ""); ok {
+		t.Error("delayed result revived after changing back")
+	}
+	rename := p
+	rename.Name = "A2"
+	commit := change(rename)
+	s.BeginProbe([]int64{p.ID}, "new")
+	if err := commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.RecordProbe(p, 6, "new", ""); !ok {
+		t.Error("rename cancelled live probe")
+	}
+}
+
+func TestReviewSubscriptionCountersFollowVerifiedEndpointsOnly(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := s.Groups()[0].ID
+	makeNode := func(name, host string) model.ProxyProfile {
+		return model.ProxyProfile{Name: name, Protocol: model.ProtocolHTTP, Config: model.ProxyConfig{Protocol: model.ProtocolHTTP, Server: host, ServerPort: 4040, SourceName: name}}
+	}
+	input := []model.ProxyProfile{makeNode("A", "one.example"), makeNode("B", "two.example"), makeNode("C", "three.example")}
+	orig, err := s.AddProfiles(group, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range orig {
+		if err = s.AddProfileTraffic(p.ID, 3, 10); err != nil {
+			t.Fatal(err)
+		}
+		s.SetProfileLatencyMemory(p.ID, 80)
+	}
+	view, commit := s.PrepareSubscription()
+	next := []model.ProxyProfile{makeNode("B", "changed.example"), makeNode("Other", "one.example"), input[2]}
+	next[2].Config.Username = "different"
+	added, moves, err := view.ReplaceGroupProfilesWithRemap(group, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(moves, map[int64]int64{orig[0].ID: added[1].ID}) {
+		t.Error("name or account alone moved history", moves)
+	}
+	if err = s.AddProfileTraffic(orig[0].ID, 2, 6); err != nil {
+		t.Fatal(err)
+	}
+	s.SetProfileLatencyMemory(orig[0].ID, 44)
+	if err = commit(); err != nil {
+		t.Fatal(err)
+	}
+	for idx, p := range added {
+		got, ok := s.GetProfile(p.ID)
+		if !ok {
+			t.Fatal("missing profile")
+		}
+		if idx == 1 {
+			if got.TxBytes != 5 || got.RxBytes != 16 || got.LatencyMs != 44 {
+				t.Errorf("lost counters %d/%d and probe %d", got.TxBytes, got.RxBytes, got.LatencyMs)
+			}
+		} else if got.TxBytes != 0 || got.RxBytes != 0 || got.LatencyMs != -1 {
+			t.Errorf("metrics leaked to row %d", idx)
+		}
+	}
+}
+
+func TestReviewSubscriptionIdentityTiers(t *testing.T) {
+	row := func(id int64, name, provider, account, host string) model.ProxyProfile {
+		return model.ProxyProfile{ID: id, Name: name, Protocol: model.ProtocolHTTP, Config: model.ProxyConfig{
+			Protocol: model.ProtocolHTTP, SourceProvider: provider, SourceName: name, Username: account, Server: host, ServerPort: 8080,
+		}}
+	}
+	old := []model.ProxyProfile{row(1, "Seat1", "A", "first", "same"), row(2, "Seat2", "A", "second", "same"),
+		row(3, "Seat1", "B", "first", "same"), row(4, "Rotated", "A", "third", "old"), row(5, "Legacy", "", "fourth", "legacy"),
+		row(6, "Shared", "A", "fifth", "pool"), row(7, "Shared", "A", "fifth", "pool"), row(8, "Different", "C", "first", "same")}
+	next := []model.ProxyProfile{row(11, "Seat2", "A", "first", "same"), row(12, "Seat3", "A", "second", "same"),
+		row(13, "Seat1", "B", "first", "same"), row(14, "Rotated", "A", "third", "new"), row(15, "New", "A", "fourth", "legacy"),
+		row(16, "Shifted", "A", "fifth", "pool"), row(17, "Other", "A", "fifth", "pool"), row(18, "Different", "D", "first", "same")}
+	got := BuildProfileIDRemap(old, next)
+	if !reflect.DeepEqual(got, map[int64]int64{1: 11, 2: 12, 3: 13, 4: 14, 5: 15}) {
+		t.Fatalf("identity migration: %v", got)
+	}
+	if got := BuildProfileIDRemap([]model.ProxyProfile{old[5], old[6]}, []model.ProxyProfile{
+		row(19, "Shared", "A", "fifth", "pool"), row(20, "Shared", "A", "fifth", "pool"),
+	}); !reflect.DeepEqual(got, map[int64]int64{6: 19, 7: 20}) {
+		t.Fatalf("duplicate order: %v", got)
 	}
 }

@@ -12,12 +12,7 @@ import (
 	"github.com/hacrubin/hacbox/core-daemon/internal/model"
 	"github.com/hacrubin/hacbox/core-daemon/internal/store"
 	"github.com/hacrubin/hacbox/core-shared/subscription"
-	"github.com/hacrubin/hacbox/core-shared/topology"
 )
-
-func fromTopologyProxyConfig(c topology.ProxyConfig) model.ProxyConfig {
-	return model.FromTopologyConfig(c)
-}
 
 func (s *Server) groupProfiles(groupID int64) []model.ProxyProfile {
 	all := s.store.Profiles()
@@ -192,7 +187,9 @@ func (s *Server) applyFullSubscriptionWithPublisher(
 			return 0, 0, 0, bundle.Warnings, true, err
 		}
 	}
-	if len(bundle.ProviderFetchFailures) > 0 && (!nodesOnly || len(bundle.Proxies) == 0) {
+	// Never replace a working group with the subset that happened to
+	// download. An initial nodes-only import may still show partial results.
+	if len(bundle.ProviderFetchFailures) > 0 && (isRefresh || !nodesOnly || len(bundle.Proxies) == 0) {
 		return 0, 0, 0, bundle.Warnings, true, &providerFailure{bundle.Warnings}
 	}
 	if !nodesOnly {
@@ -249,7 +246,7 @@ func (s *Server) applyFullSubscriptionWithPublisher(
 	}
 	profiles := make([]model.ProxyProfile, 0, len(bundle.Proxies))
 	for _, p := range bundle.Proxies {
-		cfg := fromTopologyProxyConfig(p.Config)
+		cfg := p.Config
 		profiles = append(profiles, model.ProxyProfile{
 			GroupID:  grp.ID,
 			Name:     p.Name,

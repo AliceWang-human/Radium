@@ -23,10 +23,14 @@ const (
 	DefaultInfoExcludeRegex = `(?i)剩余|流量|到期|过期|重置|官网|网址|订阅|通知|公告|客服|群组|expire|traffic|reset`
 )
 
-// ProxyConfig matches the exact portable JSON shape of both core-daemon/internal/model.ProxyConfig
-// and Android ProxyConfig.kt.
+// ProxyProtocol keeps the wire format as a string while allowing the daemon
+// and importer to type-check assignments against the same configuration.
+type ProxyProtocol string
+
+// ProxyConfig is the single portable node schema used by the desktop store,
+// subscription parsers and topology compiler. Preserve JSON names on upgrade.
 type ProxyConfig struct {
-	Protocol                 string              `json:"protocol"`
+	Protocol                 ProxyProtocol       `json:"protocol"`
 	Server                   string              `json:"server"`
 	ServerPort               int                 `json:"serverPort"`
 	UUID                     string              `json:"uuid,omitempty"`
@@ -179,14 +183,30 @@ type ProxyConfig struct {
 	SourceName     string   `json:"sourceName,omitempty"`
 }
 
+// NodeDefaults returns an independent set of protocol-neutral node defaults.
+// Importers choose the protocol from the source before emitting a node.
+func NodeDefaults() ProxyConfig {
+	return ProxyConfig{
+		ServerPort:        443,
+		Method:            "aes-256-gcm",
+		Security:          "auto",
+		PacketEncoding:    "xudp",
+		Transport:         "tcp",
+		CongestionControl: "bbr",
+		UdpRelayMode:      "native",
+		WgLocalAddresses:  []string{"10.0.0.2/32"},
+		WgMtu:             1280,
+	}
+}
+
 // ProfileInput represents a single persisted node or CHAIN profile.
 type ProfileInput struct {
-	ID         int64       `json:"id"`
-	GroupID    int64       `json:"groupId"`
-	Name       string      `json:"name"`
-	Protocol   string      `json:"protocol"`
-	Config     ProxyConfig `json:"config"`
-	OrderIndex int         `json:"orderIndex"`
+	ID         int64         `json:"id"`
+	GroupID    int64         `json:"groupId"`
+	Name       string        `json:"name"`
+	Protocol   ProxyProtocol `json:"protocol"`
+	Config     ProxyConfig   `json:"config"`
+	OrderIndex int           `json:"orderIndex"`
 }
 
 // PolicyGroupInput represents a user-defined or imported outbound policy group.
@@ -423,12 +443,7 @@ func Compile(req CompileRequest) (*CompileResult, error) {
 		res.TagToProfileID = st.tagToProfileID
 		res.NeedsBlock = st.needsBlock
 		res.Warnings = st.warnings
-		if isEndpointProtocol(active) && len(st.nodeDnsServers) > 0 {
-			for k := range st.nodeDnsServers {
-				res.DefaultResolverServer = k
-				break
-			}
-		}
+		res.DefaultResolverServer = st.endpointResolver(active)
 		return res, nil
 	}
 
@@ -539,13 +554,7 @@ type BatchUrlTestCompiler struct {
 	groundedByActiveGroup map[int64]map[string][]int64
 }
 
-// NewBatchUrlTestCompiler constructs a reusable read-only snapshot for batch URLTest compilation.
-func NewBatchUrlTestCompiler(
-	profiles []ProfileInput,
-	allPolicyGroups []PolicyGroupInput,
-	serverDomainStrategy string,
-	defaultUrlTestUrl string,
-) *BatchUrlTestCompiler {
+func indexProfiles(profiles []ProfileInput) ([]ProfileInput, map[int64]ProfileInput) {
 	orderedProfiles := make([]ProfileInput, len(profiles))
 	copy(orderedProfiles, profiles)
 	sort.SliceStable(orderedProfiles, func(i, j int) bool {
@@ -561,21 +570,39 @@ func NewBatchUrlTestCompiler(
 	for _, p := range orderedProfiles {
 		byID[p.ID] = p
 	}
+	return orderedProfiles, byID
+}
+
+func indexPolicyGroups(sets ...[]PolicyGroupInput) map[int64]map[string]PolicyGroupInput {
 	byOrigin := make(map[int64]map[string]PolicyGroupInput)
-	for _, g := range allPolicyGroups {
-		g.Tag = strings.TrimSpace(g.Tag)
-		if g.Tag == "" || strings.EqualFold(g.Tag, "direct") || strings.EqualFold(g.Tag, "block") {
-			continue
-		}
-		bucket := byOrigin[g.OriginGroupID]
-		if bucket == nil {
-			bucket = make(map[string]PolicyGroupInput)
-			byOrigin[g.OriginGroupID] = bucket
-		}
-		if _, exists := bucket[g.Tag]; !exists {
-			bucket[g.Tag] = g
+	for _, groups := range sets {
+		for _, g := range groups {
+			g.Tag = strings.TrimSpace(g.Tag)
+			if g.Tag == "" || strings.EqualFold(g.Tag, "direct") || strings.EqualFold(g.Tag, "block") {
+				continue
+			}
+			bucket := byOrigin[g.OriginGroupID]
+			if bucket == nil {
+				bucket = make(map[string]PolicyGroupInput)
+				byOrigin[g.OriginGroupID] = bucket
+			}
+			if _, exists := bucket[g.Tag]; !exists {
+				bucket[g.Tag] = g
+			}
 		}
 	}
+	return byOrigin
+}
+
+// NewBatchUrlTestCompiler constructs a reusable read-only snapshot for batch URLTest compilation.
+func NewBatchUrlTestCompiler(
+	profiles []ProfileInput,
+	allPolicyGroups []PolicyGroupInput,
+	serverDomainStrategy string,
+	defaultUrlTestUrl string,
+) *BatchUrlTestCompiler {
+	orderedProfiles, byID := indexProfiles(profiles)
+	byOrigin := indexPolicyGroups(allPolicyGroups)
 	return &BatchUrlTestCompiler{
 		orderedProfiles:       orderedProfiles,
 		profilesByID:          byID,
@@ -618,27 +645,7 @@ func (b *BatchUrlTestCompiler) CompileTarget(profileID int64, targetTag string, 
 		tagToProfileID:       make(map[string]int64, 4),
 		desiredSelect:        map[string]string{},
 	}
-	if err := st.compileProfileAsTag(p, targetTag, "", nil); err != nil {
-		return nil, err
-	}
-	res := &CompileResult{
-		Outbounds:             st.outbounds,
-		Endpoints:             st.endpoints,
-		NodeDnsServers:        st.nodeDnsServers,
-		PrimaryTag:            targetTag,
-		FinalOutbound:         targetTag,
-		TagToProfileID:        st.tagToProfileID,
-		DefaultResolverServer: "dns-direct",
-		NeedsBlock:            st.needsBlock,
-		Warnings:              st.warnings,
-	}
-	if isEndpointProtocol(p) && len(st.nodeDnsServers) > 0 {
-		for k := range st.nodeDnsServers {
-			res.DefaultResolverServer = k
-			break
-		}
-	}
-	return res, nil
+	return st.compileTestTarget(p, targetTag)
 }
 
 // CompileForUrlTest compiles a single profile (including full CHAIN / detourRef / referenced policy group
@@ -652,6 +659,10 @@ func CompileForUrlTest(req CompileRequest, profileID int64, targetTag string) (*
 	if !ok {
 		return nil, fmt.Errorf("profile %d not found", profileID)
 	}
+	return st.compileTestTarget(p, targetTag)
+}
+
+func (st *compilerState) compileTestTarget(p ProfileInput, targetTag string) (*CompileResult, error) {
 	if err := st.compileProfileAsTag(p, targetTag, "", nil); err != nil {
 		return nil, err
 	}
@@ -662,36 +673,15 @@ func CompileForUrlTest(req CompileRequest, profileID int64, targetTag string) (*
 		PrimaryTag:            targetTag,
 		FinalOutbound:         targetTag,
 		TagToProfileID:        st.tagToProfileID,
-		DefaultResolverServer: "dns-direct",
+		DefaultResolverServer: st.endpointResolver(p),
 		NeedsBlock:            st.needsBlock,
 		Warnings:              st.warnings,
-	}
-	if isEndpointProtocol(p) && len(st.nodeDnsServers) > 0 {
-		for k := range st.nodeDnsServers {
-			res.DefaultResolverServer = k
-			break
-		}
 	}
 	return res, nil
 }
 
 func newCompilerState(req CompileRequest) *compilerState {
-	orderedProfiles := make([]ProfileInput, len(req.Profiles))
-	copy(orderedProfiles, req.Profiles)
-	sort.SliceStable(orderedProfiles, func(i, j int) bool {
-		if orderedProfiles[i].GroupID != orderedProfiles[j].GroupID {
-			return orderedProfiles[i].GroupID < orderedProfiles[j].GroupID
-		}
-		if orderedProfiles[i].OrderIndex != orderedProfiles[j].OrderIndex {
-			return orderedProfiles[i].OrderIndex < orderedProfiles[j].OrderIndex
-		}
-		return orderedProfiles[i].ID < orderedProfiles[j].ID
-	})
-	byID := make(map[int64]ProfileInput, len(orderedProfiles))
-	for _, p := range orderedProfiles {
-		byID[p.ID] = p
-	}
-
+	orderedProfiles, byID := indexProfiles(req.Profiles)
 	orderedGroups := make([]PolicyGroupInput, 0, len(req.PolicyGroups))
 	seenGroupTag := make(map[string]bool, len(req.PolicyGroups))
 	for _, g := range req.PolicyGroups {
@@ -715,28 +705,7 @@ func newCompilerState(req CompileRequest) *compilerState {
 	for _, g := range orderedGroups {
 		byTag[g.Tag] = g
 	}
-	byOrigin := make(map[int64]map[string]PolicyGroupInput)
-	addOriginGroup := func(g PolicyGroupInput) {
-		g.Tag = strings.TrimSpace(g.Tag)
-		if g.Tag == "" || strings.EqualFold(g.Tag, "direct") || strings.EqualFold(g.Tag, "block") {
-			return
-		}
-		bucket := byOrigin[g.OriginGroupID]
-		if bucket == nil {
-			bucket = make(map[string]PolicyGroupInput)
-			byOrigin[g.OriginGroupID] = bucket
-		}
-		if _, exists := bucket[g.Tag]; !exists {
-			bucket[g.Tag] = g
-		}
-	}
-	for _, g := range req.AllPolicyGroups {
-		addOriginGroup(g)
-	}
-	for _, g := range orderedGroups {
-		addOriginGroup(g)
-	}
-
+	byOrigin := indexPolicyGroups(req.AllPolicyGroups, orderedGroups)
 	st := &compilerState{
 		req:                  req,
 		profilesByID:         byID,
@@ -764,6 +733,62 @@ func dynamicFilterName(pg PolicyGroupInput, p ProfileInput) string {
 		}
 	}
 	return p.Name
+}
+
+// Keep cycle detection, emitted policy groups and standalone probes on
+// the same interpretation of source groups and original provider names.
+func (st *compilerState) dynamicProfileIDs(pg PolicyGroupInput) ([]int64, error) {
+	if !pg.IncludeAllNodes && len(pg.SourceGroupIds) == 0 {
+		return nil, nil
+	}
+	compile := func(raw, kind string) (*regexp.Regexp, error) {
+		if expr := strings.TrimSpace(raw); expr != "" {
+			re, err := regexp.Compile(expr)
+			if err != nil {
+				return nil, fmt.Errorf("invalid %s regex in group %q: %w", kind, pg.Tag, err)
+			}
+			return re, nil
+		}
+		return nil, nil
+	}
+	include, err := compile(pg.IncludeRegex, "include")
+	if err != nil {
+		return nil, err
+	}
+	exclude, err := compile(pg.ExcludeRegex, "exclude")
+	if err != nil {
+		return nil, err
+	}
+
+	scope := pg.OriginGroupID
+	if scope <= 0 {
+		scope = st.req.ActiveGroupID
+	}
+	if scope <= 0 {
+		scope = st.profilesByID[st.req.ActiveProfileID].GroupID
+	}
+	allowed := make(map[int64]bool, len(pg.SourceGroupIds))
+	for _, id := range pg.SourceGroupIds {
+		if id == -1 {
+			id = scope
+		}
+		if id > 0 {
+			allowed[id] = true
+		}
+	}
+	var ids []int64
+	for i := range st.orderedProfiles {
+		p := &st.orderedProfiles[i]
+		if (len(pg.SourceGroupIds) > 0 && !allowed[p.GroupID]) || isCustomProtocol(*p) {
+			continue
+		}
+		name := dynamicFilterName(pg, *p)
+		if (include != nil && !include.MatchString(name)) || (exclude != nil && exclude.MatchString(name)) {
+			continue
+		}
+		ids = append(ids, p.ID)
+	}
+	return ids, nil
 }
 
 // ensureGroundedDynamic lazily computes (or reuses from a batch cache) the well-founded dynamic
@@ -833,50 +858,10 @@ func (st *compilerState) computeGroundedDynamic() {
 
 	rawDynamic := make(map[string][]int64, len(allGroups))
 	for _, pg := range allGroups {
-		if !pg.IncludeAllNodes && len(pg.SourceGroupIds) == 0 {
-			continue
-		}
-		var incRe, excRe *regexp.Regexp
-		if rawInc := strings.TrimSpace(pg.IncludeRegex); rawInc != "" {
-			var err error
-			if incRe, err = regexp.Compile(rawInc); err != nil {
-				continue
-			}
-		}
-		if rawExc := strings.TrimSpace(pg.ExcludeRegex); rawExc != "" {
-			var err error
-			if excRe, err = regexp.Compile(rawExc); err != nil {
-				continue
-			}
-		}
-		scopeGroupID := pg.OriginGroupID
-		if scopeGroupID <= 0 {
-			scopeGroupID = st.req.ActiveGroupID
-		}
-		allowedGroups := make(map[int64]bool, len(pg.SourceGroupIds))
-		for _, gid := range pg.SourceGroupIds {
-			if gid == -1 && scopeGroupID > 0 {
-				allowedGroups[scopeGroupID] = true
-			} else if gid > 0 {
-				allowedGroups[gid] = true
-			}
-		}
-		gk := pgStackKey(pg)
-		for _, cand := range st.orderedProfiles {
-			if isCustomProtocol(cand) {
-				continue
-			}
-			if len(allowedGroups) > 0 && !allowedGroups[cand.GroupID] {
-				continue
-			}
-			matchName := dynamicFilterName(pg, cand)
-			if incRe != nil && !incRe.MatchString(matchName) {
-				continue
-			}
-			if excRe != nil && excRe.MatchString(matchName) {
-				continue
-			}
-			rawDynamic[gk] = append(rawDynamic[gk], cand.ID)
+		// Invalid filters contribute no edges. Compilation reports the
+		// error if that group is actually used.
+		if ids, err := st.dynamicProfileIDs(pg); err == nil && len(ids) > 0 {
+			rawDynamic[pgStackKey(pg)] = ids
 		}
 	}
 
@@ -1292,56 +1277,19 @@ func (st *compilerState) compilePolicyGroup(
 		}
 	}
 
-	// 2. Dynamic matching via SourceGroupIds / IncludeAllNodes + regex filters
-	if pg.IncludeAllNodes || len(pg.SourceGroupIds) > 0 {
-		var includeRe, excludeRe *regexp.Regexp
-		var err error
-		if strings.TrimSpace(pg.IncludeRegex) != "" {
-			includeRe, err = regexp.Compile(strings.TrimSpace(pg.IncludeRegex))
-			if err != nil {
-				return fmt.Errorf("invalid include regex in group %q: %w", pg.Tag, err)
-			}
-		}
-		if strings.TrimSpace(pg.ExcludeRegex) != "" {
-			excludeRe, err = regexp.Compile(strings.TrimSpace(pg.ExcludeRegex))
-			if err != nil {
-				return fmt.Errorf("invalid exclude regex in group %q: %w", pg.Tag, err)
-			}
-		}
-		scopeGroupID := pg.OriginGroupID
-		if scopeGroupID <= 0 {
-			scopeGroupID = st.req.ActiveGroupID
-		}
-		allowedGroups := make(map[int64]bool, len(pg.SourceGroupIds))
-		for _, gid := range pg.SourceGroupIds {
-			if gid == -1 && scopeGroupID > 0 {
-				allowedGroups[scopeGroupID] = true
-			} else if gid > 0 {
-				allowedGroups[gid] = true
-			}
-		}
-		for _, p := range st.orderedProfiles {
-			if isCustomProtocol(p) {
+	// 2. Dynamic members are eligible only when they cannot create a cycle.
+	ids, err := st.dynamicProfileIDs(pg)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		p := st.profilesByID[id]
+		if err := addProfile(p); err != nil {
+			if strings.Contains(err.Error(), "cycle detected") {
+				st.warnings = append(st.warnings, fmt.Sprintf("skipped %q from group %q to avoid cycle", p.Name, pg.Tag))
 				continue
 			}
-			if len(allowedGroups) > 0 && !allowedGroups[p.GroupID] {
-				continue
-			}
-			matchName := dynamicFilterName(pg, p)
-			if includeRe != nil && !includeRe.MatchString(matchName) {
-				continue
-			}
-			if excludeRe != nil && excludeRe.MatchString(matchName) {
-				continue
-			}
-			// Avoid compiling an invalid cycle if a node inside this dynamic filter detours back into pg.
-			if err := addProfile(p); err != nil {
-				if strings.Contains(err.Error(), "cycle detected") {
-					st.warnings = append(st.warnings, fmt.Sprintf("skipped %q from group %q to avoid cycle", p.Name, pg.Tag))
-					continue
-				}
-				return err
-			}
+			return err
 		}
 	}
 
@@ -1654,7 +1602,7 @@ func (st *compilerState) compileProfileAsTag(
 				st.warnings = append(st.warnings, fmt.Sprintf("node %q: VLESS Encryption + XTLS Vision is unsupported; ignored flow %q (servers requiring Vision will reject the connection)", p.Name, p.Config.Flow))
 			}
 		}
-		ob := BuildProxyOutbound(p.Config, proto, outTag, dnsTag, st.req.ServerDomainStrategy, detourTag)
+		ob := BuildProxyOutbound(p.Config, ProxyProtocol(proto), outTag, dnsTag, st.req.ServerDomainStrategy, detourTag)
 		st.outbounds = append(st.outbounds, ob)
 	}
 	st.emittedTags[outTag] = true
@@ -1726,22 +1674,10 @@ func (st *compilerState) compileGroupFallbackNode(pg PolicyGroupInput, stack []s
 	}
 	nextStack := append(append([]string{}, stack...), key)
 
-	// 1. Validate regex filters upfront identically to compilePolicyGroup.
-	var incRe, excRe *regexp.Regexp
-	if pg.IncludeAllNodes || len(pg.SourceGroupIds) > 0 {
-		var err error
-		if strings.TrimSpace(pg.IncludeRegex) != "" {
-			incRe, err = regexp.Compile(strings.TrimSpace(pg.IncludeRegex))
-			if err != nil {
-				return "", fmt.Errorf("invalid include regex in group %q: %w", pg.Tag, err)
-			}
-		}
-		if strings.TrimSpace(pg.ExcludeRegex) != "" {
-			excRe, err = regexp.Compile(strings.TrimSpace(pg.ExcludeRegex))
-			if err != nil {
-				return "", fmt.Errorf("invalid exclude regex in group %q: %w", pg.Tag, err)
-			}
-		}
+	// 1. Validate before considering any explicit fallbacks.
+	ids, err := st.dynamicProfileIDs(pg)
+	if err != nil {
+		return "", err
 	}
 
 	// 2. Compute the group's current effective explicit & dynamic candidate sets.
@@ -1782,40 +1718,10 @@ func (st *compilerState) compileGroupFallbackNode(pg PolicyGroupInput, stack []s
 		}
 	}
 
-	validDynamic := make(map[int64]bool)
-	var dynamicCandidates []ProfileInput
-	if pg.IncludeAllNodes || len(pg.SourceGroupIds) > 0 {
-		scopeGroupID := pg.OriginGroupID
-		if scopeGroupID <= 0 {
-			scopeGroupID = st.req.ActiveGroupID
-		}
-		allowedGroups := make(map[int64]bool, len(pg.SourceGroupIds))
-		for _, gid := range pg.SourceGroupIds {
-			if gid == -1 && scopeGroupID > 0 {
-				allowedGroups[scopeGroupID] = true
-			} else if gid > 0 {
-				allowedGroups[gid] = true
-			}
-		}
-		for _, p := range st.orderedProfiles {
-			if isCustomProtocol(p) {
-				continue
-			}
-			if len(allowedGroups) > 0 && !allowedGroups[p.GroupID] {
-				continue
-			}
-			matchName := dynamicFilterName(pg, p)
-			if incRe != nil && !incRe.MatchString(matchName) {
-				continue
-			}
-			if excRe != nil && excRe.MatchString(matchName) {
-				continue
-			}
-			if _, hasCycle := st.checkProfileCycleWithStack(p, nextStack); hasCycle {
-				continue
-			}
-			validDynamic[p.ID] = true
-			dynamicCandidates = append(dynamicCandidates, p)
+	validDynamic := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		if _, cycle := st.checkProfileCycleWithStack(st.profilesByID[id], nextStack); !cycle {
+			validDynamic[id] = true
 		}
 	}
 
@@ -1865,7 +1771,11 @@ func (st *compilerState) compileGroupFallbackNode(pg PolicyGroupInput, stack []s
 		}
 		return tag, nil
 	}
-	for _, p := range dynamicCandidates {
+	for _, id := range ids {
+		if !validDynamic[id] {
+			continue
+		}
+		p := st.profilesByID[id]
 		if CompatibilityError(p.Config) != nil {
 			continue
 		}
@@ -1906,6 +1816,17 @@ func NodeDNSResolvers(primary string, backups []string) []string {
 		}
 	}
 	return servers
+}
+
+// An endpoint can share the compiled graph with other hops and rule targets.
+// Only its own DNS settings may replace the default direct resolver.
+func (st *compilerState) endpointResolver(p ProfileInput) string {
+	if isEndpointProtocol(p) {
+		if tag := st.registerNodeDns(p.Config); tag != "" {
+			return tag
+		}
+	}
+	return "dns-direct"
 }
 
 func (st *compilerState) registerNodeDns(c ProxyConfig) string {
@@ -2125,12 +2046,13 @@ func BuildOpenVPNEndpoint(c ProxyConfig, tag, detourTag string) map[string]any {
 }
 
 // BuildProxyOutbound constructs a sing-box v1.14.6 outbound map matching HacBox's existing builder 1:1.
-func BuildProxyOutbound(c ProxyConfig, proto, tag, domainResolverTag, domainResolverStrategy, detourTag string) map[string]any {
+func BuildProxyOutbound(c ProxyConfig, protocol ProxyProtocol, tag, domainResolverTag, domainResolverStrategy, detourTag string) map[string]any {
+	proto := strings.ToUpper(strings.TrimSpace(string(protocol)))
 	ob := map[string]any{"tag": tag}
 	// The outbound network limits payloads, independently of the transport
 	// to the server (e.g. WebSocket or QUIC).
 	if c.TCPOnly {
-		switch strings.ToUpper(strings.TrimSpace(proto)) {
+		switch proto {
 		case "VLESS", "VMESS", "SHADOWSOCKS", "SHADOWSOCKSR", "TROJAN", "SOCKS5", "HYSTERIA", "HYSTERIA2", "TUIC":
 			ob["network"] = "tcp"
 		}
@@ -2149,7 +2071,7 @@ func BuildProxyOutbound(c ProxyConfig, proto, tag, domainResolverTag, domainReso
 		}
 	}
 
-	switch strings.ToUpper(strings.TrimSpace(proto)) {
+	switch proto {
 	case "VLESS":
 		ob["type"] = "vless"
 		ob["server"] = c.Server
@@ -2861,9 +2783,9 @@ func putTransportIfNeeded(ob map[string]any, c ProxyConfig) {
 }
 
 func effectiveProtocol(p ProfileInput) string {
-	pr := strings.ToUpper(strings.TrimSpace(p.Protocol))
+	pr := strings.ToUpper(strings.TrimSpace(string(p.Protocol)))
 	if pr == "" {
-		pr = strings.ToUpper(strings.TrimSpace(p.Config.Protocol))
+		pr = strings.ToUpper(strings.TrimSpace(string(p.Config.Protocol)))
 	}
 	return pr
 }

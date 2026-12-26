@@ -500,6 +500,9 @@ export interface DesktopStrings {
   trafficOtherApps: string
   trafficAppEmpty: string
   trafficDomainEmpty: string
+  trafficHistoryOnlyTitle: string
+  trafficHistoryOnlyHint: string
+  trafficHistoryOnlyDone: string
   trafficClearAllTitle: string
   trafficClearAllHint: string
   trafficClearAllDone: string
@@ -546,6 +549,7 @@ export interface DesktopStrings {
   trafficFilterMinTitle: string
   trafficFilterUnlimited: string
   trafficFilterCustomValue: string
+  trafficFilterInvalid: string
   // Tailscale
   tailscaleTitle: string
   tailscaleTabStatus: string
@@ -1092,9 +1096,9 @@ const ZH_CN: DesktopStrings = {
   trafficNodeHistoryTitle: '节点累计流量',
   trafficNodeHistoryEmpty: '暂无节点流量记录，连接后自动统计',
   trafficResetHistoryBtn: '清空记录',
-  trafficResetConfirmTitle: '清空节点流量记录',
-  trafficResetConfirmHint: '仅重置各节点的累计流量统计，不影响当前会话与代理配置',
-  trafficResetDone: '已清空节点流量记录',
+  trafficResetConfirmTitle: '仅重置节点累计流量',
+  trafficResetConfirmHint: '将重置所有节点的累计流量，保留历史图表。此操作无法撤销。',
+  trafficResetDone: '已重置节点累计流量',
   trafficTopConnectionsTitle: '活跃流量排行',
   trafficViewAllConnections: (n) => `查看全部连接 (${n})`,
   localProxyDialogTitle: '本地代理',
@@ -1136,9 +1140,12 @@ const ZH_CN: DesktopStrings = {
   trafficOtherApps: '系统与其他',
   trafficAppEmpty: '暂无该时段的应用流量记录',
   trafficDomainEmpty: '暂无该时段的域名流量记录',
-  trafficClearAllTitle: '清空流量统计',
-  trafficClearAllHint: '将清空已保存的应用、域名与节点历史流量统计，不影响代理配置',
-  trafficClearAllDone: '已清空流量统计记录',
+  trafficHistoryOnlyTitle: '仅清空历史记录',
+  trafficHistoryOnlyHint: '将清空所有时段的历史记录，保留节点累计流量。此操作无法撤销。',
+  trafficHistoryOnlyDone: '已清空流量历史记录',
+  trafficClearAllTitle: '清空历史记录和节点累计流量',
+  trafficClearAllHint: '将清空所有时段的历史记录和所有节点的累计流量。此操作无法撤销。',
+  trafficClearAllDone: '已清空全部流量统计',
   routingProfileLabel: '路由方案',
   routingProfileDefaultName: '默认',
   routingProfileFollowGlobal: '跟随全局',
@@ -1182,6 +1189,7 @@ const ZH_CN: DesktopStrings = {
   trafficFilterMinTitle: '隐藏小流量',
   trafficFilterUnlimited: '不限',
   trafficFilterCustomValue: '自定义阈值',
+  trafficFilterInvalid: '请输入有效的非负数，可带小数。',
   tailscaleTitle: 'Tailscale',
   tailscaleTabStatus: '状态与设备',
   tailscaleTabSettings: '设置',
@@ -1287,9 +1295,9 @@ const ZH_TW: DesktopStrings = {
   trafficNodeHistoryTitle: '節點累計流量',
   trafficNodeHistoryEmpty: '暫無節點流量紀錄，連線後自動統計',
   trafficResetHistoryBtn: '清空紀錄',
-  trafficResetConfirmTitle: '清空節點流量紀錄',
-  trafficResetConfirmHint: '僅重設各節點的累計流量統計，不影響目前工作階段與代理設定',
-  trafficResetDone: '已清空節點流量紀錄',
+  trafficResetConfirmTitle: '僅重設節點累計流量',
+  trafficResetConfirmHint: '將重設所有節點的累計流量，保留歷史圖表。此操作無法復原。',
+  trafficResetDone: '已重設節點累計流量',
   trafficTopConnectionsTitle: '活躍流量排行',
   trafficViewAllConnections: (n) => `檢視全部連線 (${n})`,
   localProxyDialogTitle: '本機代理',
@@ -1331,9 +1339,12 @@ const ZH_TW: DesktopStrings = {
   trafficOtherApps: '系統與其他',
   trafficAppEmpty: '暫無該時段的應用流量紀錄',
   trafficDomainEmpty: '暫無該時段的網域流量紀錄',
-  trafficClearAllTitle: '清空流量統計',
-  trafficClearAllHint: '將清空已儲存的應用、網域與節點歷史流量統計，不影響代理設定',
-  trafficClearAllDone: '已清空流量統計紀錄',
+  trafficHistoryOnlyTitle: '僅清空歷史紀錄',
+  trafficHistoryOnlyHint: '將清空所有時段的歷史紀錄，保留節點累計流量。此操作無法復原。',
+  trafficHistoryOnlyDone: '已清空流量歷史紀錄',
+  trafficClearAllTitle: '清空歷史紀錄和節點累計流量',
+  trafficClearAllHint: '將清空所有時段的歷史紀錄和所有節點的累計流量。此操作無法復原。',
+  trafficClearAllDone: '已清空所有流量統計',
   routingProfileLabel: '路由方案',
   routingProfileDefaultName: '預設',
   routingProfileFollowGlobal: '跟隨全域',
@@ -1377,6 +1388,7 @@ const ZH_TW: DesktopStrings = {
   trafficFilterMinTitle: '隱藏小流量',
   trafficFilterUnlimited: '不限',
   trafficFilterCustomValue: '自訂門檻',
+  trafficFilterInvalid: '請輸入有效的非負數，可含小數。',
   controllerPanel: '面板網址',
   controllerNativePanel: '內嵌儀表板',
   controllerOpen: '開啟',
@@ -1969,9 +1981,9 @@ const EN: DesktopStrings = {
   trafficNodeHistoryTitle: 'Node Traffic History',
   trafficNodeHistoryEmpty: 'No node traffic recorded yet',
   trafficResetHistoryBtn: 'Reset',
-  trafficResetConfirmTitle: 'Reset Node Traffic',
-  trafficResetConfirmHint: 'Clears cumulative counters for all nodes without affecting your active session.',
-  trafficResetDone: 'Node traffic history cleared',
+  trafficResetConfirmTitle: 'Reset server totals only',
+  trafficResetConfirmHint: 'Reset all server totals and keep historical charts. This cannot be undone.',
+  trafficResetDone: 'Server totals reset',
   trafficTopConnectionsTitle: 'Top Active Connections',
   trafficViewAllConnections: (n) => `View all connections (${n})`,
   localProxyDialogTitle: 'Local Proxy',
@@ -2013,9 +2025,12 @@ const EN: DesktopStrings = {
   trafficOtherApps: 'System & Other',
   trafficAppEmpty: 'No app traffic recorded for this period',
   trafficDomainEmpty: 'No domain traffic recorded for this period',
-  trafficClearAllTitle: 'Clear Traffic History',
-  trafficClearAllHint: 'Clears saved app, domain, and node traffic history without affecting your proxy settings.',
-  trafficClearAllDone: 'Traffic history cleared',
+  trafficHistoryOnlyTitle: 'Clear history only',
+  trafficHistoryOnlyHint: 'Clear all time periods and keep server totals. This cannot be undone.',
+  trafficHistoryOnlyDone: 'Traffic history cleared',
+  trafficClearAllTitle: 'Clear history and server totals',
+  trafficClearAllHint: 'Clear all time periods and all server totals. This cannot be undone.',
+  trafficClearAllDone: 'All traffic statistics cleared',
   routingProfileLabel: 'Routing Profile',
   routingProfileDefaultName: 'Default',
   routingProfileFollowGlobal: 'Follow Global',
@@ -2059,6 +2074,7 @@ const EN: DesktopStrings = {
   trafficFilterMinTitle: 'Hide Below',
   trafficFilterUnlimited: 'No limit',
   trafficFilterCustomValue: 'Custom threshold',
+  trafficFilterInvalid: 'Enter a valid nonnegative number. Decimals are allowed.',
   tailscaleTitle: 'Tailscale',
   tailscaleTabStatus: 'Status & Devices',
   tailscaleTabSettings: 'Settings',

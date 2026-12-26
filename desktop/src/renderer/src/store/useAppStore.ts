@@ -96,6 +96,8 @@ export interface SubscriptionRefreshReport {
   }[]
 }
 
+export type TrafficReset = 'history' | 'profiles' | 'all'
+
 interface AppStoreState {
   ready: boolean
   coreDisconnected: boolean
@@ -223,9 +225,9 @@ interface AppStoreState {
   stopRefresh: () => void
   refreshAllSubscriptions: (groupIds?: number[]) => Promise<SubscriptionRefreshReport>
   clearLatencies: (groupId: number) => Promise<void>
-  resetProfileTraffic: () => Promise<void>
+  trafficResetBusy: boolean
   fetchTrafficStats: (range: TrafficRange) => Promise<TrafficStatsResponse>
-  resetAllTrafficHistory: () => Promise<void>
+  resetTraffic: (scope: TrafficReset) => Promise<boolean>
   deleteTimedOut: (groupId: number, profileIds: number[], run: string, revision?: number) => Promise<number>
   deduplicateProfiles: (groupId: number) => Promise<number>
   exportGroupLinks: (groupId: number) => Promise<{ links: string; exported: number; skipped: number }>
@@ -254,7 +256,6 @@ interface AppStoreState {
   applyPolicyTemplate: (revision?: number) => Promise<boolean>
   selectPolicyOutbound: (groupTag: string, targetTag: string, subGroupId?: number) => Promise<void>
   testPolicyGroup: (groupTag: string) => Promise<void>
-  refreshRuntimeGroups: () => Promise<void>
   refreshConnections: () => Promise<void>
   clearConnections: () => void
   closeConnection: (id: string) => Promise<void>
@@ -275,7 +276,6 @@ interface AppStoreState {
   uninstallPrivilege: () => Promise<void>
   checkDesktopUpdate: () => Promise<void>
   setMacAutomatic: (enabled: boolean) => Promise<void>
-  checkDesktopUpdateSilent: () => Promise<void>
   downloadDesktopUpdate: () => Promise<void>
   pauseDesktopUpdate: () => Promise<void>
   cancelDesktopUpdate: () => Promise<void>
@@ -1622,30 +1622,47 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     get().applySnapshot(snap)
   },
 
-  resetProfileTraffic: async () => {
-    const strings = resolveStrings(get().settings?.language || 'ZH_CN')
-    try {
-      const snap = await window.hacbox.rpc<StateSnapshot>('profiles/resetTraffic')
-      get().applySnapshot(snap)
-      get().toast(strings.trafficResetDone, 'success')
-    } catch (err) {
-      get().toast((err as Error).message, 'error')
-    }
-  },
+  trafficResetBusy: false,
 
   fetchTrafficStats: async (range) => {
     return window.hacbox.rpc<TrafficStatsResponse>('traffic/stats', { range })
   },
 
-  resetAllTrafficHistory: async () => {
-    const strings = resolveStrings(get().settings?.language || 'ZH_CN')
+  resetTraffic: async (scope) => {
+    if (get().trafficResetBusy || coreDisconnected) return false
+    const epoch = connectionEpoch
+    const language = get().settings?.language
+    const strings = resolveStrings(language || 'ZH_CN')
+    const t = macText(language)
+    set({ trafficResetBusy: true })
     try {
-      await window.hacbox.rpc('traffic/reset', { includeProfiles: true })
-      const snap = await window.hacbox.rpc<StateSnapshot>('state/get')
-      get().applySnapshot(snap)
-      get().toast(strings.trafficClearAllDone, 'success')
-    } catch (err) {
-      get().toast((err as Error).message, 'error')
+      if (scope === 'profiles') {
+        const snap = await window.hacbox.rpc<StateSnapshot>('profiles/resetTraffic', {})
+        if (epoch !== connectionEpoch) return false
+        get().applySnapshot(snap)
+      } else {
+        await window.hacbox.rpc('traffic/reset', { includeProfiles: scope === 'all' })
+        if (epoch !== connectionEpoch) return false
+        if (scope === 'all') {
+          try {
+            const snap = await window.hacbox.rpc<StateSnapshot>('state/get')
+            if (epoch !== connectionEpoch) return false
+            get().applySnapshot(snap)
+          } catch {
+            if (epoch !== connectionEpoch) return false
+            get().toast(t('统计已清空，节点数据刷新失败。', '統計已清空，節點資料重新整理失敗。', 'Statistics cleared. Server totals could not be refreshed.'), 'info')
+            return true
+          }
+        }
+      }
+      const done = { history: strings.trafficHistoryOnlyDone, profiles: strings.trafficResetDone, all: strings.trafficClearAllDone }
+      get().toast(done[scope], 'success')
+      return true
+    } catch {
+      if (epoch === connectionEpoch) get().toast(t('流量重置未确认，请刷新后核对。', '流量重設未確認，請重新整理後核對。', 'Traffic reset could not be confirmed. Refresh to verify.'), 'error')
+      return false
+    } finally {
+      set({ trafficResetBusy: false })
     }
   },
 
@@ -1926,15 +1943,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set({ egressTargetGroupTag: clean })
       routeEpoch++
       void get().inspectEgressIp({ force: true })
-    }
-  },
-
-  refreshRuntimeGroups: async () => {
-    try {
-      const list = await window.hacbox.rpc<OutboundGroupSnapshot[]>('policy/runtimeGroups')
-      set({ runtimeGroups: list || [] })
-    } catch {
-      // ignore on older running core daemon
     }
   },
 
@@ -2612,16 +2620,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       get().toast(macText(get().settings?.language)(
         '检查更新失败，请稍后重试。', '檢查更新失敗，請稍後重試。', 'Update check failed. Please try again later.'
       ), 'error')
-    }
-  },
-
-  checkDesktopUpdateSilent: async () => {
-    if (isMacDesktop) return // The main process owns all automatic checks.
-    try {
-      const st = await window.hacbox.updateCheck({ silent: true })
-      set({ updateState: st })
-    } catch {
-      // Silent startup checks never surface network errors.
     }
   },
 

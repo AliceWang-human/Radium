@@ -39,7 +39,7 @@ func TestMacTrafficRestoreEndpointSwapAndArchive(t *testing.T) {
 			})
 		}
 	}
-	s.moveHistory(restoreMoves(before, after, s.data.DailyNodes))
+	s.moveHistory(restoreMoves(restoreSources(before, after), s.data.DailyNodes))
 	for period, n := range map[string]int64{"day": 1, "week": 2, "month": 3} {
 		got := s.Query(period, now)
 		want := map[int64]model.NodeTrafficTotal{
@@ -185,11 +185,11 @@ func TestMacTrafficRestoreArchivesChainWithReplacedTarget(t *testing.T) {
 	}}
 	after := clonePersistedData(*before)
 	daily := map[string]map[int64]model.NodeTrafficTotal{"2026-01-01": {2: {TxBytes: 8}}}
-	if moves := restoreMoves(before, &after, daily); len(moves) != 0 {
+	if moves := restoreMoves(restoreSources(before, &after), daily); len(moves) != 0 {
 		t.Fatalf("unmodified chain should retain history: %v", moves)
 	}
 	after.Profiles[0].Config.Server = "new.invalid"
-	if moves := restoreMoves(before, &after, daily); !reflect.DeepEqual(moves, map[int64]int64{2: archivedNodeID}) {
+	if moves := restoreMoves(restoreSources(before, &after), daily); !reflect.DeepEqual(moves, map[int64]int64{2: archivedNodeID}) {
 		t.Fatalf("same hop ID must not inherit a replaced endpoint: %v", moves)
 	}
 }

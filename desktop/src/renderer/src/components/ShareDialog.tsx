@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { PrismDialog, PrismPillButton as Button } from '@/prism/PrismKit'
 import { useAppStore } from '@/store/useAppStore'
 import { macText } from '@/utils/macAccess'

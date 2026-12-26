@@ -12,7 +12,7 @@ version="$(plutil -extract version raw "$config")"
 build_number=3
 case "${1:-}" in
   '') [[ "$#" == 0 ]] ;;
-  --updater) [[ "$#" == 1 ]]; features=updater; build_number=28 ;;
+  --updater) [[ "$#" == 1 ]]; features=updater; build_number=30 ;;
   --qa-updater)
     [[ "$#" == 2 && "$2" =~ ^1\.0\.[05678]$ && "${BARIUM_QA_FEED_SHA256:-}" =~ ^[0-9a-f]{64}(,[0-9a-f]{64})*$ ]]
     features=qa-updater; version="$2"; build_number="$2" ;;

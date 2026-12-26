@@ -2,13 +2,10 @@ package parser
 
 import (
 	"bytes"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"net"
-	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -29,343 +26,15 @@ func ParseShareLink(raw string) (*ParsedProxy, bool) {
 		return nil, false
 	}
 	if node, ok := subscription.ParseProviderLink(line); ok {
-		return &ParsedProxy{Name: node.Name, Config: model.FromTopologyConfig(node.Config)}, true
+		return &ParsedProxy{Name: node.Name, Config: node.Config}, true
 	}
+	// HTTP(S) can also identify a subscription. Only the standalone
+	// desktop importer applies the explicit proxy URL heuristic.
 	lower := strings.ToLower(line)
-	switch {
-	case strings.HasPrefix(lower, "openconnect://"):
-		return parseOpenConnectLink(line)
-	case strings.HasPrefix(lower, "shadowtls://"):
-		return parseShadowTLS(line)
-	case strings.HasPrefix(lower, "ssh://"):
-		return parseSSH(line)
-	case strings.HasPrefix(lower, "snell://"):
-		return parseSnell(line)
-	case strings.HasPrefix(lower, "wireguard://"), strings.HasPrefix(lower, "wg://"):
-		return parseWireGuard(line)
-	case strings.HasPrefix(lower, "naive+https://"), strings.HasPrefix(lower, "naive+quic://"), strings.HasPrefix(lower, "naive://"):
-		return parseNaive(line)
-	case strings.HasPrefix(lower, "ssr://"):
-		return parseShadowsocksR(line)
-	case strings.HasPrefix(lower, "juicity://"):
-		return parseJuicity(line)
-	case strings.HasPrefix(lower, "mierus://"), strings.HasPrefix(lower, "mieru://"):
-		return parseMieru(line)
-	case strings.HasPrefix(lower, "trusttunnel://"), strings.HasPrefix(lower, "tt://"):
-		return parseTrustTunnel(line)
-	case strings.HasPrefix(lower, "masque://"):
-		return parseMasque(line)
-	case strings.HasPrefix(lower, "openvpn://"), strings.HasPrefix(lower, "ovpn://"):
-		return parseOpenVPNLink(line)
-	case strings.HasPrefix(lower, "socks5://"), strings.HasPrefix(lower, "socks5h://"), strings.HasPrefix(lower, "socks4a://"), strings.HasPrefix(lower, "socks4://"), strings.HasPrefix(lower, "socks://"):
-		return parseSocks(line)
-	case strings.HasPrefix(lower, "http://"), strings.HasPrefix(lower, "https://"):
-		// Only treat as proxy link if it has credentials or an explicit non-default port and no subscription path
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
 		return parseHttpProxy(line)
-	default:
-		return nil, false
 	}
-}
-
-func parseShadowTLS(line string) (*ParsedProxy, bool) {
-	u, err := url.Parse(line)
-	if err != nil || u.Hostname() == "" {
-		return nil, false
-	}
-	port := parsePortOrDefault(u.Port(), 443)
-	q := u.Query()
-	ver := intVal(firstNonEmpty(q.Get("version"), q.Get("v")), 3)
-	pass := firstNonEmpty(q.Get("password"), q.Get("pass"))
-	sni := firstNonEmpty(q.Get("sni"), q.Get("host"), q.Get("peer"))
-	if u.User != nil {
-		rawUser := u.User.Username()
-		if p, ok := u.User.Password(); ok && p != "" {
-			rawUser = rawUser + ":" + p
-		}
-		if decoded, decErr := decodeBase64Flexible(rawUser); decErr == nil && strings.HasPrefix(strings.TrimSpace(decoded), "{") {
-			var obj map[string]any
-			if json.Unmarshal([]byte(decoded), &obj) == nil {
-				if v := intVal(obj["version"], 0); v >= 1 && v <= 3 {
-					ver = v
-				}
-				if p := strVal(obj["password"]); p != "" {
-					pass = p
-				}
-				if h := firstNonEmpty(strVal(obj["host"]), strVal(obj["sni"])); h != "" && sni == "" {
-					sni = h
-				}
-			}
-		} else if pass == "" {
-			pass = rawUser
-		}
-	}
-	if ver < 1 || ver > 3 {
-		ver = 3
-	}
-	name := percentDecode(u.Fragment)
-	if name == "" {
-		name = fmt.Sprintf("ShadowTLS %s:%d", u.Hostname(), port)
-	}
-	cfg := model.DefaultProxyConfig()
-	cfg.Protocol = model.ProtocolShadowTLS
-	cfg.Server = u.Hostname()
-	cfg.ServerPort = port
-	cfg.ProtocolVersion = ver
-	cfg.Password = pass
-	cfg.TlsEnabled = true
-	cfg.Sni = sni
-	cfg.Alpn = splitCSV(q.Get("alpn"))
-	cfg.AllowInsecure = resolveAllowInsecure(q.Get("insecure"), q.Get("allowInsecure"), q.Get("allow_insecure"), q.Get("skip-cert-verify"))
-	cfg.UtlsFingerprint = firstNonEmpty(q.Get("fp"), q.Get("fingerprint"))
-	return &ParsedProxy{Name: name, Config: cfg}, true
-}
-
-func parseSSH(line string) (*ParsedProxy, bool) {
-	u, err := url.Parse(line)
-	if err != nil || u.Hostname() == "" {
-		return nil, false
-	}
-	port := parsePortOrDefault(u.Port(), 22)
-	q := u.Query()
-	user := "root"
-	pass := ""
-	if u.User != nil {
-		if un := u.User.Username(); un != "" {
-			user = un
-		}
-		pass, _ = u.User.Password()
-	}
-	if p := q.Get("password"); p != "" && pass == "" {
-		pass = p
-	}
-	pk := firstNonEmpty(q.Get("pk"), q.Get("private_key"), q.Get("private-key"))
-	if pk != "" && !strings.Contains(pk, "PRIVATE KEY") {
-		if decoded, decErr := decodeBase64Flexible(pk); decErr == nil && strings.Contains(decoded, "PRIVATE KEY") {
-			pk = decoded
-		}
-	}
-	name := percentDecode(u.Fragment)
-	if name == "" {
-		name = fmt.Sprintf("SSH %s:%d", u.Hostname(), port)
-	}
-	cfg := model.DefaultProxyConfig()
-	cfg.Protocol = model.ProtocolSSH
-	cfg.Server = u.Hostname()
-	cfg.ServerPort = port
-	cfg.Username = user
-	cfg.Password = pass
-	cfg.SshPrivateKey = pk
-	cfg.SshPrivateKeyPassphrase = firstNonEmpty(q.Get("passphrase"), q.Get("private_key_passphrase"))
-	cfg.SshHostKey = splitCSV(firstNonEmpty(q.Get("hk"), q.Get("host_key")))
-	cfg.SshClientVersion = firstNonEmpty(q.Get("client_version"), q.Get("client-version"))
-	return &ParsedProxy{Name: name, Config: cfg}, true
-}
-
-func parseSnell(line string) (*ParsedProxy, bool) {
-	u, err := url.Parse(line)
-	if err != nil || u.Hostname() == "" {
-		return nil, false
-	}
-	port := parsePortOrDefault(u.Port(), 443)
-	q := u.Query()
-	psk := firstNonEmpty(q.Get("psk"), q.Get("password"))
-	if psk == "" && u.User != nil {
-		psk = u.User.Username()
-		if p, ok := u.User.Password(); ok && p != "" {
-			psk = psk + ":" + p
-		}
-	}
-	ver := 4
-	if intVal(firstNonEmpty(q.Get("version"), q.Get("v")), 4) == 6 {
-		ver = 6
-	}
-	name := percentDecode(u.Fragment)
-	if name == "" {
-		name = fmt.Sprintf("Snell %s:%d", u.Hostname(), port)
-	}
-	cfg := model.DefaultProxyConfig()
-	cfg.Protocol = model.ProtocolSnell
-	cfg.Server = u.Hostname()
-	cfg.ServerPort = port
-	cfg.ProtocolVersion = ver
-	cfg.Password = psk
-	cfg.SnellUserKey = firstNonEmpty(q.Get("userkey"), q.Get("user_key"))
-	cfg.SnellReuse = isTruthy(q.Get("reuse"))
-	cfg.ObfsType = firstNonEmpty(q.Get("obfs"), q.Get("obfs_mode"), q.Get("obfs-mode"))
-	cfg.TransportHost = firstNonEmpty(q.Get("obfs-host"), q.Get("obfs_host"), q.Get("host"))
-	cfg.SnellMode = q.Get("mode")
-	return &ParsedProxy{Name: name, Config: cfg}, true
-}
-
-func parseWireGuard(line string) (*ParsedProxy, bool) {
-	norm := line
-	if strings.HasPrefix(strings.ToLower(norm), "wg://") {
-		norm = "wireguard://" + norm[len("wg://"):]
-	}
-	u, err := url.Parse(norm)
-	if err != nil || u.Hostname() == "" {
-		return nil, false
-	}
-	priv := ""
-	if u.User != nil {
-		priv = u.User.Username()
-	}
-	port := parsePortOrDefault(u.Port(), 51820)
-	q := u.Query()
-	if priv == "" {
-		priv = q.Get("privatekey")
-	}
-	pub := firstNonEmpty(q.Get("publickey"), q.Get("peer_public_key"))
-	if priv == "" || pub == "" {
-		return nil, false
-	}
-	name := percentDecode(u.Fragment)
-	if name == "" {
-		name = fmt.Sprintf("WG %s:%d", u.Hostname(), port)
-	}
-	addrs := splitCSV(firstNonEmpty(q.Get("address"), q.Get("ip")))
-	if len(addrs) == 0 {
-		addrs = []string{"10.0.0.2/32"}
-	}
-	var reserved []int
-	for _, tok := range splitCSV(q.Get("reserved")) {
-		n, err := strconv.ParseUint(tok, 10, 8)
-		if err != nil {
-			return nil, false
-		}
-		reserved = append(reserved, int(n))
-	}
-	if len(reserved) != 0 && len(reserved) != 3 {
-		return nil, false
-	}
-	cfg := model.DefaultProxyConfig()
-	cfg.Protocol = model.ProtocolWireGuard
-	for _, key := range []string{"allowedips", "allowed_ips", "allowed-ips"} {
-		for _, raw := range q[key] {
-			ranges := splitCSV(raw)
-			if len(ranges) == 0 {
-				return nil, false
-			}
-			for _, cidr := range ranges {
-				if _, err := netip.ParsePrefix(cidr); err != nil {
-					return nil, false
-				}
-				cfg.WgAllowedIPs = append(cfg.WgAllowedIPs, cidr)
-			}
-		}
-	}
-	if value := firstNonEmpty(q.Get("keepalive"), q.Get("persistentkeepalive"), q.Get("persistent_keepalive_interval")); value != "" {
-		interval, err := strconv.ParseUint(value, 10, 16)
-		if err != nil {
-			return nil, false
-		}
-		cfg.WgPersistentKeepalive = uint16(interval)
-	}
-	cfg.Server = u.Hostname()
-	cfg.ServerPort = port
-	cfg.WgPrivateKey = priv
-	if raw := q.Get("amnezia"); raw != "" {
-		var rawMap map[string]any
-		if err := json.Unmarshal([]byte(raw), &rawMap); err != nil {
-			return nil, false
-		}
-		awgOpts, awgOK := subscription.AmneziaOptionsStrict(rawMap)
-		if !awgOK || len(awgOpts) == 0 {
-			return nil, false
-		}
-		cfg.WgAmnezia = awgOpts
-	}
-	cfg.WgPeerPublicKey = pub
-	cfg.WgPreSharedKey = firstNonEmpty(q.Get("presharedkey"), q.Get("psk"))
-	cfg.WgLocalAddresses = addrs
-	cfg.WgReserved = reserved
-	if mtu, err := strconv.Atoi(q.Get("mtu")); err == nil && mtu >= 1280 {
-		cfg.WgMtu = mtu
-	}
-	return &ParsedProxy{Name: name, Config: cfg}, true
-}
-
-func parseNaive(line string) (*ParsedProxy, bool) {
-	lower := strings.ToLower(line)
-	isQuic := strings.HasPrefix(lower, "naive+quic://")
-	normalized := line
-	switch {
-	case strings.HasPrefix(lower, "naive+https://"):
-		normalized = "https://" + line[len("naive+https://"):]
-	case strings.HasPrefix(lower, "naive+quic://"):
-		normalized = "https://" + line[len("naive+quic://"):]
-	case strings.HasPrefix(lower, "naive://"):
-		normalized = "https://" + line[len("naive://"):]
-	}
-	u, err := url.Parse(normalized)
-	if err != nil || u.Hostname() == "" {
-		return nil, false
-	}
-	port := parsePortOrDefault(u.Port(), 443)
-	user, pass := "", ""
-	if u.User != nil {
-		user = u.User.Username()
-		pass, _ = u.User.Password()
-	}
-	q := u.Query()
-	name := percentDecode(u.Fragment)
-	if name == "" {
-		name = fmt.Sprintf("Naive %s:%d", u.Hostname(), port)
-	}
-	cfg := model.DefaultProxyConfig()
-	cfg.Protocol = model.ProtocolNaive
-	cfg.Server = u.Hostname()
-	cfg.ServerPort = port
-	cfg.Username = user
-	cfg.Password = pass
-	cfg.NaiveQuic = isQuic || isTruthy(q.Get("quic"))
-	cfg.NaiveUot = !strings.EqualFold(q.Get("uot"), "0") && !strings.EqualFold(q.Get("uot"), "false")
-	cfg.TlsEnabled = true
-	cfg.Sni = firstNonEmpty(q.Get("sni"), q.Get("peer"), u.Hostname())
-	cfg.AllowInsecure = resolveAllowInsecure(q.Get("insecure"), q.Get("allowInsecure"), q.Get("allow_insecure"), q.Get("skip-cert-verify"))
-	cfg.UtlsFingerprint = firstNonEmpty(q.Get("fp"), q.Get("fingerprint"))
-	if ech := strings.TrimSpace(q.Get("ech")); ech != "" {
-		cfg.EchEnabled = true
-		cfg.EchConfig = ech
-	}
-	return &ParsedProxy{Name: name, Config: cfg}, true
-}
-
-func parseSocks(line string) (*ParsedProxy, bool) {
-	u, err := url.Parse(line)
-	if err != nil || u.Hostname() == "" {
-		return nil, false
-	}
-	port := parsePortOrDefault(u.Port(), 1080)
-	user, pass := "", ""
-	if u.User != nil {
-		user = u.User.Username()
-		pass, _ = u.User.Password()
-		if pass == "" && !strings.Contains(user, ":") {
-			if dec, err := decodeBase64Flexible(user); err == nil && strings.Contains(dec, ":") {
-				user, pass, _ = strings.Cut(dec, ":")
-			}
-		}
-	}
-	ver := "5"
-	switch strings.ToLower(u.Scheme) {
-	case "socks4":
-		ver = "4"
-	case "socks4a":
-		ver = "4a"
-	}
-	name := percentDecode(u.Fragment)
-	if name == "" {
-		name = fmt.Sprintf("SOCKS%s %s:%d", ver, u.Hostname(), port)
-	}
-	cfg := model.DefaultProxyConfig()
-	cfg.Protocol = model.ProtocolSOCKS5
-	cfg.SocksVersion = ver
-	cfg.Server = u.Hostname()
-	cfg.ServerPort = port
-	cfg.Username = user
-	cfg.Password = pass
-	return &ParsedProxy{Name: name, Config: cfg}, true
+	return nil, false
 }
 
 func parseHttpProxy(line string) (*ParsedProxy, bool) {
@@ -381,13 +50,13 @@ func parseHttpProxy(line string) (*ParsedProxy, bool) {
 		return nil, false
 	}
 	isHttps := strings.EqualFold(u.Scheme, "https")
-	port := parsePortOrDefault(u.Port(), map[bool]int{true: 443, false: 8080}[isHttps])
+	port := subscription.PortOrDefault(u.Port(), map[bool]int{true: 443, false: 8080}[isHttps])
 	user, pass := "", ""
 	if u.User != nil {
 		user = u.User.Username()
 		pass, _ = u.User.Password()
 	}
-	name := percentDecode(u.Fragment)
+	name := subscription.ShareName(u)
 	if name == "" {
 		name = fmt.Sprintf("HTTP %s:%d", u.Hostname(), port)
 	}
@@ -398,639 +67,6 @@ func parseHttpProxy(line string) (*ParsedProxy, bool) {
 	cfg.Username = user
 	cfg.Password = pass
 	cfg.TlsEnabled = isHttps
-	return &ParsedProxy{Name: name, Config: cfg}, true
-}
-
-func parseShadowsocksR(line string) (*ParsedProxy, bool) {
-	rawBody := strings.TrimSpace(line[len("ssr://"):])
-	decoded, err := decodeBase64Flexible(rawBody)
-	if err != nil || decoded == "" {
-		return nil, false
-	}
-	mainPart := decoded
-	queryPart := ""
-	if idx := strings.Index(decoded, "/?"); idx >= 0 {
-		mainPart = decoded[:idx]
-		queryPart = decoded[idx+2:]
-	} else if idx := strings.Index(decoded, "?"); idx >= 0 {
-		mainPart = decoded[:idx]
-		queryPart = decoded[idx+1:]
-	}
-	// Format: server:port:protocol:method:obfs:base64(password)
-	// Handle IPv6 addresses by splitting from the right (5 colons).
-	parts := make([]string, 6)
-	rem := mainPart
-	for i := 5; i >= 1; i-- {
-		idx := strings.LastIndex(rem, ":")
-		if idx < 0 {
-			return nil, false
-		}
-		parts[i] = rem[idx+1:]
-		rem = rem[:idx]
-	}
-	parts[0] = strings.Trim(rem, "[]")
-	server := strings.TrimSpace(parts[0])
-	port := parsePortOrDefault(parts[1], 0)
-	if server == "" || port <= 0 {
-		return nil, false
-	}
-	pass, err := decodeBase64Flexible(parts[5])
-	if err != nil {
-		pass = parts[5]
-	}
-	cfg := model.DefaultProxyConfig()
-	cfg.Protocol = model.ProtocolShadowsocksR
-	cfg.Server = server
-	cfg.ServerPort = port
-	cfg.SsrProtocol = firstNonEmpty(parts[2], "origin")
-	cfg.Method = firstNonEmpty(parts[3], "aes-256-cfb")
-	cfg.SsrObfs = firstNonEmpty(parts[4], "plain")
-	cfg.Password = pass
-
-	name := ""
-	if queryPart != "" {
-		if q, err := url.ParseQuery(queryPart); err == nil {
-			if op := q.Get("obfsparam"); op != "" {
-				if d, err := decodeBase64Flexible(op); err == nil {
-					cfg.SsrObfsParam = d
-				} else {
-					cfg.SsrObfsParam = op
-				}
-			}
-			if pp := q.Get("protoparam"); pp != "" {
-				if d, err := decodeBase64Flexible(pp); err == nil {
-					cfg.SsrProtocolParam = d
-				} else {
-					cfg.SsrProtocolParam = pp
-				}
-			}
-			if remStr := q.Get("remarks"); remStr != "" {
-				if d, err := decodeBase64Flexible(remStr); err == nil {
-					name = strings.TrimSpace(d)
-				} else {
-					name = strings.TrimSpace(remStr)
-				}
-			}
-		}
-	}
-	if name == "" {
-		name = fmt.Sprintf("SSR %s:%d", server, port)
-	}
-	return &ParsedProxy{Name: name, Config: cfg}, true
-}
-
-func parseJuicity(line string) (*ParsedProxy, bool) {
-	u, err := url.Parse(line)
-	if err != nil || u.Hostname() == "" || u.User == nil {
-		return nil, false
-	}
-	uuid := u.User.Username()
-	pass, _ := u.User.Password()
-	if uuid == "" {
-		return nil, false
-	}
-	q := u.Query()
-	port := parsePortOrDefault(u.Port(), 443)
-	name := percentDecode(u.Fragment)
-	if name == "" {
-		name = fmt.Sprintf("Juicity %s:%d", u.Hostname(), port)
-	}
-	cfg := model.DefaultProxyConfig()
-	cfg.Protocol = model.ProtocolJuicity
-	cfg.Server = u.Hostname()
-	cfg.ServerPort = port
-	cfg.UUID = uuid
-	cfg.Password = pass
-	cfg.CongestionControl = firstNonEmpty(q.Get("congestion_control"), q.Get("cc"), "bbr")
-	cfg.JuicityPinnedCertSha256 = firstNonEmpty(q.Get("pinned_certchain_sha256"), q.Get("pin"))
-	cfg.TlsEnabled = true
-	cfg.Sni = firstNonEmpty(q.Get("sni"), u.Hostname())
-	cfg.AllowInsecure = resolveAllowInsecure(q.Get("allowInsecure"), q.Get("insecure"), q.Get("allow_insecure"), q.Get("skip-cert-verify"))
-	if alpn := splitCSV(q.Get("alpn")); len(alpn) > 0 {
-		cfg.Alpn = alpn
-	}
-	return &ParsedProxy{Name: name, Config: cfg}, true
-}
-
-func readProtoVarint(b []byte, pos int) (uint64, int, bool) {
-	var v uint64
-	var shift uint
-	for pos < len(b) && shift < 64 {
-		c := b[pos]
-		pos++
-		v |= uint64(c&0x7f) << shift
-		if c&0x80 == 0 {
-			return v, pos, true
-		}
-		shift += 7
-	}
-	return 0, pos, false
-}
-
-func skipProtoField(b []byte, pos int, wireType uint64) (int, bool) {
-	switch wireType {
-	case 0:
-		_, next, ok := readProtoVarint(b, pos)
-		return next, ok
-	case 1:
-		if pos+8 > len(b) {
-			return 0, false
-		}
-		return pos + 8, true
-	case 2:
-		l, next, ok := readProtoVarint(b, pos)
-		if !ok || l > uint64(len(b)-next) {
-			return 0, false
-		}
-		return next + int(l), true
-	case 5:
-		if pos+4 > len(b) {
-			return 0, false
-		}
-		return pos + 4, true
-	default:
-		return 0, false
-	}
-}
-
-func parseMieruProtobuf(rawPayload string) (*ParsedProxy, bool) {
-	fragName := ""
-	if idx := strings.IndexByte(rawPayload, '#'); idx >= 0 {
-		fragName = percentDecode(rawPayload[idx+1:])
-		rawPayload = rawPayload[:idx]
-	}
-	data, err := decodeBase64BytesFlexible(rawPayload)
-	if err != nil || len(data) == 0 {
-		return nil, false
-	}
-	type pbBinding struct {
-		port      int
-		portRange string
-		protocol  string
-	}
-	type pbServer struct {
-		ip       string
-		domain   string
-		bindings []pbBinding
-	}
-	type pbDialer struct {
-		set          bool
-		protocol     string
-		host         string
-		port         int
-		udpAssociate bool
-		username     string
-		password     string
-	}
-	type pbProfile struct {
-		name           string
-		user           string
-		pass           string
-		servers        []pbServer
-		mtu            int
-		multiplexing   string
-		handshakeMode  string
-		trafficPattern string
-		dialer         pbDialer
-	}
-
-	parseDialer := func(b []byte) (pbDialer, bool) {
-		res := pbDialer{set: true}
-		var hasAuth bool
-		pos := 0
-		for pos < len(b) {
-			key, next, ok := readProtoVarint(b, pos)
-			if !ok {
-				return res, false
-			}
-			pos = next
-			fn, wt := key>>3, key&0x07
-			switch {
-			case fn == 1 && wt == 0:
-				v, n2, ok := readProtoVarint(b, pos)
-				if !ok {
-					return res, false
-				}
-				if v != 1 { // Only SOCKS5_PROXY_PROTOCOL (1) is defined/supported by Mieru.
-					return res, false
-				}
-				res.protocol = "socks5"
-				pos = n2
-			case fn == 2 && wt == 2:
-				l, n2, ok := readProtoVarint(b, pos)
-				if !ok || l > uint64(len(b)-n2) {
-					return res, false
-				}
-				res.host = strings.TrimSpace(string(b[n2 : n2+int(l)]))
-				pos = n2 + int(l)
-			case fn == 3 && wt == 0:
-				v, n2, ok := readProtoVarint(b, pos)
-				if !ok || v < 1 || v > 65535 {
-					return res, false
-				}
-				res.port = int(v)
-				pos = n2
-			case fn == 4 && wt == 0:
-				v, n2, ok := readProtoVarint(b, pos)
-				if !ok || (v != 0 && v != 1) {
-					return res, false
-				}
-				res.udpAssociate = v == 1
-				pos = n2
-			case fn == 5 && wt == 2:
-				l, n2, ok := readProtoVarint(b, pos)
-				if !ok || l > uint64(len(b)-n2) {
-					return res, false
-				}
-				hasAuth = true
-				ab := b[n2 : n2+int(l)]
-				ap := 0
-				for ap < len(ab) {
-					ak, an, ok := readProtoVarint(ab, ap)
-					if !ok {
-						return res, false
-					}
-					ap = an
-					afn, awt := ak>>3, ak&0x07
-					if (afn == 1 || afn == 2) && awt == 2 {
-						al, an2, ok := readProtoVarint(ab, ap)
-						if !ok || al > uint64(len(ab)-an2) {
-							return res, false
-						}
-						sv := string(ab[an2 : an2+int(al)])
-						if afn == 1 {
-							res.username = sv
-						} else {
-							res.password = sv
-						}
-						ap = an2 + int(al)
-					} else {
-						return res, false
-					}
-				}
-				pos = n2 + int(l)
-			default:
-				// Fail closed on unknown ClientDialer fields so routing/auth constraints are never silently ignored.
-				return res, false
-			}
-		}
-		if res.protocol != "socks5" || res.host == "" || res.port < 1 || res.port > 65535 {
-			return res, false
-		}
-		if hasAuth && (res.username == "" || res.password == "") {
-			return res, false
-		}
-		return res, true
-	}
-
-	parseBinding := func(b []byte) (pbBinding, bool) {
-		var res pbBinding
-		pos := 0
-		for pos < len(b) {
-			key, next, ok := readProtoVarint(b, pos)
-			if !ok {
-				return res, false
-			}
-			pos = next
-			fn, wt := key>>3, key&0x07
-			switch {
-			case fn == 1 && wt == 0:
-				v, n2, ok := readProtoVarint(b, pos)
-				if !ok {
-					return res, false
-				}
-				res.port = int(v)
-				pos = n2
-			case fn == 2 && wt == 0:
-				v, n2, ok := readProtoVarint(b, pos)
-				if !ok {
-					return res, false
-				}
-				switch v {
-				case 1:
-					res.protocol = "UDP"
-				case 2:
-					res.protocol = "TCP"
-				}
-				pos = n2
-			case fn == 3 && wt == 2:
-				l, n2, ok := readProtoVarint(b, pos)
-				if !ok || l > uint64(len(b)-n2) {
-					return res, false
-				}
-				res.portRange = strings.TrimSpace(string(b[n2 : n2+int(l)]))
-				pos = n2 + int(l)
-			default:
-				n2, ok := skipProtoField(b, pos, wt)
-				if !ok {
-					return res, false
-				}
-				pos = n2
-			}
-		}
-		return res, true
-	}
-
-	parseServer := func(b []byte) (pbServer, bool) {
-		var srv pbServer
-		pos := 0
-		for pos < len(b) {
-			key, next, ok := readProtoVarint(b, pos)
-			if !ok {
-				return srv, false
-			}
-			pos = next
-			fn, wt := key>>3, key&0x07
-			switch {
-			case fn == 1 && wt == 2:
-				l, n2, ok := readProtoVarint(b, pos)
-				if !ok || l > uint64(len(b)-n2) {
-					return srv, false
-				}
-				srv.ip = strings.TrimSpace(string(b[n2 : n2+int(l)]))
-				pos = n2 + int(l)
-			case fn == 2 && wt == 2:
-				l, n2, ok := readProtoVarint(b, pos)
-				if !ok || l > uint64(len(b)-n2) {
-					return srv, false
-				}
-				srv.domain = strings.TrimSpace(string(b[n2 : n2+int(l)]))
-				pos = n2 + int(l)
-			case fn == 3 && wt == 2:
-				l, n2, ok := readProtoVarint(b, pos)
-				if !ok || l > uint64(len(b)-n2) {
-					return srv, false
-				}
-				binding, ok := parseBinding(b[n2 : n2+int(l)])
-				if !ok {
-					return srv, false
-				}
-				srv.bindings = append(srv.bindings, binding)
-				pos = n2 + int(l)
-			default:
-				n2, ok := skipProtoField(b, pos, wt)
-				if !ok {
-					return srv, false
-				}
-				pos = n2
-			}
-		}
-		return srv, true
-	}
-
-	parseProfile := func(b []byte) (pbProfile, bool) {
-		var p pbProfile
-		pos := 0
-		for pos < len(b) {
-			key, next, ok := readProtoVarint(b, pos)
-			if !ok {
-				return p, false
-			}
-			pos = next
-			fn, wt := key>>3, key&0x07
-			switch {
-			case fn == 1 && wt == 2:
-				l, n2, ok := readProtoVarint(b, pos)
-				if !ok || l > uint64(len(b)-n2) {
-					return p, false
-				}
-				p.name = strings.TrimSpace(string(b[n2 : n2+int(l)]))
-				pos = n2 + int(l)
-			case fn == 2 && wt == 2:
-				l, n2, ok := readProtoVarint(b, pos)
-				if !ok || l > uint64(len(b)-n2) {
-					return p, false
-				}
-				ub := b[n2 : n2+int(l)]
-				up := 0
-				for up < len(ub) {
-					uk, un, ok := readProtoVarint(ub, up)
-					if !ok {
-						return p, false
-					}
-					up = un
-					ufn, uwt := uk>>3, uk&0x07
-					if (ufn == 1 || ufn == 2) && uwt == 2 {
-						ul, un2, ok := readProtoVarint(ub, up)
-						if !ok || ul > uint64(len(ub)-un2) {
-							return p, false
-						}
-						sv := string(ub[un2 : un2+int(ul)])
-						if ufn == 1 {
-							p.user = sv
-						} else {
-							p.pass = sv
-						}
-						up = un2 + int(ul)
-					} else {
-						un2, ok := skipProtoField(ub, up, uwt)
-						if !ok {
-							return p, false
-						}
-						up = un2
-					}
-				}
-				pos = n2 + int(l)
-			case fn == 3 && wt == 2:
-				l, n2, ok := readProtoVarint(b, pos)
-				if !ok || l > uint64(len(b)-n2) {
-					return p, false
-				}
-				srv, ok := parseServer(b[n2 : n2+int(l)])
-				if !ok {
-					return p, false
-				}
-				p.servers = append(p.servers, srv)
-				pos = n2 + int(l)
-			case fn == 4 && wt == 0:
-				v, n2, ok := readProtoVarint(b, pos)
-				if !ok {
-					return p, false
-				}
-				p.mtu = int(v)
-				pos = n2
-			case fn == 5 && wt == 2:
-				l, n2, ok := readProtoVarint(b, pos)
-				if !ok || l > uint64(len(b)-n2) {
-					return p, false
-				}
-				mb := b[n2 : n2+int(l)]
-				mp := 0
-				for mp < len(mb) {
-					mk, mn, ok := readProtoVarint(mb, mp)
-					if !ok {
-						return p, false
-					}
-					mp = mn
-					mfn, mwt := mk>>3, mk&0x07
-					if mfn == 1 && mwt == 0 {
-						mv, mn2, ok := readProtoVarint(mb, mp)
-						if !ok {
-							return p, false
-						}
-						switch mv {
-						case 1:
-							p.multiplexing = "MULTIPLEXING_OFF"
-						case 2:
-							p.multiplexing = "MULTIPLEXING_LOW"
-						case 3:
-							p.multiplexing = "MULTIPLEXING_MIDDLE"
-						case 4:
-							p.multiplexing = "MULTIPLEXING_HIGH"
-						}
-						mp = mn2
-					} else {
-						mn2, ok := skipProtoField(mb, mp, mwt)
-						if !ok {
-							return p, false
-						}
-						mp = mn2
-					}
-				}
-				pos = n2 + int(l)
-			case fn == 6 && wt == 0:
-				v, n2, ok := readProtoVarint(b, pos)
-				if !ok {
-					return p, false
-				}
-				switch v {
-				case 1:
-					p.handshakeMode = "HANDSHAKE_STANDARD"
-				case 2:
-					p.handshakeMode = "HANDSHAKE_NO_WAIT"
-				}
-				pos = n2
-			case fn == 7 && wt == 2:
-				l, n2, ok := readProtoVarint(b, pos)
-				if !ok || l > uint64(len(b)-n2) {
-					return p, false
-				}
-				if l > 0 {
-					p.trafficPattern = base64.StdEncoding.EncodeToString(b[n2 : n2+int(l)])
-				}
-				pos = n2 + int(l)
-			case fn == 8 && wt == 2:
-				l, n2, ok := readProtoVarint(b, pos)
-				if !ok || l > uint64(len(b)-n2) {
-					return p, false
-				}
-				d, ok := parseDialer(b[n2 : n2+int(l)])
-				if !ok {
-					return p, false
-				}
-				p.dialer = d
-				pos = n2 + int(l)
-			case fn == 8:
-				return p, false
-			default:
-				n2, ok := skipProtoField(b, pos, wt)
-				if !ok {
-					return p, false
-				}
-				pos = n2
-			}
-		}
-		return p, true
-	}
-
-	var profiles []pbProfile
-	activeName := ""
-	pos := 0
-	for pos < len(data) {
-		key, next, ok := readProtoVarint(data, pos)
-		if !ok {
-			return nil, false
-		}
-		pos = next
-		fn, wt := key>>3, key&0x07
-		switch {
-		case fn == 1 && wt == 2:
-			l, n2, ok := readProtoVarint(data, pos)
-			if !ok || l > uint64(len(data)-n2) {
-				return nil, false
-			}
-			p, ok := parseProfile(data[n2 : n2+int(l)])
-			if !ok {
-				return nil, false
-			}
-			profiles = append(profiles, p)
-			pos = n2 + int(l)
-		case fn == 2 && wt == 2:
-			l, n2, ok := readProtoVarint(data, pos)
-			if !ok || l > uint64(len(data)-n2) {
-				return nil, false
-			}
-			activeName = strings.TrimSpace(string(data[n2 : n2+int(l)]))
-			pos = n2 + int(l)
-		default:
-			n2, ok := skipProtoField(data, pos, wt)
-			if !ok {
-				return nil, false
-			}
-			pos = n2
-		}
-	}
-	if len(profiles) == 0 {
-		return nil, false
-	}
-	chosen := profiles[0]
-	if activeName != "" {
-		foundActive := false
-		for _, p := range profiles {
-			if p.name == activeName {
-				chosen = p
-				foundActive = true
-				break
-			}
-		}
-		if !foundActive {
-			return nil, false
-		}
-	}
-	if chosen.user == "" || chosen.pass == "" || len(chosen.servers) == 0 {
-		return nil, false
-	}
-	srv := chosen.servers[0]
-	host := firstNonEmpty(srv.domain, srv.ip)
-	if host == "" || len(srv.bindings) == 0 {
-		return nil, false
-	}
-	binding := srv.bindings[0]
-	if binding.protocol != "TCP" && binding.protocol != "UDP" {
-		return nil, false
-	}
-	portRange := binding.portRange
-	port := binding.port
-	if portRange != "" {
-		port = parseFirstPortFromPortsSpec(portRange)
-	}
-	if port < 1 || port > 65535 {
-		return nil, false
-	}
-	transport := binding.protocol
-	name := firstNonEmpty(fragName, chosen.name, fmt.Sprintf("Mieru %s:%d", host, port))
-	cfg := model.DefaultProxyConfig()
-	cfg.Protocol = model.ProtocolMieru
-	cfg.Server = host
-	cfg.ServerPort = port
-	cfg.MieruPortRange = portRange
-	cfg.MieruTransport = transport
-	cfg.Username = chosen.user
-	cfg.Password = chosen.pass
-	cfg.MieruMultiplexing = chosen.multiplexing
-	cfg.MieruHandshakeMode = chosen.handshakeMode
-	cfg.MieruTrafficPattern = chosen.trafficPattern
-	if chosen.mtu >= 576 {
-		cfg.MieruMtu = chosen.mtu
-	}
-	if chosen.dialer.set {
-		cfg.MieruDialerProtocol = chosen.dialer.protocol
-		cfg.MieruDialerHost = chosen.dialer.host
-		cfg.MieruDialerPort = chosen.dialer.port
-		cfg.MieruDialerUdpAssociate = chosen.dialer.udpAssociate
-		cfg.MieruDialerUsername = chosen.dialer.username
-		cfg.MieruDialerPassword = chosen.dialer.password
-	}
 	return &ParsedProxy{Name: name, Config: cfg}, true
 }
 
@@ -1111,7 +147,7 @@ func encodeMieruProtobufLink(name string, c model.ProxyConfig) string {
 		appendProtoVarintField(&profileBuf, 6, 2)
 	}
 	if tp := strings.TrimSpace(c.MieruTrafficPattern); tp != "" {
-		if tpBytes, err := decodeBase64BytesFlexible(tp); err == nil && len(tpBytes) > 0 {
+		if tpBytes, err := subscription.DecodeBase64Bytes(tp); err == nil && len(tpBytes) > 0 {
 			appendProtoBytesField(&profileBuf, 7, tpBytes)
 		}
 	}
@@ -1142,571 +178,6 @@ func encodeMieruProtobufLink(name string, c model.ProxyConfig) string {
 	appendProtoBytesField(&cfgBuf, 1, profileBuf.Bytes())
 	appendProtoBytesField(&cfgBuf, 2, []byte(profileName))
 	return "mieru://" + base64.StdEncoding.EncodeToString(cfgBuf.Bytes())
-}
-
-func parseMieru(line string) (*ParsedProxy, bool) {
-	if strings.HasPrefix(strings.ToLower(line), "mieru://") && !strings.Contains(line, "@") {
-		if parsed, ok := parseMieruProtobuf(line[len("mieru://"):]); ok {
-			return parsed, true
-		}
-	}
-	u, err := url.Parse(line)
-	if err != nil || u.Hostname() == "" || u.User == nil {
-		return nil, false
-	}
-	user := u.User.Username()
-	pass, _ := u.User.Password()
-	if user == "" || pass == "" {
-		return nil, false
-	}
-	q := u.Query()
-	ports := q["port"]
-	protos := q["protocol"]
-	if len(ports) > 0 && len(protos) > 0 && len(ports) != len(protos) && (len(ports) > 1 || len(protos) > 1) {
-		return nil, false
-	}
-	firstPort := u.Port()
-	if len(ports) > 0 && strings.TrimSpace(ports[0]) != "" {
-		firstPort = strings.TrimSpace(ports[0])
-	}
-	port := 0
-	portRange := firstNonEmpty(q.Get("port-range"), q.Get("port_range"))
-	if portRange == "" && strings.Contains(firstPort, "-") {
-		portRange = strings.TrimSpace(firstPort)
-	}
-	if portRange != "" {
-		port = parseFirstPortFromPortsSpec(portRange)
-	} else {
-		port = parsePortOrDefault(firstPort, 0)
-	}
-	if port < 1 || port > 65535 {
-		return nil, false
-	}
-	firstProto := ""
-	if len(protos) > 0 {
-		firstProto = strings.TrimSpace(protos[0])
-	}
-	rawTransport := firstNonEmpty(firstProto, strings.TrimSpace(q.Get("transport")))
-	transport := "TCP"
-	if rawTransport != "" {
-		upperTr := strings.ToUpper(rawTransport)
-		if upperTr != "TCP" && upperTr != "UDP" {
-			return nil, false
-		}
-		transport = upperTr
-	}
-	name := firstNonEmpty(percentDecode(u.Fragment), q.Get("profile"), fmt.Sprintf("Mieru %s:%d", u.Hostname(), port))
-	cfg := model.DefaultProxyConfig()
-	cfg.Protocol = model.ProtocolMieru
-	cfg.Server = u.Hostname()
-	cfg.ServerPort = port
-	cfg.MieruPortRange = portRange
-	cfg.MieruTransport = transport
-	cfg.Username = user
-	cfg.Password = pass
-	cfg.MieruMultiplexing = firstNonEmpty(q.Get("multiplexing"), q.Get("mux"))
-	cfg.MieruHandshakeMode = firstNonEmpty(q.Get("handshake-mode"), q.Get("handshake_mode"))
-	cfg.MieruTrafficPattern = firstNonEmpty(q.Get("traffic-pattern"), q.Get("traffic_pattern"))
-	if mtu, err := strconv.Atoi(q.Get("mtu")); err == nil && mtu >= 576 {
-		cfg.MieruMtu = mtu
-	}
-	return &ParsedProxy{Name: name, Config: cfg}, true
-}
-
-func readQuicVarInt(b []byte, pos int) (uint64, int, bool) {
-	if pos >= len(b) {
-		return 0, pos, false
-	}
-	first := b[pos]
-	size := 1 << (first >> 6)
-	if pos+size > len(b) {
-		return 0, pos, false
-	}
-	v := uint64(first & 0x3F)
-	for i := 1; i < size; i++ {
-		v = (v << 8) | uint64(b[pos+i])
-	}
-	return v, pos + size, true
-}
-
-func parseConcatenatedDERCertsToPEM(raw []byte) (string, bool) {
-	if len(raw) == 0 {
-		return "", false
-	}
-	var pems []string
-	pos := 0
-	for pos < len(raw) {
-		if pos+2 > len(raw) || raw[pos] != 0x30 {
-			return "", false
-		}
-		var headerLen, contentLen int
-		lenByte := raw[pos+1]
-		if lenByte < 0x80 {
-			headerLen = 2
-			contentLen = int(lenByte)
-		} else {
-			numBytes := int(lenByte & 0x7F)
-			if numBytes == 0 || numBytes > 4 || pos+2+numBytes > len(raw) {
-				return "", false
-			}
-			// Reject non-canonical DER lengths (leading zero byte or length < 128 in long form).
-			if raw[pos+2] == 0 {
-				return "", false
-			}
-			for i := 0; i < numBytes; i++ {
-				contentLen = (contentLen << 8) | int(raw[pos+2+i])
-			}
-			if contentLen < 0x80 {
-				return "", false
-			}
-			headerLen = 2 + numBytes
-		}
-		if contentLen > len(raw)-(pos+headerLen) {
-			return "", false
-		}
-		certEnd := pos + headerLen + contentLen
-		certDER := raw[pos:certEnd]
-		if _, err := x509.ParseCertificate(certDER); err != nil {
-			return "", false
-		}
-		block := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
-		pems = append(pems, strings.TrimSpace(string(block)))
-		pos = certEnd
-	}
-	if len(pems) == 0 {
-		return "", false
-	}
-	return strings.Join(pems, "\n"), true
-}
-
-func parseStrictPEMCerts(raw string) (string, bool) {
-	// Parse strictly block-by-block instead of calling pem.Decode, which silently skips malformed
-	// PEM blocks when a valid PEM block appears later in the same payload.
-	text := strings.TrimSpace(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(raw))
-	if text == "" {
-		return "", false
-	}
-	const beginMarker = "-----BEGIN CERTIFICATE-----"
-	const endMarker = "-----END CERTIFICATE-----"
-	var pems []string
-	pos := 0
-	for pos < len(text) {
-		for pos < len(text) && (text[pos] == ' ' || text[pos] == '\t' || text[pos] == '\n') {
-			pos++
-		}
-		if pos >= len(text) {
-			break
-		}
-		if !strings.HasPrefix(text[pos:], beginMarker) {
-			return "", false
-		}
-		bodyStart := pos + len(beginMarker)
-		relEnd := strings.Index(text[bodyStart:], endMarker)
-		if relEnd < 0 {
-			return "", false
-		}
-		endIdx := bodyStart + relEnd
-		rawBody := text[bodyStart:endIdx]
-		var b64 strings.Builder
-		b64.Grow(len(rawBody))
-		for i := 0; i < len(rawBody); i++ {
-			ch := rawBody[i]
-			if ch == ' ' || ch == '\t' || ch == '\n' {
-				continue
-			}
-			b64.WriteByte(ch)
-		}
-		if b64.Len() == 0 {
-			return "", false
-		}
-		der, err := base64.StdEncoding.DecodeString(b64.String())
-		if err != nil || len(der) == 0 {
-			return "", false
-		}
-		if _, err := x509.ParseCertificate(der); err != nil {
-			return "", false
-		}
-		encoded := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-		pems = append(pems, strings.TrimSpace(string(encoded)))
-		pos = endIdx + len(endMarker)
-	}
-	if len(pems) == 0 {
-		return "", false
-	}
-	return strings.Join(pems, "\n"), true
-}
-
-func parseStrictCertPEMOrDER(raw string) (string, bool) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", false
-	}
-	if strings.Contains(s, "-----BEGIN") {
-		return parseStrictPEMCerts(s)
-	}
-	dec, err := decodeBase64BytesFlexible(s)
-	if err != nil || len(dec) == 0 {
-		return "", false
-	}
-	if strings.Contains(string(dec), "-----BEGIN") {
-		return parseStrictPEMCerts(string(dec))
-	}
-	return parseConcatenatedDERCertsToPEM(dec)
-}
-
-func parseTrustTunnelDeepLinkPayload(rawPayload string) (*ParsedProxy, string, bool) {
-	if idx := strings.IndexByte(rawPayload, '#'); idx >= 0 {
-		rawPayload = rawPayload[:idx]
-	}
-	data, err := decodeBase64BytesFlexible(rawPayload)
-	if err != nil || len(data) == 0 {
-		return nil, "", false
-	}
-	var (
-		hostname     string
-		addresses    []string
-		customSni    string
-		username     string
-		password     string
-		skipVerify   bool
-		tlsCertPEM   string
-		upstreamQuic bool
-		displayName  string
-		subURL       string
-		tlsFp        string
-	)
-	pos := 0
-	for pos < len(data) {
-		tag, next, ok := readQuicVarInt(data, pos)
-		if !ok {
-			return nil, "", false
-		}
-		length, valStart, ok := readQuicVarInt(data, next)
-		if !ok || length > uint64(len(data)-valStart) {
-			return nil, "", false
-		}
-		lenInt := int(length)
-		valEnd := valStart + lenInt
-		val := data[valStart:valEnd]
-		switch tag {
-		case 0x00:
-			ver, endPos, ok := readQuicVarInt(val, 0)
-			if !ok || endPos != lenInt || ver > 2 {
-				return nil, "", false
-			}
-		case 0x01:
-			hostname = strings.TrimSpace(string(val))
-		case 0x02:
-			if addr := strings.TrimSpace(string(val)); addr != "" {
-				addresses = append(addresses, addr)
-			}
-		case 0x03:
-			customSni = strings.TrimSpace(string(val))
-		case 0x04:
-			if lenInt != 1 || (val[0] != 0 && val[0] != 1) {
-				return nil, "", false
-			}
-		case 0x05:
-			username = string(val)
-		case 0x06:
-			password = string(val)
-		case 0x07:
-			if lenInt != 1 || (val[0] != 0 && val[0] != 1) {
-				return nil, "", false
-			}
-			skipVerify = val[0] == 1
-		case 0x08:
-			pemChain, ok := parseConcatenatedDERCertsToPEM(val)
-			if !ok {
-				return nil, "", false
-			}
-			tlsCertPEM = pemChain
-		case 0x09:
-			if lenInt != 1 {
-				return nil, "", false
-			}
-			switch val[0] {
-			case 0x01:
-				upstreamQuic = false
-			case 0x02:
-				upstreamQuic = true
-			default:
-				return nil, "", false
-			}
-		case 0x0A:
-			if lenInt != 1 || (val[0] != 0 && val[0] != 1) {
-				return nil, "", false
-			}
-		case 0x0C:
-			displayName = strings.TrimSpace(string(val))
-		case 0x0E:
-			uStr := strings.TrimSpace(string(val))
-			if !strings.HasPrefix(strings.ToLower(uStr), "https://") || strings.ContainsAny(uStr, " \t\r\n") {
-				return nil, "", false
-			}
-			parsedURL, parseErr := url.Parse(uStr)
-			if parseErr != nil || !strings.EqualFold(parsedURL.Scheme, "https") || parsedURL.Hostname() == "" {
-				return nil, "", false
-			}
-			subURL = uStr
-		case 0x10:
-			if lenInt != 1 {
-				return nil, "", false
-			}
-			switch val[0] {
-			case 0x00, 0x01:
-				tlsFp = "chrome"
-			case 0x02:
-				tlsFp = "safari"
-			case 0x03:
-				tlsFp = "firefox"
-			case 0x04:
-				tlsFp = "android"
-			case 0x05, 0x06:
-				tlsFp = ""
-			default:
-				return nil, "", false
-			}
-		default:
-			// Ignore unknown tags for forward compatibility per TrustTunnel DEEP_LINK.md
-		}
-		pos = valEnd
-	}
-	hasStatic := hostname != "" && len(addresses) > 0 && username != "" && password != ""
-	if !hasStatic && subURL == "" {
-		return nil, "", false
-	}
-	var proxy *ParsedProxy
-	if hasStatic {
-		firstAddr := addresses[0]
-		server := hostname
-		port := 443
-		if h, pStr, err := net.SplitHostPort(firstAddr); err == nil {
-			if strings.TrimSpace(h) != "" {
-				server = strings.TrimSpace(h)
-			}
-			if p := parsePortOrDefault(pStr, 0); p > 0 {
-				port = p
-			}
-		} else if strings.HasPrefix(firstAddr, "[") && strings.HasSuffix(firstAddr, "]") && len(firstAddr) > 2 {
-			server = firstAddr[1 : len(firstAddr)-1]
-		} else if firstAddr != "" {
-			server = firstAddr
-		}
-		name := firstNonEmpty(displayName, hostname, fmt.Sprintf("TrustTunnel %s:%d", server, port))
-		cfg := model.DefaultProxyConfig()
-		cfg.Protocol = model.ProtocolTrustTunnel
-		cfg.Server = server
-		cfg.ServerPort = port
-		cfg.Username = username
-		cfg.Password = password
-		cfg.TrustTunnelQuic = upstreamQuic
-		cfg.CongestionControl = "bbr"
-		cfg.TlsEnabled = true
-		cfg.Sni = firstNonEmpty(customSni, hostname, server)
-		cfg.TlsCertificate = tlsCertPEM
-		cfg.UtlsFingerprint = tlsFp
-		cfg.AllowInsecure = skipVerify
-		proxy = &ParsedProxy{Name: name, Config: cfg}
-	}
-	return proxy, subURL, true
-}
-
-func parseTrustTunnelDeepLink(rawPayload string) (*ParsedProxy, bool) {
-	proxy, _, ok := parseTrustTunnelDeepLinkPayload(rawPayload)
-	if !ok || proxy == nil {
-		return nil, false
-	}
-	return proxy, true
-}
-
-func parseTrustTunnel(line string) (*ParsedProxy, bool) {
-	if strings.HasPrefix(strings.ToLower(line), "tt://?") {
-		return parseTrustTunnelDeepLink(line[len("tt://?"):])
-	}
-	u, err := url.Parse(line)
-	if err != nil || u.Hostname() == "" {
-		return nil, false
-	}
-	user, pass := "", ""
-	if u.User != nil {
-		user = u.User.Username()
-		pass, _ = u.User.Password()
-	}
-	q := u.Query()
-	port := parsePortOrDefault(u.Port(), 443)
-	name := percentDecode(u.Fragment)
-	if name == "" {
-		name = fmt.Sprintf("TrustTunnel %s:%d", u.Hostname(), port)
-	}
-	cfg := model.DefaultProxyConfig()
-	cfg.Protocol = model.ProtocolTrustTunnel
-	cfg.Server = u.Hostname()
-	cfg.ServerPort = port
-	cfg.Username = user
-	cfg.Password = pass
-	cfg.TrustTunnelQuic = isTruthy(q.Get("quic")) || strings.EqualFold(q.Get("protocol"), "http3") || strings.EqualFold(q.Get("protocol"), "h3")
-	cfg.TrustTunnelHealthCheck = isTruthy(firstNonEmpty(q.Get("health_check"), q.Get("health-check")))
-	cfg.CongestionControl = firstNonEmpty(q.Get("congestion_control"), q.Get("cc"), "bbr")
-	cfg.TlsEnabled = true
-	cfg.Sni = firstNonEmpty(q.Get("sni"), u.Hostname())
-	cfg.UtlsFingerprint = firstNonEmpty(q.Get("fp"), q.Get("fingerprint"))
-	cfg.AllowInsecure = resolveAllowInsecure(q.Get("allowInsecure"), q.Get("insecure"), q.Get("allow_insecure"), q.Get("skip-cert-verify"))
-	if rawCert := strings.TrimSpace(firstNonEmpty(q.Get("cert"), q.Get("certificate"))); rawCert != "" {
-		pemChain, ok := parseStrictCertPEMOrDER(rawCert)
-		if !ok {
-			return nil, false
-		}
-		cfg.TlsCertificate = pemChain
-	}
-	if alpn := splitCSV(q.Get("alpn")); len(alpn) > 0 {
-		cfg.Alpn = alpn
-	}
-	if ech := strings.TrimSpace(q.Get("ech")); ech != "" {
-		cfg.EchEnabled = true
-		cfg.EchConfig = ech
-	}
-	return &ParsedProxy{Name: name, Config: cfg}, true
-}
-
-func parseMasque(line string) (*ParsedProxy, bool) {
-	u, err := url.Parse(line)
-	if err != nil || u.Hostname() == "" {
-		return nil, false
-	}
-	q := u.Query()
-	port := parsePortOrDefault(u.Port(), 2408)
-	priv := firstNonEmpty(q.Get("private_key"), q.Get("private-key"))
-	if priv == "" && u.User != nil {
-		priv = u.User.Username()
-	}
-	pub := firstNonEmpty(q.Get("public_key"), q.Get("public-key"))
-	name := percentDecode(u.Fragment)
-	if name == "" {
-		name = fmt.Sprintf("MASQUE %s:%d", u.Hostname(), port)
-	}
-	cfg := model.DefaultProxyConfig()
-	cfg.Protocol = model.ProtocolMasque
-	cfg.Server = u.Hostname()
-	cfg.ServerPort = port
-	cfg.MasquePrivateKey = priv
-	cfg.MasquePublicKey = pub
-	if addrs := splitCSV(firstNonEmpty(q.Get("address"), q.Get("local_address"))); len(addrs) > 0 {
-		cfg.MasqueLocalAddresses = addrs
-	} else {
-		cfg.MasqueLocalAddresses = []string{"172.16.0.2/32"}
-	}
-	cfg.MasqueUri = firstNonEmpty(q.Get("uri"), "https://cloudflareaccess.com")
-	if mtu, err := strconv.Atoi(q.Get("mtu")); err == nil && mtu >= 1200 {
-		cfg.MasqueMtu = mtu
-	} else {
-		cfg.MasqueMtu = 1280
-	}
-	cfg.CongestionControl = firstNonEmpty(q.Get("congestion_control"), q.Get("cc"), "bbr")
-	cfg.TlsEnabled = true
-	cfg.Sni = firstNonEmpty(q.Get("sni"), u.Hostname())
-	cfg.AllowInsecure = resolveAllowInsecure(q.Get("allowInsecure"), q.Get("insecure"), q.Get("allow_insecure"), q.Get("skip-cert-verify"))
-	return &ParsedProxy{Name: name, Config: cfg}, true
-}
-
-func parseOpenConnectLink(line string) (*ParsedProxy, bool) {
-	u, err := url.Parse(line)
-	if err != nil || u.Hostname() == "" {
-		return nil, false
-	}
-	q := u.Query()
-	cfg := model.DefaultProxyConfig()
-	cfg.Protocol = model.ProtocolOpenConnect
-	cfg.Server = u.Hostname()
-	cfg.ServerPort = parsePortOrDefault(u.Port(), 443)
-	if u.User != nil {
-		cfg.Username = u.User.Username()
-		cfg.Password, _ = u.User.Password()
-	}
-	ocPath := u.EscapedPath()
-	if ocPath == "/" {
-		ocPath = ""
-	}
-	cfg.OcPath = ocPath
-	cfg.OcFlavor = firstNonEmpty(q.Get("flavor"), "anyconnect")
-	cfg.OcAuthGroup = q.Get("auth_group")
-	cfg.OcCookie = q.Get("cookie")
-	cfg.OcNoUdp = q.Get("no_udp") == "1"
-	cfg.OcFingerprint = q.Get("fingerprint")
-	cfg.OcCa = q.Get("ca")
-	cfg.Sni = q.Get("sni")
-	cfg.AllowInsecure = q.Get("insecure") == "1"
-	return &ParsedProxy{Name: firstNonEmpty(u.Fragment, cfg.Server), Config: cfg}, true
-}
-
-func parseOpenVPNLink(line string) (*ParsedProxy, bool) {
-	u, err := url.Parse(line)
-	if err != nil || u.Hostname() == "" {
-		return nil, false
-	}
-	q := u.Query()
-	port := parsePortOrDefault(u.Port(), 1194)
-	user, pass := "", ""
-	if u.User != nil {
-		user = u.User.Username()
-		pass, _ = u.User.Password()
-	}
-	decodePEM := func(raw string) string {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			return ""
-		}
-		if strings.Contains(raw, "-----BEGIN") {
-			return raw
-		}
-		if dec, err := decodeBase64Flexible(raw); err == nil && strings.TrimSpace(dec) != "" {
-			return dec
-		}
-		return raw
-	}
-	name := percentDecode(u.Fragment)
-	if name == "" {
-		name = fmt.Sprintf("OpenVPN %s:%d", u.Hostname(), port)
-	}
-	cfg := model.DefaultProxyConfig()
-	cfg.Protocol = model.ProtocolOpenVPN
-	cfg.Server = u.Hostname()
-	cfg.ServerPort = port
-	cfg.Username = user
-	cfg.Password = pass
-	cfg.OvpnMode = firstNonEmpty(q.Get("mode"), "tls")
-	cfg.OvpnNetwork = firstNonEmpty(q.Get("network"), q.Get("proto"), "udp")
-	cfg.Sni = q.Get("sni")
-	cfg.AllowInsecure = resolveAllowInsecure(q.Get("allowInsecure"), q.Get("insecure"), q.Get("allow_insecure"), q.Get("skip-cert-verify"))
-	cfg.OvpnCaCert = decodePEM(q.Get("ca"))
-	if fps := topology.NormalizeOpenVPNPeerFingerprints(splitCSV(firstNonEmpty(q.Get("peer_fingerprint"), q.Get("fingerprint")))); len(fps) > 0 {
-		cfg.OvpnPeerFingerprints = fps
-	}
-	cfg.OvpnClientCert = decodePEM(q.Get("cert"))
-	cfg.OvpnClientKey = decodePEM(q.Get("key"))
-	cfg.OvpnStaticKey = decodePEM(q.Get("static_key"))
-	cfg.OvpnTlsCryptType = firstNonEmpty(q.Get("tls_crypt_type"), q.Get("wrap_type"))
-	cfg.OvpnTlsCryptKey = decodePEM(firstNonEmpty(q.Get("tls_crypt"), q.Get("tls_auth")))
-	if cfg.OvpnTlsCryptKey != "" && cfg.OvpnTlsCryptType == "" {
-		if q.Get("tls_auth") != "" {
-			cfg.OvpnTlsCryptType = "tls_auth"
-		} else {
-			cfg.OvpnTlsCryptType = "tls_crypt"
-		}
-	}
-	cfg.OvpnKeyDirection = q.Get("key_direction")
-	cfg.OvpnCipher = q.Get("cipher")
-	if dcs := splitCSV(q.Get("data_ciphers")); len(dcs) > 0 {
-		cfg.OvpnDataCiphers = dcs
-	}
-	cfg.OvpnAuth = q.Get("auth")
-	if addrs := splitCSV(q.Get("address")); len(addrs) > 0 {
-		cfg.OvpnLocalAddresses = addrs
-	}
-	if mtu, err := strconv.Atoi(q.Get("mtu")); err == nil && mtu >= 576 {
-		cfg.OvpnMtu = mtu
-	}
-	return &ParsedProxy{Name: name, Config: cfg}, true
 }
 
 func ExportShareLink(name string, c model.ProxyConfig) string {
@@ -1966,7 +437,7 @@ func normalizeConfigForRoundTrip(c model.ProxyConfig) model.ProxyConfig {
 		if out.VlessEncryption == "" {
 			out.VlessEncryption = "none"
 		}
-		out.Flow = normalizeVlessFlow(out.Flow)
+		out.Flow = subscription.NormalizeLinkFlow(out.Flow)
 	} else {
 		out.VlessEncryption = ""
 		out.Flow = ""
@@ -2078,10 +549,23 @@ func exportShareLinkRaw(name string, c model.ProxyConfig) string {
 	frag := "#" + url.QueryEscape(name)
 	hostPort := net.JoinHostPort(c.Server, strconv.Itoa(c.ServerPort))
 	switch c.Protocol {
-	case model.ProtocolVLESS:
+	case model.ProtocolVLESS, model.ProtocolTrojan:
 		q := url.Values{}
-		if c.VlessEncryption != "" {
-			q.Set("encryption", c.VlessEncryption)
+		scheme, credential := "trojan", c.Password
+		if c.Protocol == model.ProtocolVLESS {
+			scheme, credential = "vless", c.UUID
+			if c.VlessEncryption != "" {
+				q.Set("encryption", c.VlessEncryption)
+			}
+			if c.Flow != "" {
+				q.Set("flow", c.Flow)
+			}
+			if c.PacketEncoding != "" && c.PacketEncoding != "xudp" {
+				q.Set("packetEncoding", c.PacketEncoding)
+			}
+		}
+		if len(c.Alpn) > 0 {
+			q.Set("alpn", strings.Join(c.Alpn, ","))
 		}
 		if c.Transport != "" && c.Transport != "tcp" {
 			q.Set("type", c.Transport)
@@ -2094,14 +578,11 @@ func exportShareLinkRaw(name string, c model.ProxyConfig) string {
 			if c.RealityShortId != "" {
 				q.Set("sid", c.RealityShortId)
 			}
-		} else if c.TlsEnabled {
+		} else if c.Protocol == model.ProtocolVLESS && c.TlsEnabled {
 			q.Set("security", "tls")
 		}
 		if c.Sni != "" {
 			q.Set("sni", c.Sni)
-		}
-		if c.Flow != "" {
-			q.Set("flow", c.Flow)
 		}
 		if c.UtlsFingerprint != "" {
 			q.Set("fp", c.UtlsFingerprint)
@@ -2137,7 +618,7 @@ func exportShareLinkRaw(name string, c model.ProxyConfig) string {
 		if len(q) > 0 {
 			qs = "?" + q.Encode()
 		}
-		return fmt.Sprintf("vless://%s@%s%s%s", url.PathEscape(c.UUID), hostPort, qs, frag)
+		return fmt.Sprintf("%s://%s@%s%s%s", scheme, url.User(credential), hostPort, qs, frag)
 	case model.ProtocolVMESS:
 		tlsField := ""
 		if c.RealityEnabled {
@@ -2211,61 +692,6 @@ func exportShareLinkRaw(name string, c model.ProxyConfig) string {
 			query = "/?plugin=" + strings.ReplaceAll(url.QueryEscape(plugin), "+", "%20")
 		}
 		return fmt.Sprintf("ss://%s@%s%s%s", creds, hostPort, query, frag)
-	case model.ProtocolTrojan:
-		q := url.Values{}
-		if c.RealityEnabled {
-			q.Set("security", "reality")
-			if c.RealityPublicKey != "" {
-				q.Set("pbk", c.RealityPublicKey)
-			}
-			if c.RealityShortId != "" {
-				q.Set("sid", c.RealityShortId)
-			}
-		}
-		if c.Sni != "" {
-			q.Set("sni", c.Sni)
-		}
-		if c.UtlsFingerprint != "" {
-			q.Set("fp", c.UtlsFingerprint)
-		}
-		if len(c.Alpn) > 0 {
-			q.Set("alpn", strings.Join(c.Alpn, ","))
-		}
-		if c.Transport != "" && c.Transport != "tcp" {
-			q.Set("type", c.Transport)
-		}
-		if c.TransportPath != "" {
-			q.Set("path", c.TransportPath)
-		}
-		if c.Transport == "ws" && c.WsEarlyData > 0 {
-			q.Set("ed", strconv.Itoa(c.WsEarlyData))
-			q.Set("eh", c.WsEarlyDataHeader)
-		}
-		if c.TransportHost != "" {
-			q.Set("host", c.TransportHost)
-		}
-		if c.GrpcServiceName != "" {
-			q.Set("serviceName", c.GrpcServiceName)
-		}
-		if strings.EqualFold(c.Transport, "xhttp") || strings.EqualFold(c.Transport, "splithttp") {
-			if c.XhttpMode != "" {
-				q.Set("mode", c.XhttpMode)
-			}
-			if c.XhttpExtra != "" {
-				q.Set("extra", c.XhttpExtra)
-			}
-		}
-		if c.EchEnabled && c.EchConfig != "" {
-			q.Set("ech", c.EchConfig)
-		}
-		if c.AllowInsecure {
-			q.Set("allowInsecure", "1")
-		}
-		qs := ""
-		if len(q) > 0 {
-			qs = "?" + q.Encode()
-		}
-		return fmt.Sprintf("trojan://%s@%s%s%s", url.PathEscape(c.Password), hostPort, qs, frag)
 	case model.ProtocolHysteria2:
 		q := url.Values{}
 		if len(c.Alpn) > 0 {
@@ -2379,7 +805,7 @@ func exportShareLinkRaw(name string, c model.ProxyConfig) string {
 		if len(q) > 0 {
 			qs = "?" + q.Encode()
 		}
-		return fmt.Sprintf("anytls://%s@%s%s%s", url.PathEscape(c.Password), hostPort, qs, frag)
+		return fmt.Sprintf("anytls://%s@%s%s%s", url.User(c.Password), hostPort, qs, frag)
 	case model.ProtocolShadowTLS:
 		ver := c.ProtocolVersion
 		if ver < 1 || ver > 3 {
@@ -2401,7 +827,7 @@ func exportShareLinkRaw(name string, c model.ProxyConfig) string {
 		}
 		auth := ""
 		if c.Password != "" {
-			auth = url.PathEscape(c.Password) + "@"
+			auth = url.User(c.Password).String() + "@"
 		}
 		return fmt.Sprintf("shadowtls://%s%s?%s%s", auth, hostPort, q.Encode(), frag)
 	case model.ProtocolSSH:
@@ -2422,9 +848,9 @@ func exportShareLinkRaw(name string, c model.ProxyConfig) string {
 		if user == "" {
 			user = "root"
 		}
-		auth := url.PathEscape(user)
+		auth := url.User(user)
 		if c.Password != "" {
-			auth += ":" + url.PathEscape(c.Password)
+			auth = url.UserPassword(user, c.Password)
 		}
 		qs := ""
 		if len(q) > 0 {
@@ -2454,7 +880,7 @@ func exportShareLinkRaw(name string, c model.ProxyConfig) string {
 		} else if c.SnellMode != "" {
 			q.Set("mode", c.SnellMode)
 		}
-		return fmt.Sprintf("snell://%s@%s?%s%s", url.PathEscape(c.Password), hostPort, q.Encode(), frag)
+		return fmt.Sprintf("snell://%s@%s?%s%s", url.User(c.Password), hostPort, q.Encode(), frag)
 	case model.ProtocolTUIC:
 		q := url.Values{}
 		if c.Sni != "" {
@@ -2469,7 +895,7 @@ func exportShareLinkRaw(name string, c model.ProxyConfig) string {
 		if c.AllowInsecure {
 			q.Set("allow_insecure", "1")
 		}
-		return fmt.Sprintf("tuic://%s:%s@%s?%s%s", url.PathEscape(c.UUID), url.PathEscape(c.Password), hostPort, q.Encode(), frag)
+		return fmt.Sprintf("tuic://%s@%s?%s%s", url.UserPassword(c.UUID, c.Password), hostPort, q.Encode(), frag)
 	case model.ProtocolWireGuard:
 		if len(c.WgAdditionalPeers) > 0 {
 			return "" // A single-peer URI cannot represent this tunnel.
@@ -2506,7 +932,7 @@ func exportShareLinkRaw(name string, c model.ProxyConfig) string {
 		}
 		auth := ""
 		if c.Username != "" || c.Password != "" {
-			auth = url.PathEscape(c.Username) + ":" + url.PathEscape(c.Password) + "@"
+			auth = url.UserPassword(c.Username, c.Password).String() + "@"
 		}
 		q := url.Values{}
 		if c.Sni != "" && c.Sni != c.Server {
@@ -2759,7 +1185,7 @@ func exportShareLinkRaw(name string, c model.ProxyConfig) string {
 		}
 		scheme := "socks" + ver
 		if c.Username != "" {
-			return fmt.Sprintf("%s://%s:%s@%s%s", scheme, url.PathEscape(c.Username), url.PathEscape(c.Password), hostPort, frag)
+			return fmt.Sprintf("%s://%s@%s%s", scheme, url.UserPassword(c.Username, c.Password), hostPort, frag)
 		}
 		return fmt.Sprintf("%s://%s%s", scheme, hostPort, frag)
 	case model.ProtocolHTTP:
@@ -2768,7 +1194,7 @@ func exportShareLinkRaw(name string, c model.ProxyConfig) string {
 			scheme = "https"
 		}
 		if c.Username != "" {
-			return fmt.Sprintf("%s://%s:%s@%s%s", scheme, url.PathEscape(c.Username), url.PathEscape(c.Password), hostPort, frag)
+			return fmt.Sprintf("%s://%s@%s%s", scheme, url.UserPassword(c.Username, c.Password), hostPort, frag)
 		}
 		return fmt.Sprintf("%s://%s%s", scheme, hostPort, frag)
 	case model.ProtocolChain:
@@ -2811,13 +1237,13 @@ func ExtractSubscriptionURL(raw string) (string, bool) {
 	var candidate string
 	switch {
 	case strings.HasPrefix(lower, "tt://?"):
-		_, subURL, ok := parseTrustTunnelDeepLinkPayload(trimmed[len("tt://?"):])
+		_, subURL, ok := subscription.ParseTrustTunnelPayload(trimmed[len("tt://?"):])
 		if !ok || subURL == "" {
 			return "", false
 		}
 		return subURL, true
 	case strings.HasPrefix(lower, "sub://"):
-		dec, err := decodeBase64Flexible(trimmed[len("sub://"):])
+		dec, err := subscription.DecodeBase64(trimmed[len("sub://"):])
 		if err != nil {
 			return "", false
 		}
@@ -2875,43 +1301,6 @@ func ExtractSubscriptionURL(raw string) (string, bool) {
 	return candidate, true
 }
 
-func decodeBase64BytesFlexible(raw string) ([]byte, error) {
-	s := strings.TrimSpace(raw)
-	s = strings.NewReplacer("\r", "", "\n", "", " ", "").Replace(s)
-	if m := len(s) % 4; m != 0 {
-		s += strings.Repeat("=", 4-m)
-	}
-	if b, err := base64.StdEncoding.DecodeString(s); err == nil {
-		return b, nil
-	}
-	if b, err := base64.URLEncoding.DecodeString(s); err == nil {
-		return b, nil
-	}
-	sNoPad := strings.TrimRight(s, "=")
-	if b, err := base64.RawStdEncoding.DecodeString(sNoPad); err == nil {
-		return b, nil
-	}
-	return base64.RawURLEncoding.DecodeString(sNoPad)
-}
-
-func decodeBase64Flexible(raw string) (string, error) {
-	b, err := decodeBase64BytesFlexible(raw)
-	return string(b), err
-}
-
-func percentDecode(s string) string {
-	if s == "" {
-		return ""
-	}
-	if dec, err := url.QueryUnescape(s); err == nil {
-		return strings.TrimSpace(dec)
-	}
-	if dec, err := url.PathUnescape(s); err == nil {
-		return strings.TrimSpace(dec)
-	}
-	return strings.TrimSpace(s)
-}
-
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if t := strings.TrimSpace(v); t != "" {
@@ -2919,86 +1308,6 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
-}
-
-func splitCSV(raw string) []string {
-	if strings.TrimSpace(raw) == "" {
-		return nil
-	}
-	var out []string
-	for _, part := range strings.Split(raw, ",") {
-		if t := strings.TrimSpace(part); t != "" {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
-func isTruthy(v string) bool {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
-}
-
-// resolveAllowInsecure applies fail-closed precedence across insecure-TLS aliases
-// (allowInsecure, insecure, allow_insecure, skip-cert-verify): if any present alias explicitly
-// disables insecure mode ("0"/"false"/"no"/"off"), certificate verification is preserved.
-func resolveAllowInsecure(values ...string) bool {
-	sawTrue := false
-	for _, raw := range values {
-		switch strings.ToLower(strings.TrimSpace(raw)) {
-		case "":
-			continue
-		case "0", "false", "no", "off":
-			return false
-		case "1", "true", "yes", "on":
-			sawTrue = true
-		}
-	}
-	return sawTrue
-}
-
-func parsePortOrDefault(raw string, def int) int {
-	if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n > 0 && n <= 65535 {
-		return n
-	}
-	return def
-}
-
-func parseMbps(raw string) int {
-	s := strings.TrimSpace(strings.ToLower(raw))
-	s = strings.TrimSuffix(s, "mbps")
-	s = strings.TrimSpace(s)
-	n, _ := strconv.Atoi(s)
-	if n < 0 {
-		return 0
-	}
-	return n
-}
-
-func splitHostPort(hp string) (string, string, error) {
-	if strings.HasPrefix(hp, "[") {
-		return net.SplitHostPort(hp)
-	}
-	if idx := strings.LastIndexByte(hp, ':'); idx > 0 {
-		return hp[:idx], hp[idx+1:], nil
-	}
-	return hp, "", nil
-}
-
-func normalizeSsCipher(raw string) string {
-	return topology.SSCipher(raw)
-}
-
-func normalizeVlessFlow(f string) string {
-	f = strings.TrimSpace(f)
-	if strings.HasPrefix(f, "xtls-rprx-vision") {
-		return "xtls-rprx-vision"
-	}
-	return f
 }
 
 func strVal(v any) string {

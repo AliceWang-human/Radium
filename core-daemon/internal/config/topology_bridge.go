@@ -26,16 +26,16 @@ type RuntimeBuildOutput struct {
 func toTopologyProfiles(profiles []model.ProxyProfile) []topology.ProfileInput {
 	out := make([]topology.ProfileInput, len(profiles))
 	for i, p := range profiles {
-		proto := string(p.Protocol)
+		proto := p.Protocol
 		if proto == "" {
-			proto = string(p.Config.Protocol)
+			proto = p.Config.Protocol
 		}
 		out[i] = topology.ProfileInput{
 			ID:         p.ID,
 			GroupID:    p.GroupID,
 			Name:       p.Name,
 			Protocol:   proto,
-			Config:     p.Config.TopologyConfig(),
+			Config:     p.Config,
 			OrderIndex: p.OrderIndex,
 		}
 	}
@@ -791,7 +791,7 @@ func BuildBatchUrlTestConfigWithTopologyDetailed(
 		failures := make(map[int64]error)
 		var firstErr error
 		for _, p := range targets {
-			if err := topology.CompatibilityError(p.Config.TopologyConfig()); err != nil {
+			if err := topology.CompatibilityError(p.Config); err != nil {
 				failures[p.ID] = err
 				if firstErr == nil {
 					firstErr = err

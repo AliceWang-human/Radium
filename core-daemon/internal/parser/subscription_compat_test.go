@@ -34,7 +34,7 @@ proxy-groups:
 			t.Fatalf("nodes-only count: %d", len(nodes))
 		}
 		for i, node := range nodes {
-			for _, c := range []topology.ProxyConfig{node.Config.TopologyConfig(), full.Proxies[i].Config} {
+			for _, c := range []topology.ProxyConfig{node.Config, full.Proxies[i].Config} {
 				if err := topology.CompatibilityError(c); err != nil {
 					t.Fatalf("node %d: %v", i, err)
 				}
@@ -142,7 +142,7 @@ func TestSubscriptionStreamPluginRoundTrips(t *testing.T) {
 	}
 	for i, node := range nodes {
 		cfg := node.Config
-		if err := topology.CompatibilityError(cfg.TopologyConfig()); err != nil {
+		if err := topology.CompatibilityError(cfg); err != nil {
 			t.Fatal(err)
 		}
 		if cfg.PluginOpts == "" || cfg.PluginOpts != full.Proxies[i].Config.PluginOpts {
@@ -183,5 +183,71 @@ func TestSubscriptionShadowsocksExportAliases(t *testing.T) {
 	raw, err := base64.RawURLEncoding.DecodeString(user)
 	if err != nil || string(raw) != "chacha20-ietf-poly1305:sample" || !strings.Contains(link, "mux%3D0") {
 		t.Fatal("noncanonical Shadowsocks cipher or plugin options")
+	}
+}
+
+func TestReviewImportModeNodeParity(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw string
+		check     func(*testing.T, model.ProxyConfig)
+	}{
+		{"clash-naive", `proxies:
+  - {name: Edge, type: naive, server: edge.example, port: 443, username: user, password: sample, insecure-concurrency: 4, alpn: "h2,http/1.1"}
+proxy-groups:
+  - {name: Pick, type: select, proxies: [Edge]}`, func(t *testing.T, cfg model.ProxyConfig) {
+			if cfg.NaiveInsecureConcurrency != 4 || !reflect.DeepEqual(cfg.Alpn, []string{"h2", "http/1.1"}) {
+				t.Errorf("Naive concurrency = %d, ALPN = %v", cfg.NaiveInsecureConcurrency, cfg.Alpn)
+			}
+		}},
+		{"singbox-ssh", `{"outbounds":[{"type":"ssh","tag":"Edge","server":"edge.example","user":"tester","password":"sample"}]}`, func(t *testing.T, cfg model.ProxyConfig) {
+			if cfg.ServerPort != 22 {
+				t.Errorf("default SSH port = %d", cfg.ServerPort)
+			}
+		}},
+		{"singbox-naive", `{"outbounds":[{"type":"naive","tag":"Edge","server":"edge.example","server_port":443,"username":"tester","password":"sample","insecure_concurrency":3}]}`, func(t *testing.T, cfg model.ProxyConfig) {
+			if cfg.NaiveInsecureConcurrency != 3 {
+				t.Errorf("concurrency = %d", cfg.NaiveInsecureConcurrency)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			full, err := subscription.ParseFullConfig(tc.raw)
+			if err != nil || full == nil || len(full.Proxies) != 1 {
+				t.Fatalf("full import failed: %v", err)
+			}
+			nodes := ParseSubscriptionContentWithOptions(tc.raw, true)
+			if len(nodes) != 1 {
+				t.Fatalf("got %d nodes", len(nodes))
+			}
+			for _, cfg := range []model.ProxyConfig{full.Proxies[0].Config, nodes[0].Config} {
+				tc.check(t, cfg)
+			}
+			// Only full imports keep the original label for policy filters.
+			if full.Proxies[0].Config.SourceName != nodes[0].Name {
+				t.Error("missing reference name for policy filter")
+			}
+			cfg := full.Proxies[0].Config
+			cfg.SourceName = ""
+			if full.Proxies[0].Name != nodes[0].Name || !reflect.DeepEqual(cfg, nodes[0].Config) {
+				t.Error("different node fields between import modes")
+			}
+		})
+	}
+}
+
+func TestReviewStandaloneNodeImportKeepsLegacyDefaults(t *testing.T) {
+	const raw = `proxies:
+  - {type: http, server: edge.example, port: 8080}`
+	nodes := ParseSubscriptionContentWithOptions(raw, true)
+	if len(nodes) != 1 || nodes[0].Name != "HTTP edge.example:8080" {
+		t.Fatal("unnamed standalone node must receive a display name")
+	}
+	// An inferred label must never introduce a target for full policy references.
+	if full, err := subscription.ParseFullConfig(raw); err == nil && full != nil && len(full.Proxies) != 0 {
+		t.Fatal("unexpected named policy target")
+	}
+	const noPort = `{"outbounds":[{"type":"trojan","tag":"Edge","server":"edge.example","password":"sample"}]}`
+	if nodes := ParseSubscriptionContentWithOptions(noPort, true); len(nodes) != 1 || nodes[0].Config.ServerPort != 443 {
+		t.Fatal("standalone port fallback was lost")
 	}
 }

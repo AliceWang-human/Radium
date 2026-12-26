@@ -2,7 +2,10 @@ package coreruntime
 
 import (
 	"context"
+	"net"
+	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -15,6 +18,7 @@ import (
 	"github.com/sagernet/sing/common"
 	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
 	sHTTP "github.com/sagernet/sing/protocol/http"
 	"golang.org/x/net/http2"
 )
@@ -52,6 +56,15 @@ func setDoHPathAndQuery(u *url.URL, rawPath string) error {
 }
 
 func buildDoHDestinationURL(host string, serverPort uint16, rawPath string) (url.URL, error) {
+	// A Host header can override the HTTP authority, including its port.
+	// The network connection still uses the configured DNS server address.
+	if name, port, err := net.SplitHostPort(host); err == nil {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 || name == "" {
+			return url.URL{}, E.New("invalid DNS host port")
+		}
+		host, serverPort = name, uint16(n)
+	}
 	destinationAddress := M.ParseSocksaddrHostPort(host, serverPort)
 	destinationURL := url.URL{Scheme: "https"}
 	if serverPort != 0 && serverPort != 443 {
@@ -67,12 +80,17 @@ func buildDoHDestinationURL(host string, serverPort uint16, rawPath string) (url
 	return destinationURL, nil
 }
 
-func newQueryAwareHTTPS(
-	ctx context.Context,
-	logger log.ContextLogger,
-	tag string,
-	options option.RemoteHTTPSDNSServerOptions,
-) (adapter.DNSTransport, error) {
+type dohEndpoint struct {
+	dialer      N.Dialer
+	destination *url.URL
+	headers     http.Header
+	serverAddr  M.Socksaddr
+	tlsConfig   tls.Config
+}
+
+// HTTPS and HTTP/3 differ in ALPN and transport, but must agree on the
+// bootstrap resolver, TLS name, HTTP authority and escaped path/query.
+func newDoHEndpoint(ctx context.Context, logger log.ContextLogger, options option.RemoteHTTPSDNSServerOptions) (*dohEndpoint, error) {
 	transportDialer, err := dns.NewRemoteDialer(ctx, options.RemoteDNSServerOptions)
 	if err != nil {
 		return nil, err
@@ -89,9 +107,6 @@ func newQueryAwareHTTPS(
 	})
 	if err != nil {
 		return nil, err
-	}
-	if len(tlsConfig.NextProtos()) == 0 {
-		tlsConfig.SetNextProtos([]string{http2.NextProtoTLS, "http/1.1"})
 	}
 	headers := options.Headers.Build()
 	host := headers.Get("Host")
@@ -113,13 +128,19 @@ func newQueryAwareHTTPS(
 	if !serverAddr.IsValid() {
 		return nil, E.New("invalid server address: ", serverAddr)
 	}
+	return &dohEndpoint{dialer: transportDialer, destination: &destinationURL, headers: headers, serverAddr: serverAddr, tlsConfig: tlsConfig}, nil
+}
+
+func newQueryAwareHTTPS(ctx context.Context, logger log.ContextLogger, tag string, options option.RemoteHTTPSDNSServerOptions) (adapter.DNSTransport, error) {
+	e, err := newDoHEndpoint(ctx, logger, options)
+	if err != nil {
+		return nil, err
+	}
+	if len(e.tlsConfig.NextProtos()) == 0 {
+		e.tlsConfig.SetNextProtos([]string{http2.NextProtoTLS, "http/1.1"})
+	}
 	return transport.NewHTTPSRaw(
 		dns.NewTransportAdapterWithRemoteOptions(C.DNSTypeHTTPS, tag, options.RemoteDNSServerOptions),
-		logger,
-		transportDialer,
-		&destinationURL,
-		headers,
-		serverAddr,
-		tlsConfig,
+		logger, e.dialer, e.destination, e.headers, e.serverAddr, e.tlsConfig,
 	), nil
 }

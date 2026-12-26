@@ -223,6 +223,7 @@ test('the actual Update page and store use Network Lab commands and enforce veri
   mocks['@/utils/radiumNotes'] = load('utils/radiumNotes.ts')
   mocks['@/assets/Radium_512x512.png'] = { default: 'Radium_512x512.png' }
   mocks['@/components/RadiumAnimatedIcon'] = load('components/RadiumAnimatedIcon.tsx')
+  mocks['@/components/ReleaseNotesMarkdown'] = load('components/ReleaseNotesMarkdown.tsx')
   const { UpdatePage } = load('pages/UpdatePage.tsx')
   const App = load('App.tsx').default
   const status = { state: 'STOPPED', serverInstanceId: 'core', macNetwork: { edition: 'release' } }
@@ -257,7 +258,22 @@ test('the actual Update page and store use Network Lab commands and enforce veri
   set({ status, coreDisconnected: false })
   page()
   assert.equal(buttons.get('检查更新').glyph, 'Sync')
-  const same = page({ release: { ...release, latestVersion: '1.0.5', latestTag: 'v1.0.5' },
+  const previous = { ...release, latestVersion: '1.0.2', latestTag: 'v1.0.2',
+    releaseNotes: '## 简体中文\n\n- Old changelog' }
+  const offline = page({ currentVersion: version, release: null, hasUpdate: false })
+  const ahead = page({ release: previous })
+  assert.ok(ahead.includes('class="radium-notes-version">v' + version + '<'))
+  assert.doesNotMatch(ahead, /Old changelog/)
+  const changelog = html => html.slice(html.indexOf('class="radium-notes-version"'))
+  assert.match(ahead, /已是最新版本/)
+  assert.match(changelog(ahead), /<li>/)
+  assert.equal(changelog(ahead), changelog(offline), 'keep the entire bundled changelog when the feed is older')
+  const current = page({ release: { ...previous, latestVersion: version, latestTag: 'v' + version,
+    releaseNotes: '## 简体中文\n\n- Current changelog' } })
+  assert.match(current, /Current changelog/)
+  const newer = page({ hasUpdate: true, release: { ...release, releaseNotes: '## 简体中文\n\n- Future changelog' } })
+  assert.match(newer, /radium-notes-version">v1\.1\.0<.*Future changelog/)
+  const same = page({ currentVersion: '1.0.5', release: { ...release, latestVersion: '1.0.5', latestTag: 'v1.0.5' },
     checkedAtMs: new Date(2026, 11, 23, 8, 7).getTime(), hasUpdate: false })
   assert.match(same, /已是最新版本.*v1\.0\.5.*2026-12-23 08:07/)
   set({ updateTab: 'core' })

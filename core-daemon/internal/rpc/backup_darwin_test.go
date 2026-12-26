@@ -3,6 +3,7 @@ package rpc
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -346,5 +347,27 @@ func TestReviewMacBackupOfflineDependency(t *testing.T) {
 	}
 	if _, ok := other.rules.LocalFileInfo(entry.Tag, "source"); !ok || len(other.store.CustomRuleSets()) != 1 {
 		t.Fatal("cloud restore failed")
+	}
+}
+
+func TestMacSyncErrorsDoNotLeakTransportDetails(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{
+		{cloudsync.ErrDAVAuth, "sync_auth_failed"},
+		{cloudsync.ErrRemoteConflict, "sync_remote_conflict"},
+		{cloudsync.ErrNoValidator, "sync_no_etag"},
+		{cloudsync.ErrDecryptFailed, "backup_password"},
+		{cloudsync.ErrPasswordNeeded, "backup_password"},
+		{cloudsync.ErrDocumentTooLarge, "backup_too_large"},
+		{errors.New("backend-specific error"), "webdav_failed"},
+	} {
+		if got := macSyncError(fmt.Errorf("sensitive remote URL: %w", tc.err)); got == nil || got.Error() != tc.code {
+			t.Errorf("expected only %q", tc.code)
+		}
+	}
+	if macSyncError(nil) != nil {
+		t.Fatal("success treated as an error")
 	}
 }

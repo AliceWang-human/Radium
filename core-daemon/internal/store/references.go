@@ -162,7 +162,25 @@ func (s *Store) commitRemovalLocked(prev persistedData) error {
 		s.data = prev
 		return err
 	}
-	return s.commitLocked(prev)
+	return s.commitPrunedLocked(prev)
+}
+
+// A removed profile must not regain ownership of an old probe after undo.
+// Prune only after a successful commit and preserve live probes of survivors.
+func (s *Store) commitPrunedLocked(prev persistedData) error {
+	if err := s.commitLocked(prev); err != nil {
+		return err
+	}
+	if len(s.probeRuns) > 0 {
+		runs := make(map[int64]string, min(len(s.probeRuns), len(s.data.Profiles)))
+		for _, p := range s.data.Profiles {
+			if run, ok := s.probeRuns[p.ID]; ok {
+				runs[p.ID] = run
+			}
+		}
+		s.probeRuns = runs
+	}
+	return nil
 }
 
 // ValidateRemovals is called before a live runtime change and again at commit.

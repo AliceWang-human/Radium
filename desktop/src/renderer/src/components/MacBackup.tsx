@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { resolveStrings } from '@/i18n/strings'
 import { PrismDialog, PrismHairlineDivider, PrismPillButton, PrismSettingRow, PrismTextField } from '@/prism/PrismKit'
 import { useAppStore } from '@/store/useAppStore'

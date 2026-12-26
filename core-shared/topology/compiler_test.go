@@ -238,6 +238,12 @@ func TestMultiGroupCompileHotSwitchAndFallback(t *testing.T) {
 
 	inst, ctx, cancel := validateWithSingBox(t, res)
 	defer cancel()
+	// Both automatic groups schedule initial checks in Start. Seed fresh
+	// records first so a late probe against the documentation IPs cannot
+	// delete our fixture while the selector is being inspected.
+	history := service.PtrFromContext[urltest.HistoryStorage](ctx)
+	history.StoreURLTestHistory("node_1", &adapter.URLTestHistory{Time: time.Now(), Delay: 120})
+	history.StoreURLTestHistory("node_2", &adapter.URLTestHistory{Time: time.Now(), Delay: 20})
 	if err := inst.Start(); err != nil {
 		t.Fatalf("sing-box Start failed: %v", err)
 	}
@@ -254,9 +260,6 @@ func TestMultiGroupCompileHotSwitchAndFallback(t *testing.T) {
 	}
 
 	// Verify fallback chooses first healthy candidate in priority order (NOT lowest delay!)
-	history := service.PtrFromContext[urltest.HistoryStorage](ctx)
-	history.StoreURLTestHistory("node_1", &adapter.URLTestHistory{Time: time.Now(), Delay: 120})
-	history.StoreURLTestHistory("node_2", &adapter.URLTestHistory{Time: time.Now(), Delay: 20})
 	fbOb, ok := inst.Outbound().Outbound("故障转移")
 	if !ok {
 		t.Fatalf("fallback group not registered")
@@ -276,6 +279,17 @@ func TestMultiGroupCompileHotSwitchAndFallback(t *testing.T) {
 	}
 	if byTag["故障转移"].Selected != "node_1" {
 		t.Fatalf("expected fallback to pick priority #1 node_1 (120ms) over node_2 (20ms), got %+v", byTag["故障转移"])
+	}
+	// An explicit zero is unhealthy. A new success must restore priority,
+	// even if node_2 is faster. Then exercise removal of the history entry.
+	history.StoreURLTestHistory("node_1", &adapter.URLTestHistory{Time: time.Now()})
+	fbOb.(adapter.URLTestGroup).PerformUpdateCheck()
+	if sel := fbOb.(adapter.OutboundGroup).Selected("tcp"); sel == nil || sel.Tag() != "node_2" {
+		t.Fatal("zero-delay result did not select node_2")
+	}
+	coreruntime.SetOutboundDelay(ctx, inst, "node_1", 120)
+	if sel := fbOb.(adapter.OutboundGroup).Selected("tcp"); sel == nil || sel.Tag() != "node_1" {
+		t.Fatal("recovered node_1 did not regain priority")
 	}
 	// Delete node_1 history -> fallback fails over to node_2
 	history.DeleteURLTestHistory("node_1")

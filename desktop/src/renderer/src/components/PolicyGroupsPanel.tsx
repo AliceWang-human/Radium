@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { HacIcon } from '@/prism/HacIcon'
 import { protocolShortTag } from '@/utils/format'
 import { PrismGridRows } from '@/prism/PrismGridRows'
@@ -38,6 +38,7 @@ export interface PolicyCandidateDisplay {
   badgeColor?: string
   subLine: string
   latencyMs: number
+  failureReason?: string
   isBuiltIn: boolean
   isDirect: boolean
   isBlock: boolean
@@ -55,11 +56,34 @@ export interface PolicyGroupDisplay {
   chainText: string
   dotColor: string
   resolvedLatencyMs: number
+  failureReason?: string
   candidates: PolicyCandidateDisplay[]
   persisted?: PolicyGroup
   isPrimary?: boolean
   ruleCount?: number
   isResolvedDirect?: boolean
+  previewUnavailable?: boolean
+}
+
+// Search and group actions must agree on which members are visible.
+export function filterPolicyGroups(models: PolicyGroupDisplay[], query: string): PolicyGroupDisplay[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return models
+  return models.flatMap(group => {
+    if (group.displayName.toLowerCase().includes(q) || group.tag.toLowerCase().includes(q)) return [group]
+    const candidates = group.candidates.filter(c =>
+      [c.displayName, c.badgeText, c.profile?.name, c.profile?.config?.server].some(label => label?.toLowerCase().includes(q))
+    )
+    return candidates.length ? [{ ...group, candidates }] : []
+  })
+}
+
+export function policyProfileIds(groups: PolicyGroupDisplay[]): number[] {
+  const ids = new Set<number>()
+  for (const group of groups) {
+    for (const { profile } of group.candidates) if (profile && profile.id > 0) ids.add(profile.id)
+  }
+  return [...ids]
 }
 
 export function buildDesktopPolicyModels(
@@ -131,8 +155,14 @@ export function buildDesktopPolicyModels(
     }
   }
 
+  // Parent chains may visit the same selector several times.
+  const expanded = new Map<string, string[]>()
+  const unavailable = new Set<string>()
   const expandOfflineMembers = (g: PolicyGroup): string[] => {
+    const cached = expanded.get(g.tag)
+    if (cached) return cached
     const out: string[] = []
+    expanded.set(g.tag, out)
     const seen = new Set<string>()
     const add = (t: string) => {
       if (t && t !== g.tag && !seen.has(t)) {
@@ -152,15 +182,21 @@ export function buildDesktopPolicyModels(
     if (g.includeAllNodes || (g.sourceGroupIds && g.sourceGroupIds.length > 0)) {
       const incRe = safeRegex(g.includeRegex)
       const excRe = safeRegex(g.excludeRegex)
+      // Keep only explicit members if WebKit cannot preview a Go filter.
+      if ((g.includeRegex?.trim() && !incRe) || (g.excludeRegex?.trim() && !excRe)) {
+        unavailable.add(g.tag)
+        return out
+      }
       const allowed = new Set<number>()
+      const source = g.originGroupId && g.originGroupId > 0 ? g.originGroupId : activeSubGroupId
       ;(g.sourceGroupIds || []).forEach((gid) => {
-        if (gid === -1 && activeSubGroupId > 0) allowed.add(activeSubGroupId)
+        if (gid === -1 && source > 0) allowed.add(source)
         else if (gid > 0) allowed.add(gid)
       })
       const isImported = (g.originGroupId ?? 0) > 0
       profiles.forEach((p) => {
         if (p.protocol === 'CUSTOM') return
-        if (allowed.size > 0 && !allowed.has(p.groupId)) return
+        if (g.sourceGroupIds?.length && !allowed.has(p.groupId)) return
         const matchName = isImported ? (p.config?.sourceName || '').trim() || p.name : p.name
         if (incRe && !incRe.test(matchName)) return
         if (excRe && excRe.test(matchName)) return
@@ -196,10 +232,9 @@ export function buildDesktopPolicyModels(
       .join(' → ')
   }
 
-  const cachedMemberDelay = (memberTag: string): number => {
-    if (!memberTag.startsWith('node_')) return -1
-    return profileById.get(Number(memberTag.slice(5)))?.latencyMs ?? -1
-  }
+  const memberProfile = (tag: string) =>
+    tag.startsWith('node_') ? profileById.get(Number(tag.slice(5))) : undefined
+  const cachedMemberDelay = (tag: string) => memberProfile(tag)?.latencyMs ?? -1
 
   const pickOfflineSelected = (dto: PolicyGroup, members: string[]): string => {
     if (members.length === 0) return ''
@@ -230,12 +265,7 @@ export function buildDesktopPolicyModels(
     if (rt) {
       const chain = rt.chain?.length ? rt.chain : rt.selected ? [rt.selected] : []
       const leaf = chain[chain.length - 1] || ''
-      const delay =
-        rt.delayMs >= 0
-          ? rt.delayMs
-          : leaf.startsWith('node_')
-            ? (profileById.get(Number(leaf.slice(5)))?.latencyMs ?? -1)
-            : -1
+      const delay = rt.delayMs >= 0 ? rt.delayMs : cachedMemberDelay(leaf)
       return { chain, delay }
     }
     const dto = persistedByTag.get(startTag)
@@ -247,11 +277,9 @@ export function buildDesktopPolicyModels(
         const sub = resolveChain(chosen, depth + 1)
         return { chain: [chosen, ...sub.chain], delay: sub.delay }
       }
-      const delay = chosen.startsWith('node_') ? (profileById.get(Number(chosen.slice(5)))?.latencyMs ?? -1) : -1
-      return { chain: [chosen], delay }
+      return { chain: [chosen], delay: cachedMemberDelay(chosen) }
     }
-    const delay = startTag.startsWith('node_') ? (profileById.get(Number(startTag.slice(5)))?.latencyMs ?? -1) : -1
-    return { chain: [startTag], delay }
+    return { chain: [startTag], delay: cachedMemberDelay(startTag) }
   }
 
   const formatTypeLabel = (type: string, intervalSec: number): string => {
@@ -288,7 +316,8 @@ export function buildDesktopPolicyModels(
     // Dashboard selectors need the resolved target and delay, but no candidate cards.
     const candidates: PolicyCandidateDisplay[] = summaryOnly ? [] : members.map((mTag) => {
       const low = mTag.toLowerCase()
-      const rtDelay = rt?.delays?.[mTag]
+      const measured = rt?.delays?.[mTag]
+      const rtDelay = measured != null && measured >= 0 ? measured : undefined
       if (low === 'direct') {
         return {
           targetTag: 'direct',
@@ -326,12 +355,13 @@ export function buildDesktopPolicyModels(
           badgeColor: st === 'urltest' ? 'var(--hb-primary)' : undefined,
           subLine: subLeaf ? `→ ${nameForTag(subLeaf)}` : '',
           latencyMs: rtDelay ?? sub.delay,
+          failureReason: memberProfile(sub.chain.at(-1) ?? '')?.measurement?.reason,
           isBuiltIn: false,
           isDirect: false,
           isBlock: false
         }
       }
-      const p = mTag.startsWith('node_') ? profileById.get(Number(mTag.slice(5))) : undefined
+      const p = memberProfile(mTag)
       if (p) {
         const isChain = p.protocol === 'CHAIN'
         return {
@@ -340,6 +370,7 @@ export function buildDesktopPolicyModels(
           badgeText: isChain ? 'CHAIN' : protocolShortTag(p.protocol),
           subLine: isChain ? formatChainSummary(p.config.chainHops) : '',
           latencyMs: rtDelay ?? p.latencyMs,
+          failureReason: p.measurement?.reason,
           isBuiltIn: false,
           isDirect: false,
           isBlock: false,
@@ -369,8 +400,10 @@ export function buildDesktopPolicyModels(
       chainText,
       dotColor,
       resolvedLatencyMs: resolved.delay,
+      failureReason: memberProfile(leaf)?.measurement?.reason,
       candidates,
       persisted: dto,
+      previewUnavailable: !rt && unavailable.has(tag),
       isPrimary: idx === 0,
       ruleCount: ruleCountByGroupTag[tag] || 0,
       isResolvedDirect: leaf.toLowerCase() === 'direct'
@@ -378,10 +411,24 @@ export function buildDesktopPolicyModels(
   })
 }
 
-export const QuietLatencySpan: React.FC<{ latencyMs: number; testing: boolean; timeoutLabel: string; fallback?: string }> = ({
+// A zero latency alone does not distinguish a missing result from a failed probe.
+export function probeFailureLabel(timeout: string, t: (cn: string, tw: string, en: string) => string) {
+  const config = t('配置错误', '設定錯誤', 'Invalid config')
+  const failed = t('失败', '失敗', 'Failed')
+  return (reason?: string) => {
+    switch (reason) {
+      case 'timeout': return timeout
+      case 'configuration': return config
+      case 'failed': return failed
+      default: return '--'
+    }
+  }
+}
+
+export const QuietLatencySpan: React.FC<{ latencyMs: number; testing: boolean; failureLabel: string; fallback?: string }> = ({
   latencyMs,
   testing,
-  timeoutLabel,
+  failureLabel,
   fallback = ''
 }) => {
   if (testing) {
@@ -408,7 +455,7 @@ export const QuietLatencySpan: React.FC<{ latencyMs: number; testing: boolean; t
   if (latencyMs === 0) {
     return (
       <span className="text-[12px] font-medium whitespace-nowrap" style={{ color: 'var(--hb-text-faint)' }}>
-        {timeoutLabel}
+        {failureLabel}
       </span>
     )
   }
@@ -458,6 +505,8 @@ const CandidateFold: React.FC<{ open: boolean; children: React.ReactNode }> = ({
 
 export const PolicyGroupsPanel: React.FC<{
   models: PolicyGroupDisplay[]
+  probeBusy: boolean
+  previewWarning: string
   isCoreRunning: boolean
   isDirectMode: boolean
   preferredCols: number
@@ -467,7 +516,7 @@ export const PolicyGroupsPanel: React.FC<{
   focusedTag: string | null
   onConsumeFocusedTag: () => void
   isEnglish: boolean
-  timeoutLabel: string
+  failureLabel: (reason?: string) => string
   onSelectOutbound: (groupTag: string, targetTag: string) => void
   onTestGroup: (groupTag: string) => void
   onApplyTemplate?: () => void
@@ -480,6 +529,8 @@ export const PolicyGroupsPanel: React.FC<{
   onDirectModeHint: () => void
 }> = ({
   models,
+  probeBusy,
+  previewWarning,
   isCoreRunning,
   isDirectMode,
   preferredCols,
@@ -489,7 +540,7 @@ export const PolicyGroupsPanel: React.FC<{
   focusedTag,
   onConsumeFocusedTag,
   isEnglish,
-  timeoutLabel,
+  failureLabel,
   onSelectOutbound,
   onTestGroup,
   onApplyTemplate,
@@ -528,19 +579,9 @@ export const PolicyGroupsPanel: React.FC<{
     }
   }, [focusedTag, onConsumeFocusedTag])
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return models
-    return models
-      .map((m) => {
-        if (m.displayName.toLowerCase().includes(q) || m.tag.toLowerCase().includes(q)) return m
-        const cands = m.candidates.filter(
-          (c) => c.displayName.toLowerCase().includes(q) || c.badgeText.toLowerCase().includes(q)
-        )
-        return cands.length > 0 ? { ...m, candidates: cands } : null
-      })
-      .filter((x): x is PolicyGroupDisplay => Boolean(x))
-  }, [models, query])
+  if (!models.length && query.trim()) {
+    return <PrismCard className="text-center py-10">{isEnglish ? 'No matching groups or members' : '没有匹配的策略组或成员'}</PrismCard>
+  }
 
   if (models.length === 0) {
     return (
@@ -654,6 +695,7 @@ export const PolicyGroupsPanel: React.FC<{
           ) : prof && onTestProfile ? (
             <button
               type="button"
+              disabled={testing}
               onClick={(e) => {
                 e.stopPropagation()
                 onTestProfile(prof)
@@ -661,10 +703,10 @@ export const PolicyGroupsPanel: React.FC<{
               className="px-1 py-0.5 rounded-[6px] cursor-pointer hover:opacity-80 shrink-0"
               title={isEnglish ? 'Test latency' : '测试延迟'}
             >
-              <QuietLatencySpan latencyMs={cand.latencyMs} testing={testing} timeoutLabel={timeoutLabel} />
+              <QuietLatencySpan latencyMs={cand.latencyMs} testing={testing} failureLabel={failureLabel(cand.failureReason)} />
             </button>
           ) : (
-            <QuietLatencySpan latencyMs={cand.latencyMs} testing={testing} timeoutLabel={timeoutLabel} />
+            <QuietLatencySpan latencyMs={cand.latencyMs} testing={testing} failureLabel={failureLabel(cand.failureReason)} />
           )}
         </div>
       </div>
@@ -675,7 +717,7 @@ export const PolicyGroupsPanel: React.FC<{
 
   return (
     <div className="space-y-3" style={{ opacity: isDirectMode ? 0.72 : 1 }}>
-      {filtered.map((g) => {
+      {models.map((g) => {
         const isOpen = Boolean(query.trim()) || Boolean(expanded[g.tag])
         const isTesting = Boolean(testingGroupTags[g.tag])
         return (
@@ -696,7 +738,7 @@ export const PolicyGroupsPanel: React.FC<{
                 <div className="flex items-center gap-1.5 mt-1 min-w-0">
                   <span className="h-[5.5px] w-[5.5px] rounded-full shrink-0" style={{ backgroundColor: g.dotColor }} />
                   <span className="text-[12px] truncate" style={{ color: 'var(--hb-text-muted)' }}>
-                    {g.chainText}
+                    {g.previewUnavailable ? previewWarning : g.chainText}
                   </span>
                 </div>
               </div>
@@ -705,6 +747,7 @@ export const PolicyGroupsPanel: React.FC<{
                 {g.dotColor === 'var(--hb-primary)' && (
                   <button
                     type="button"
+                    disabled={probeBusy}
                     onClick={() => onTestGroup(g.tag)}
                     className="px-1.5 py-1 rounded-[8px] cursor-pointer hover:opacity-80"
                     title={isEnglish ? 'Test group' : '测速本组'}
@@ -712,7 +755,7 @@ export const PolicyGroupsPanel: React.FC<{
                     <QuietLatencySpan
                       latencyMs={g.resolvedLatencyMs}
                       testing={isTesting}
-                      timeoutLabel={timeoutLabel}
+                      failureLabel={failureLabel(g.failureReason)}
                       fallback={isCoreRunning ? '--' : ''}
                     />
                   </button>
@@ -772,6 +815,7 @@ export const PolicyGroupsPanel: React.FC<{
         >
           <button
             type="button"
+            disabled={probeBusy}
             onClick={() => {
               onTestGroup(activeCtxGroup.tag)
               setCtxMenu(null)

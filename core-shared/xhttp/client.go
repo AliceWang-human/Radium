@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hacrubin/hacbox/core-shared/internal/conntrack"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/tls"
 	C "github.com/sagernet/sing-box/constant"
@@ -28,79 +29,6 @@ import (
 )
 
 var _ adapter.V2RayMultiplexClientTransport = (*Client)(nil)
-
-type connTracker struct {
-	mu     sync.Mutex
-	closed bool
-	conns  map[*trackedConn]struct{}
-}
-
-func newConnTracker() *connTracker {
-	return &connTracker{conns: make(map[*trackedConn]struct{})}
-}
-
-func (t *connTracker) track(raw net.Conn) (net.Conn, error) {
-	t.mu.Lock()
-	if t.closed {
-		t.mu.Unlock()
-		_ = raw.Close()
-		return nil, net.ErrClosed
-	}
-	tc := &trackedConn{Conn: raw, tracker: t}
-	t.conns[tc] = struct{}{}
-	t.mu.Unlock()
-	return tc, nil
-}
-
-func (t *connTracker) closeAll(permanent bool) {
-	t.mu.Lock()
-	if permanent {
-		t.closed = true
-	}
-	conns := make([]*trackedConn, 0, len(t.conns))
-	for c := range t.conns {
-		conns = append(conns, c)
-	}
-	clear(t.conns)
-	t.mu.Unlock()
-	for _, c := range conns {
-		_ = c.Conn.Close()
-	}
-}
-
-type trackedConn struct {
-	net.Conn
-	tracker   *connTracker
-	closeOnce sync.Once
-}
-
-func (c *trackedConn) Close() error {
-	var err error
-	c.closeOnce.Do(func() {
-		c.tracker.mu.Lock()
-		delete(c.tracker.conns, c)
-		c.tracker.mu.Unlock()
-		err = c.Conn.Close()
-	})
-	return err
-}
-
-func (c *trackedConn) Upstream() any {
-	return c.Conn
-}
-
-type trackingDialer struct {
-	N.Dialer
-	tracker *connTracker
-}
-
-func (d *trackingDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
-	conn, err := d.Dialer.DialContext(ctx, network, destination)
-	if err != nil {
-		return nil, err
-	}
-	return d.tracker.track(conn)
-}
 
 type clientTransport struct {
 	closeOnce             sync.Once
@@ -241,8 +169,8 @@ func newClient(
 			tlsConfig.SetNextProtos([]string{http2.NextProtoTLS})
 		}
 		newTransport = func() (*clientTransport, error) {
-			tracker := newConnTracker()
-			tlsDialer := tls.NewDialer(&trackingDialer{Dialer: dialer, tracker: tracker}, tlsConfig)
+			tracker := conntrack.New(dialer)
+			tlsDialer := tls.NewDialer(tracker, tlsConfig)
 			h2 := &http2.Transport{
 				ReadIdleTimeout:    options.Xmux.keepAlive(15 * time.Second),
 				PingTimeout:        5 * time.Second,
@@ -263,12 +191,11 @@ func newClient(
 				rt: h2,
 				closeIdle: func() {
 					h2.CloseIdleConnections()
-					tracker.closeAll(false)
+					tracker.Reset()
 				},
 				closeAll: func() error {
 					h2.CloseIdleConnections()
-					tracker.closeAll(true)
-					return nil
+					return tracker.Close()
 				},
 			}, nil
 		}
@@ -277,21 +204,20 @@ func newClient(
 			tlsConfig.SetNextProtos([]string{"http/1.1"})
 		}
 		newTransport = func() (*clientTransport, error) {
-			tracker := newConnTracker()
-			td := &trackingDialer{Dialer: dialer, tracker: tracker}
+			tracker := conntrack.New(dialer)
 			var tlsDialer tls.Dialer
 			if tlsConfig != nil {
-				tlsDialer = tls.NewDialer(td, tlsConfig)
+				tlsDialer = tls.NewDialer(tracker, tlsConfig)
 			}
 			h1 := &http.Transport{
 				DisableKeepAlives:  true,
 				DisableCompression: true,
 				DialContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
-					return td.DialContext(dialCtx, N.NetworkTCP, serverAddr)
+					return tracker.DialContext(dialCtx, N.NetworkTCP, serverAddr)
 				},
 				DialTLSContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
 					if tlsDialer == nil {
-						return td.DialContext(dialCtx, N.NetworkTCP, serverAddr)
+						return tracker.DialContext(dialCtx, N.NetworkTCP, serverAddr)
 					}
 					return tlsDialer.DialTLSContext(dialCtx, serverAddr)
 				},
@@ -300,12 +226,11 @@ func newClient(
 				rt: h1,
 				closeIdle: func() {
 					h1.CloseIdleConnections()
-					tracker.closeAll(false)
+					tracker.Reset()
 				},
 				closeAll: func() error {
 					h1.CloseIdleConnections()
-					tracker.closeAll(true)
-					return nil
+					return tracker.Close()
 				},
 			}, nil
 		}

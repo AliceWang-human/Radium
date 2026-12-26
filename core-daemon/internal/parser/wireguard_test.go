@@ -32,7 +32,7 @@ func TestWireGuardPeersSurviveImportsAndRecompile(t *testing.T) {
 			AllowedIPs: []string{"10.20.0.0/16", "2001:db8::/32"}, Reserved: []int{4, 5, 6}, PersistentKeepalive: 30},
 	}
 	for mode, cfg := range map[string]model.ProxyConfig{
-		"full":  model.FromTopologyConfig(bundle.Proxies[0].Config),
+		"full":  bundle.Proxies[0].Config,
 		"nodes": nodes[0].Config,
 	} {
 		t.Run(mode, func(t *testing.T) {
@@ -41,7 +41,7 @@ func TestWireGuardPeersSurviveImportsAndRecompile(t *testing.T) {
 				t.Fatal("multi-peer tunnel exported as a single-peer URI")
 			}
 			for range 2 {
-				ep := topology.BuildWireGuardEndpoint(cfg.TopologyConfig(), "office", "")
+				ep := topology.BuildWireGuardEndpoint(cfg, "office", "")
 				encoded, err := json.Marshal(ep["peers"])
 				if err != nil {
 					t.Fatal(err)
@@ -86,7 +86,7 @@ func TestWireGuardLegacySinglePeerDefaults(t *testing.T) {
 	c := model.DefaultProxyConfig()
 	c.Protocol, c.Server, c.ServerPort = model.ProtocolWireGuard, "192.0.2.3", 51820
 	c.WgPrivateKey, c.WgPeerPublicKey = "private", "public"
-	ep := topology.BuildWireGuardEndpoint(c.TopologyConfig(), "legacy", "")
+	ep := topology.BuildWireGuardEndpoint(c, "legacy", "")
 	got := ep["peers"].([]any)[0].(map[string]any)["allowed_ips"]
 	if !reflect.DeepEqual(got, []string{"0.0.0.0/0", "::/0"}) {
 		t.Fatalf("legacy defaults changed: %v", got)
@@ -157,7 +157,7 @@ func TestWireGuardClashPeersAcrossImports(t *testing.T) {
 		t.Fatalf("Clash import error: %v", err)
 	}
 	for i := range nodes {
-		for _, c := range []topology.ProxyConfig{nodes[i].Config.TopologyConfig(), full.Proxies[i].Config} {
+		for _, c := range []topology.ProxyConfig{nodes[i].Config, full.Proxies[i].Config} {
 			switch i {
 			case 0:
 				if len(c.WgAllowedIPs) != 0 || c.Server != "192.0.2.1" {

@@ -434,6 +434,9 @@ function confirmOnRender(store: typeof useAppStore, appVersion: string) {
   check()
 }
 
+// Only report a fixed test stage. Never send a renderer exception or a
+// backend message to the test log.
+let startupStage = 'bridge'
 async function start() {
   const [env] = await Promise.all([
     request<Environment>('environment'),
@@ -448,6 +451,7 @@ async function start() {
   if (env.network !== network) throw new Error('桌面组件版本不匹配')
   updatesEnabled = network && env.updates === true && !env.test
   if (updatesEnabled) await event.listen<DesktopUpdateState>('lab-update', e => receiveUpdate(e.payload))
+  startupStage = 'renderer'
   await import('../../desktop/src/renderer/src/main')
   const { useAppStore: store } = await import('@/store/useAppStore')
   const route = (item: string) => {
@@ -459,15 +463,16 @@ async function start() {
       default: routes.send(item)
     }
   }
+  startupStage = 'menu'
   await bindMenu(store, route, env.test)
   if (updatesEnabled) confirmOnRender(store, env.appVersion)
   if (env.test) {
     const { smoke } = await import('./smoke')
-    await smoke(store, route, network)
+    await smoke(store, route, network, stage => { startupStage = stage })
   }
 }
 void start().catch(() => {
   const label = document.querySelector('.startup')
   if (label) label.textContent = '启动失败，请退出后重试。'
-  void request('finish_test', { success: false }).catch(() => {})
+  void request('finish_test', { success: false, stage: startupStage }).catch(() => {})
 })

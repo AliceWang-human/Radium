@@ -130,23 +130,27 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
     return !current.coreDisconnected && current.status?.state === 'STOPPED' && !current.status.proxyRecoveryPending
   }
   const syncError = (error: unknown) => {
-    if (String(error).includes('sync_no_etag')) return toast(t('服务器未提供可靠版本标识，请更换云端文件名另存。','伺服器未提供可靠版本識別，請更換雲端檔名另存。','No strong version tag. Save under a new backup filename.'), 'error')
-    if (String(error).includes('sync_remote_conflict') || String(error).includes('backup_stale')) {
+    const message = typeof (error as Error)?.message === 'string' ? (error as Error).message : String(error)
+    if (message.includes('sync_no_etag')) return toast(t('服务器未提供可靠版本标识，请更换云端文件名另存。', '伺服器未提供可靠版本識別，請更換雲端檔名另存。', 'No strong version tag. Save under a new backup filename.'), 'error')
+    if (message.includes('sync_remote_conflict') || message.includes('backup_stale')) {
       setPushPreview(null)
-      return toast(t('快照已变化，请重新预览。','快照已變更，請重新預覽。','Snapshot changed. Review it again.'), 'error')
-    }
-    const message = typeof (error as Error)?.message === 'string' ? (error as Error).message : ''
-    if (!isMacDesktop) return toast(message, 'error')
-    const issue = macStateError(message, lang)
-    if (issue) return toast(issue, 'error')
-    if (message?.includes('backup_password')) {
-      return toast(t('请检查同步加密口令。', '請檢查同步加密密碼。', 'Check the sync encryption password.'), 'error')
-    }
-    if (message?.includes('backup_stale')) {
       return toast(t('快照已变化或预览已过期，请重新预览。', '快照已變更或預覽已逾時，請重新預覽。',
         'The snapshot changed or expired. Review the backup again.'), 'error')
     }
-    if (message?.includes('backup_requires_stopped')) return toast(stopHint, 'error')
+    if (message.includes('sync_auth_failed')) {
+      return toast(t('WebDAV 拒绝访问，请检查账号、登录密码和目录权限。', 'WebDAV 拒絕存取，請檢查帳號、登入密碼和目錄權限。',
+        'WebDAV denied access. Check the account, login password and folder permissions.'), 'error')
+    }
+    if (!isMacDesktop) return toast(message, 'error')
+    const issue = macStateError(message, lang)
+    if (issue) return toast(issue, 'error')
+    if (message.includes('backup_password')) {
+      return toast(t('请检查同步加密口令。', '請檢查同步加密密碼。', 'Check the sync encryption password.'), 'error')
+    }
+    if (message.includes('backup_too_large')) {
+      return toast(t('云端备份超过大小限制。', '雲端備份超過大小限制。', 'Cloud backup exceeds the size limit.'), 'error')
+    }
+    if (message.includes('backup_requires_stopped')) return toast(stopHint, 'error')
     toast(t('同步失败，请检查 WebDAV 地址、密码和备份。', '同步失敗，請檢查 WebDAV 位址、密碼和備份。',
       'Sync failed. Check the WebDAV address, passwords and backup.'), 'error')
   }

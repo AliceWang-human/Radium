@@ -142,25 +142,6 @@ function stepSpring(s: SpringState, dtSec: number): void {
   }
 }
 
-function compareSemver(a: string, b: string): number {
-  const parse = (v: string) =>
-    v
-      .trim()
-      .replace(/^v/i, '')
-      .split('-')[0]
-      .split('.')
-      .map((n) => Number.parseInt(n, 10) || 0)
-  const pa = parse(a)
-  const pb = parse(b)
-  const len = Math.max(pa.length, pb.length)
-  for (let i = 0; i < len; i++) {
-    const da = pa[i] ?? 0
-    const db = pb[i] ?? 0
-    if (da !== db) return da > db ? 1 : -1
-  }
-  return 0
-}
-
 // Exact 3-layer SVG recreation of Android PlushGlassVolumeBlock (body + innerGloss + 1.25px directional rim)
 const PlushGlassVolumeBlock: React.FC<{
   size: number
@@ -734,7 +715,10 @@ function MacSoftwareUpdate({ currentVersion, language, onCheck, palette, majorMi
   const checkedTime = checked && Number.isFinite(checked.getTime())
     ? [formatRelativeDate(state.checkedAtMs), [checked.getHours(), checked.getMinutes()].map(n => String(n).padStart(2, '0')).join(':')].join(' ')
     : ''
-  const notes = radium ? radiumNotes(language, release?.releaseNotes, currentVersion) : release?.releaseNotes
+  // A local installation can be ahead of the public release. Keep the
+  // changelog and its label together when falling back to bundled notes.
+  const notesRelease = radium && !hasUpdate && release?.latestVersion !== currentVersion ? undefined : release
+  const notes = radium ? radiumNotes(language, notesRelease?.releaseNotes, currentVersion) : release?.releaseNotes
   const result = isRustNetworkLab && macUpdateResult(state.macResult, language)
   const { download: canDownload, ready, pause: canPause, cancel: canCancel } = macUpdateActions(state)
   const asset = release?.installerAsset
@@ -835,11 +819,11 @@ function MacSoftwareUpdate({ currentVersion, language, onCheck, palette, majorMi
           </div>
         )}
       </section>
-      {(release || !!notes) && (
+      {(notesRelease || !!notes) && (
         <section className={card}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-semibold text-[15px]">{t('更新日志', '更新日誌', 'Release Notes')}</h3>
-            <span className="radium-notes-version">{release?.latestTag ?? 'v' + currentVersion}</span>
+            <span className="radium-notes-version">{notesRelease?.latestTag ?? 'v' + currentVersion}</span>
             {hasUpdate && (
               <button type="button" className="text-[12px] text-[var(--hb-primary)] inline-flex items-center gap-1 hover:underline"
                 onClick={() => void window.hacbox.updateOpenRelease().catch(() => toast(

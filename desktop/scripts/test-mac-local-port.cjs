@@ -19,7 +19,7 @@ function renderer(state, window, extra = {}, globals = {}) {
     '@/components/CountryFlagSvg': { CountryFlagSvg: () => null },
     '@/components/CountryLandmarkArt': { CountryLandmarkArt: () => null, inferCountryCodeFromNodeName: () => '' },
     '@/components/TrafficChart': { TrafficChart: () => null },
-    '@/components/PolicyGroupsPanel': {}, './ExternalController': { ExternalControllerRows: () => null },
+    './ExternalController': { ExternalControllerRows: () => null },
     '@shared/mac-lab.json': window.hacbox.macEdition === 'release'
       ? require('../src/shared/mac-release.json')
       : require('../src/shared/mac-lab.json'),

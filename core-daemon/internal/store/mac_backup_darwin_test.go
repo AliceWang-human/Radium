@@ -354,3 +354,43 @@ func TestMacCloudCollectionScopes(t *testing.T) {
 		t.Fatal("accepted duplicate policy IDs")
 	}
 }
+
+func TestMacRestoreInvalidatesProbeOwnership(t *testing.T) {
+	for _, source := range []string{"file", "cloud"} {
+		t.Run(source, func(t *testing.T) {
+			s := openMacStore(t)
+			if err := s.ImportBackupJSON(macV1Fixture); err != nil {
+				t.Fatal(err)
+			}
+			p := s.Profiles()[0]
+			s.BeginProbe([]int64{p.ID}, "before")
+			if _, ok := s.RecordProbe(p, 0, "before", "timeout"); !ok {
+				t.Fatal("probe not registered")
+			}
+			view, commit := s.PrepareSubscription()
+			if source == "file" {
+				raw, err := s.ExportBackupJSON()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := view.ImportBackupJSON(raw); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := view.ReplaceSyncedData(view.Settings(), view.Groups(), view.Profiles(), view.Rules()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := commit(); err != nil {
+				t.Fatal(err)
+			}
+			staged, _ := s.PrepareSubscription()
+			if _, err := staged.DeleteTimedOutProfiles(p.GroupID, []int64{p.ID}, "before"); err == nil {
+				t.Error("restored profile still eligible for a previous cleanup")
+			}
+			if _, ok := s.RecordProbe(p, 12, "before", ""); ok {
+				t.Error("old probe rewrote restored state")
+			}
+		})
+	}
+}

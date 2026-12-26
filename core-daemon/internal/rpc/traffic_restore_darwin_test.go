@@ -74,6 +74,15 @@ func TestMacTrafficRestoreWebDAVFollowsEndpoint(t *testing.T) {
 	other := trafficRestoreFixture(t, "192.0.2.4", "192.0.2.3")
 	now := time.Now()
 	s.traffic.Record(now, []model.AppTrafficDelta{{ProfileID: 1, ProxyUp: 42}})
+	if err := s.store.AddProfileTraffic(1, 31, 42); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.UpdateProfileLatency(1, 27); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.store.UpdateProfileLatency(1, 8); err != nil {
+		t.Fatal(err)
+	}
 	ss := other.store.Snapshot()
 	payload := cloudsync.BuildPayload(ss.Settings, ss.Groups, ss.Profiles, ss.Rules, nil, ss.PolicyGroups)
 	payload.RoutingProfiles = ss.RoutingProfiles
@@ -94,5 +103,13 @@ func TestMacTrafficRestoreWebDAVFollowsEndpoint(t *testing.T) {
 	got := s.traffic.Query("day", now)
 	if len(got.Nodes) != 1 || got.Nodes[2].TxBytes != 42 || got.TotalBytes != 42 {
 		t.Fatalf("wrong remote attribution: %+v", got.Nodes)
+	}
+	st := s.store.Settings()
+	if st.SelectedProfileId != 2 || st.LastProfileByGroup[1] != 2 {
+		t.Errorf("lost selection after renumbering, selected %d", st.SelectedProfileId)
+	}
+	p, ok := s.store.GetProfile(2)
+	if !ok || p.TxBytes != 31 || p.RxBytes != 42 || p.LatencyMs != 27 {
+		t.Errorf("wrong node counters after renumbering, got %d/%d/%d", p.TxBytes, p.RxBytes, p.LatencyMs)
 	}
 }

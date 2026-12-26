@@ -1,10 +1,11 @@
+import { macFallbackVersion } from '@/utils/identity'
 import type { useAppStore } from '@/store/useAppStore'
 import type { StateSnapshot } from '@shared/types'
 
-async function until(condition: () => boolean) {
+async function until(condition: () => boolean, timeout = 8000) {
   const start = performance.now()
   while (!condition()) {
-    if (performance.now() - start > 8000) throw new Error('timeout')
+    if (performance.now() - start > timeout) throw new Error('timeout')
     await new Promise(resolve => setTimeout(resolve, 35))
   }
   await new Promise<void>(ok => requestAnimationFrame(() => requestAnimationFrame(() => ok())))
@@ -32,6 +33,12 @@ async function checkUpdateIcon(store: typeof useAppStore) {
       readyFilePath: '', targetVersion: '', error: null
     } })
     await until(() => artwork()?.naturalWidth === 512 && (artwork()?.width ?? 0) > 0)
+    if (meta?.appVersion === macFallbackVersion) {
+      const notes = document.querySelector('.radium-notes-version')
+      if (notes?.textContent !== 'v' + meta.appVersion || !notes.closest('section')?.querySelector('li')) {
+        throw new Error('missing bundled release notes or unexpected version')
+      }
+    }
     const clip = getComputedStyle(artwork()!).clipPath
     if (!clip.startsWith('inset(10%') || !clip.includes('round')) throw new Error('square icon margin')
     if (document.querySelector(wrapper + ' :is(.radium-status-dot, .radium-orbit)')) {
@@ -66,13 +73,23 @@ async function checkUpdateIcon(store: typeof useAppStore) {
 }
 
 // Activated only by the native smoke-test mode, with a disposable synthetic store.
-export async function smoke(store: typeof useAppStore, route: (item: string) => void, network: boolean) {
+export async function smoke(store: typeof useAppStore, route: (item: string) => void, network: boolean,
+  stage: (value: string) => void) {
   const api = window.hacbox
-  await until(() => store.getState().ready && store.getState().profiles.length === 3)
+  // The WebView imports the App chunk lazily. Its first commit and the
+  // initial state snapshot can take longer than an ordinary page change.
+  await until(() => {
+    const state = store.getState()
+    stage(state.coreDisconnected ? 'offline' : state.ready ? 'seed' :
+      document.querySelector('[data-page]') ? 'bootstrap' : 'mount')
+    return state.ready && state.profiles.length === 3
+  }, 30000)
+  stage('snapshot')
   const first = await api.rpc<StateSnapshot>('state/get')
   if (!first.serverInstanceId || first.status.state !== 'STOPPED') throw new Error('unexpected state')
   for (const page of ['profiles', 'proxies', 'routing', 'logs', 'traffic_stats', 'developer_tools',
     'cloud_sync', 'settings', 'dashboard']) {
+    stage(page)
     route(page)
     await until(() => {
       const node = document.querySelector('[data-page="' + page + '"]')
@@ -81,7 +98,9 @@ export async function smoke(store: typeof useAppStore, route: (item: string) => 
     })
     await window.__TAURI__.core.invoke('test_step', { page })
   }
+  stage('icon')
   if (network) await checkUpdateIcon(store)
+  stage('sync')
   // A synthetic mutation must reach the actual renderer through stateSync,
   // independently of the return value of the RPC.
   const saved = await api.rpc<{ profile: { id: number } }>('profile/save', {
@@ -91,12 +110,14 @@ export async function smoke(store: typeof useAppStore, route: (item: string) => 
   await until(() => store.getState().profiles.some(p => p.id === saved.profile.id))
   await api.rpc('profile/delete', { profileId: saved.profile.id })
   await until(() => store.getState().profiles.length === 3)
+  stage('theme')
   for (const themeMode of ['LIGHT', 'DARK', 'SYSTEM'] as const) {
     const result = await store.getState().updateSettings({ themeMode }, false)
     if (!result.ok) throw new Error('theme update failed')
     const dark = themeMode === 'DARK' || (themeMode === 'SYSTEM' && matchMedia('(prefers-color-scheme: dark)').matches)
     await until(() => document.documentElement.dataset.theme === (dark ? 'dark' : 'light'))
   }
+  stage('rpc')
   await api.rpc('logs/setStream', { enabled: true })
   await api.rpc('logs/recent')
   await api.rpc('policy/list')

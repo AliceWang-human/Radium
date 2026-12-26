@@ -193,7 +193,7 @@ func BuildBatchUrlTestConfig(profiles []model.ProxyProfile, settings model.AppSe
 			if c.Protocol == model.ProtocolWireGuard {
 				ep = buildWireGuardEndpoint(c, tag)
 			} else if c.Protocol == model.ProtocolOpenConnect {
-				ep = topology.BuildOpenConnectEndpoint(c.TopologyConfig(), tag, "")
+				ep = topology.BuildOpenConnectEndpoint(c, tag, "")
 			} else {
 				ep = buildOpenVPNEndpoint(c, tag)
 			}
@@ -817,15 +817,15 @@ func buildDnsObjectWithTailscaleTags(
 }
 
 func buildWireGuardEndpoint(c model.ProxyConfig, tag string) map[string]any {
-	return topology.BuildWireGuardEndpoint(c.TopologyConfig(), tag, "")
+	return topology.BuildWireGuardEndpoint(c, tag, "")
 }
 
 func buildOpenVPNEndpoint(c model.ProxyConfig, tag string) map[string]any {
-	return topology.BuildOpenVPNEndpoint(c.TopologyConfig(), tag, "")
+	return topology.BuildOpenVPNEndpoint(c, tag, "")
 }
 
 func buildProxyOutbound(c model.ProxyConfig, tag, domainResolverTag, domainResolverStrategy string) map[string]any {
-	return topology.BuildProxyOutbound(c.TopologyConfig(), string(c.Protocol), tag, domainResolverTag, domainResolverStrategy, "")
+	return topology.BuildProxyOutbound(c, c.Protocol, tag, domainResolverTag, domainResolverStrategy, "")
 }
 
 func buildRouteRules(r model.RoutingRule, availableRuleSets map[string]bool) []any {

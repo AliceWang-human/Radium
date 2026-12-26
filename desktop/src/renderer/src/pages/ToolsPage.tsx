@@ -137,6 +137,7 @@ export const ToolsPage: React.FC = () => {
             id: string
             glyph: HacGlyph
             title: string
+            subtitle?: string
             valueText?: string
             selected: boolean
             showChevron?: boolean
@@ -237,7 +238,7 @@ export const ToolsPage: React.FC = () => {
               id: 'developer_tools',
               glyph: 'Code' as const,
               title: developerToolsTitle(settings?.language || 'ZH_CN'),
-              valueText: [
+              subtitle: [
                 window.hacbox.isolatedToolHome && (isRustNetworkLab ? 'Radium/Private' : 'Lab/Private'),
                 localPort && !coreDisconnected && '127.0.0.1:' + localPort
               ].filter(Boolean).join(' · ') || undefined,
@@ -310,6 +311,7 @@ export const ToolsPage: React.FC = () => {
                     <PrismSettingRow
                       glyph={row.glyph}
                       title={row.title}
+                      subtitle={row.subtitle}
                       valueText={row.valueText}
                       selected={row.selected}
                       inset={isSplit}

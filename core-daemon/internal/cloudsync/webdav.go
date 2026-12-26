@@ -87,23 +87,63 @@ func applyWebDAVAuth(req *http.Request, cfg WebDAVConfig) {
 	}
 }
 
-func ensureWebDAVDir(ctx context.Context, client *http.Client, cfg WebDAVConfig, baseURL string) error {
-	req, err := http.NewRequestWithContext(ctx, "MKCOL", baseURL+"/", nil)
+// Directory requests use the same authentication, body limit and status
+// handling for both the connection test and the first conditional upload.
+func directoryStatus(ctx context.Context, client *http.Client, cfg WebDAVConfig, baseURL, method string) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, method, baseURL+"/", nil)
 	if err != nil {
-		return err
+		return 0, err
+	}
+	if method == "PROPFIND" {
+		req.Header.Set("Depth", "0")
 	}
 	applyWebDAVAuth(req, cfg)
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	// 201 Created, 200 OK, 204 No Content, 405 Method Not Allowed (already exists), 301/302/409 (some servers)
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("WebDAV authentication failed (HTTP %d)", resp.StatusCode)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8192))
+	return resp.StatusCode, nil
+}
+
+func checkWebDAVDir(ctx context.Context, client *http.Client, cfg WebDAVConfig, baseURL string) error {
+	status, err := directoryStatus(ctx, client, cfg, baseURL, "PROPFIND")
+	if err != nil {
+		return err
 	}
-	return nil
+	switch status {
+	case http.StatusOK, http.StatusMultiStatus, http.StatusNoContent:
+		return nil
+	case http.StatusNotFound:
+		return ErrRemoteNotFound
+	}
+	return davError("directory check", status)
+}
+
+func ensureWebDAVDir(ctx context.Context, client *http.Client, cfg WebDAVConfig, baseURL string, missing bool) error {
+	status, err := directoryStatus(ctx, client, cfg, baseURL, "MKCOL")
+	if err != nil {
+		return err
+	}
+	switch status {
+	case http.StatusCreated, http.StatusOK, http.StatusNoContent:
+		return nil
+	case http.StatusMethodNotAllowed:
+		// An existing collection normally returns 405. A conditional PUT
+		// can verify that on servers without PROPFIND. A connection test
+		// which already saw 404 has no PUT, so it must confirm creation.
+		if !missing {
+			return nil
+		}
+		fallthrough
+	case http.StatusForbidden, http.StatusNotImplemented:
+		// MKCOL may be disabled even though an existing collection is writable.
+		// Verify it without requesting a directory listing. Never treat an
+		// indeterminate or rejected probe as permission to upload.
+		return checkWebDAVDir(ctx, client, cfg, baseURL)
+	}
+	return davError("directory creation", status)
 }
 
 func WebDAVTest(ctx context.Context, client *http.Client, cfg WebDAVConfig) error {
@@ -111,44 +151,20 @@ func WebDAVTest(ctx context.Context, client *http.Client, cfg WebDAVConfig) erro
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, "PROPFIND", baseURL+"/", nil)
-	if err != nil {
-		return err
+	if err = checkWebDAVDir(ctx, client, cfg, baseURL); errors.Is(err, ErrRemoteNotFound) {
+		return ensureWebDAVDir(ctx, client, cfg, baseURL, true)
 	}
-	req.Header.Set("Depth", "0")
-	applyWebDAVAuth(req, cfg)
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8192))
+	return err
+}
 
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("WebDAV authentication failed (HTTP %d)", resp.StatusCode)
+var ErrDAVAuth = errors.New("sync_auth_failed")
+var ErrDocumentTooLarge = errors.New("backup_too_large")
+
+func davError(operation string, status int) error {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return fmt.Errorf("%w (HTTP %d)", ErrDAVAuth, status)
 	}
-	if resp.StatusCode == http.StatusNotFound {
-		// Directory does not exist yet — try creating it via MKCOL
-		mkReq, err := http.NewRequestWithContext(ctx, "MKCOL", baseURL+"/", nil)
-		if err != nil {
-			return err
-		}
-		applyWebDAVAuth(mkReq, cfg)
-		mkResp, err := client.Do(mkReq)
-		if err != nil {
-			return err
-		}
-		defer mkResp.Body.Close()
-		_, _ = io.Copy(io.Discard, io.LimitReader(mkResp.Body, 4096))
-		if mkResp.StatusCode >= 200 && mkResp.StatusCode < 300 || mkResp.StatusCode == http.StatusMethodNotAllowed {
-			return nil
-		}
-		return fmt.Errorf("WebDAV directory not found and MKCOL failed (HTTP %d)", mkResp.StatusCode)
-	}
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 || resp.StatusCode == 207 {
-		return nil
-	}
-	return fmt.Errorf("WebDAV server returned HTTP %d", resp.StatusCode)
+	return fmt.Errorf("WebDAV %s failed (HTTP %d)", operation, status)
 }
 
 var ErrRemoteConflict = errors.New("sync_remote_conflict")
@@ -167,6 +183,13 @@ func StrongETag(tag string) bool {
 }
 
 func WebDAVDownload(ctx context.Context, client *http.Client, cfg WebDAVConfig, validator ...*string) ([]byte, error) {
+	var tag *string
+	if len(validator) > 0 {
+		tag = validator[0]
+		if tag != nil {
+			*tag = ""
+		}
+	}
 	_, fileURL, err := webdavFileURL(cfg)
 	if err != nil {
 		return nil, err
@@ -184,18 +207,15 @@ func WebDAVDownload(ctx context.Context, client *http.Client, cfg WebDAVConfig, 
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, ErrRemoteNotFound
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("WebDAV authentication failed (HTTP %d)", resp.StatusCode)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("WebDAV download failed (HTTP %d)", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		return nil, davError("download", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, (32<<20)+1))
 	if len(raw) > 32<<20 {
-		return nil, fmt.Errorf("WebDAV document too large")
+		return nil, ErrDocumentTooLarge
 	}
-	if err == nil && len(validator) > 0 && len(resp.Header.Values("ETag")) == 1 {
-		*validator[0] = strings.TrimSpace(resp.Header.Get("ETag"))
+	if err == nil && tag != nil && len(resp.Header.Values("ETag")) == 1 {
+		*tag = strings.TrimSpace(resp.Header.Get("ETag"))
 	}
 	return raw, err
 }
@@ -205,19 +225,23 @@ func WebDAVUpload(ctx context.Context, client *http.Client, cfg WebDAVConfig, da
 	if err != nil {
 		return err
 	}
-	if err := ensureWebDAVDir(ctx, client, cfg, baseURL); err != nil {
-		return err
+	// A strong validator belongs to a file we just read. Recreating its
+	// directory on every update fails on servers which forbid MKCOL there.
+	create := len(match) == 0 || match[0] == ""
+	if create {
+		if err := ensureWebDAVDir(ctx, client, cfg, baseURL, false); err != nil {
+			return err
+		}
+	} else if !StrongETag(match[0]) {
+		return ErrNoValidator
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, fileURL, bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
-	if len(match) == 0 || match[0] == "" {
+	if create {
 		req.Header.Set("If-None-Match", "*")
 	} else {
-		if !StrongETag(match[0]) {
-			return ErrNoValidator
-		}
 		req.Header.Set("If-Match", match[0])
 	}
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
@@ -228,14 +252,12 @@ func WebDAVUpload(ctx context.Context, client *http.Client, cfg WebDAVConfig, da
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("WebDAV authentication failed (HTTP %d)", resp.StatusCode)
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusCreated, http.StatusNoContent:
+		return nil
+	case http.StatusPreconditionFailed, http.StatusConflict:
+		return ErrRemoteConflict
+	default:
+		return davError("upload", resp.StatusCode)
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if resp.StatusCode == http.StatusPreconditionFailed || resp.StatusCode == http.StatusConflict {
-			return ErrRemoteConflict
-		}
-		return fmt.Errorf("WebDAV upload failed (HTTP %d)", resp.StatusCode)
-	}
-	return nil
 }

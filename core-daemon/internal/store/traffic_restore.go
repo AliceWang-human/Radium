@@ -64,7 +64,34 @@ func trafficKeys(profiles []model.ProxyProfile) (map[int64]trafficKey, map[traff
 	return keys, unique
 }
 
-func restoreMoves(before, after *persistedData, daily map[string]map[int64]model.NodeTrafficTotal) map[int64]int64 {
+// restoreSources maps each new ID to its prior local endpoint. A matching
+// ID alone is insufficient, and a renumbered endpoint must be unambiguous
+// in both snapshots. Use one decision for history, counters and selection.
+func restoreSources(before, after *persistedData) map[int64]int64 {
+	sources := make(map[int64]int64)
+	oldKeys, oldUnique := trafficKeys(before.Profiles)
+	newKeys, newUnique := trafficKeys(after.Profiles)
+	sameTargets := maps.Equal(oldKeys, newKeys) && reflect.DeepEqual(before.PolicyGroups, after.PolicyGroups)
+	for _, p := range before.Profiles {
+		id := p.ID
+		// A chain can have the same numeric references but different targets.
+		if (len(p.Config.ChainHops) > 0 || p.Config.DetourRef != "") && !sameTargets {
+			continue
+		}
+		key, known := oldKeys[id]
+		if !known {
+			continue
+		}
+		if k, ok := newKeys[id]; ok && k == key {
+			sources[id] = id
+		} else if oldUnique[key] == id && newUnique[key] > 0 {
+			sources[newUnique[key]] = id
+		}
+	}
+	return sources
+}
+
+func restoreMoves(sources map[int64]int64, daily map[string]map[int64]model.NodeTrafficTotal) map[int64]int64 {
 	// Include deleted profiles as well: a restore can lower NextProfileID.
 	moves := make(map[int64]int64)
 	for _, nodes := range daily {
@@ -77,26 +104,14 @@ func restoreMoves(before, after *persistedData, daily map[string]map[int64]model
 	if len(moves) == 0 {
 		return nil
 	}
-	oldKeys, oldUnique := trafficKeys(before.Profiles)
-	newKeys, newUnique := trafficKeys(after.Profiles)
-	sameTargets := maps.Equal(oldKeys, newKeys) && reflect.DeepEqual(before.PolicyGroups, after.PolicyGroups)
-	for _, p := range before.Profiles {
-		id := p.ID
-		if _, recorded := moves[id]; !recorded {
+	for next, prior := range sources {
+		if _, recorded := moves[prior]; !recorded {
 			continue
 		}
-		// A chain can have the same numeric references but different targets.
-		if (len(p.Config.ChainHops) > 0 || p.Config.DetourRef != "") && !sameTargets {
-			continue
-		}
-		key, known := oldKeys[id]
-		if !known {
-			continue
-		}
-		if k, ok := newKeys[id]; ok && k == key {
-			delete(moves, id)
-		} else if oldUnique[key] == id && newUnique[key] > 0 {
-			moves[id] = newUnique[key]
+		if prior == next {
+			delete(moves, prior)
+		} else {
+			moves[prior] = next
 		}
 	}
 	return moves
@@ -137,7 +152,11 @@ func (s *TrafficStore) CommitRestore(view *Store, commit func() error) error {
 	if s.loadErr != nil {
 		return s.loadErr
 	}
-	moves := restoreMoves(view.stageBase, &view.data, s.data.DailyNodes)
+	sources := view.measurementSources
+	if sources == nil && len(s.data.DailyNodes) != 0 {
+		sources = restoreSources(view.stageBase, &view.data)
+	}
+	moves := restoreMoves(sources, s.data.DailyNodes)
 	if len(moves) > 0 {
 		intent := s.data
 		intent.PendingRestore = &trafficRestore{ID: rand.Text(), Moves: moves}

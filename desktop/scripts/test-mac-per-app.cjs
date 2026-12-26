@@ -43,7 +43,7 @@ function screen(edition = 'release', network = release) {
     '@/store/useAppStore': { useAppStore, resolveActiveGroupId: () => 1 }, '@/utils/visibility': { pollWhileVisible() {} },
     '@/utils/identity': { macEdition: edition, isMacDesktop: true },
     '@/components/LocalDeveloperTools': { developerToolsTitle: () => '开发工具', LocalDeveloperTools: 'Developer' },
-    '@/utils/format': { formatBytes: String },
+    '@/utils/format': { formatBytes: String, protocolShortTag: String },
     'react/jsx-runtime': { jsx, jsxs: jsx },
     react: {
       useMemo: fn => fn(),
@@ -81,6 +81,12 @@ function screen(edition = 'release', network = release) {
     if (name !== current) { current = name; slots = [] }
     cursor = 0
     nodes = []
+    if (name === 'ProxiesPage') {
+      mocks['@/components/PolicyGroupsPanel'] ||= {
+        ...load('renderer/src/components/PolicyGroupsPanel.tsx'),
+        PolicyGroupsPanel: 'PolicyGroupsPanel', PolicyGroupEditorDialog: 'PolicyGroupEditorDialog'
+      }
+    }
     const folder = ['PerAppScopeView', 'ChainEditorDialog'].includes(name) ? 'components' : 'pages'
     load('renderer/src/' + folder + '/' + name + '.tsx')[name](props)
     return nodes
@@ -107,6 +113,8 @@ test('Tools exposes per-app and Developer Tools separately in both layouts only 
     for (const split of [true, false]) {
       const rows = f.rows(split)
       const developer = rows.find(r => r.title === '开发工具')
+      assert.equal(developer.valueText, undefined)
+      if (!offline) assert.match(developer.subtitle, /127\.0\.0\.1:17891/)
       developer.onClick()
       assert.equal(f.state.toolsDetail, 'developer_tools')
       if (!split) assert.equal(f.state.page, 'developer_tools')

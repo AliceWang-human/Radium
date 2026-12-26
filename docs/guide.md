@@ -1,5 +1,5 @@
 # Radium for Mac
 
-[Radium 使用手册](../RADIUM.md) · [构建与更新](../rust-desktop/UPDATES.md) · [v1.0.2 更新日志](releases/v1.0.2.md#简体中文)
+[Radium 使用手册](../RADIUM.md) · [构建与更新](../rust-desktop/UPDATES.md) · [v1.0.3 更新日志](releases/v1.0.3.md#简体中文)
 
 [从旧版升级](../README.md#从旧版升级) · [订阅与测速](../RADIUM.md#订阅测速与撤销) · [同步与恢复](../RADIUM.md#自定义规则与-webdav)

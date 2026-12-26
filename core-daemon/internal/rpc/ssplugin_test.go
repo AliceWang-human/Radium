@@ -286,7 +286,7 @@ func TestSubscriptionCompatibilityPluginUDP(t *testing.T) {
 			if len(nodes) != 1 || nodes[0].Config.SsUotVersion != version {
 				t.Fatal("incorrect UoT mapping")
 			}
-			c := nodes[0].Config.TopologyConfig()
+			c := nodes[0].Config
 			if version == 1 && !c.MuxEnabled {
 				t.Fatal("fixture lost the simultaneous smux option")
 			}

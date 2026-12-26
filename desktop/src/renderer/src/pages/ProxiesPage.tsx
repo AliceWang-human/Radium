@@ -22,6 +22,9 @@ import {
 import { ChainEditorDialog } from '@/components/ChainEditorDialog'
 import {
   buildDesktopPolicyModels,
+  filterPolicyGroups,
+  policyProfileIds,
+  probeFailureLabel,
   PolicyGroupEditorDialog,
   PolicyGroupsPanel,
   QuietLatencySpan,
@@ -93,8 +96,8 @@ function emptyProfile(groupId: number): ProxyProfile {
 
 export const ProxiesPage: React.FC = () => {
   const [share,setShare] = useState<ShareTarget | null>(null)
-  const t = macText(useAppStore(s => s.settings?.language))
   const settings = useAppStore((s) => s.settings)
+  const t = macText(settings?.language)
   const status = useAppStore((s) => s.status)
   const groups = useAppStore((s) => s.groups)
   const profiles = useAppStore((s) => s.profiles)
@@ -138,9 +141,11 @@ export const ProxiesPage: React.FC = () => {
   const toast = useAppStore((s) => s.toast)
 
   const strings = resolveStrings(settings?.language || 'ZH_CN')
+  const failureLabel = probeFailureLabel(strings.timeout, t)
   const isEnglish = (settings?.language || '').toUpperCase().startsWith('EN')
   const policyGroupsEnabled = Boolean(settings?.policyGroupsEnabled)
-  const viewMode: 'NODES' | 'POLICY' = policyGroupsEnabled ? 'POLICY' : 'NODES'
+  const [showNodes, setShowNodes] = useState(false)
+  const viewMode = policyGroupsEnabled && (!showNodes || focusedPolicyGroupTag) ? 'POLICY' : 'NODES'
   const stripEmojis = settings?.stripGroupEmojis !== false
   const isCoreRunning = status?.state === 'RUNNING'
   const [query, setQuery] = useState('')
@@ -223,8 +228,6 @@ export const ProxiesPage: React.FC = () => {
     return list
   }, [profiles, activeGroupId, query, settings?.proxySortMode])
 
-  const anyTesting = filtered.some((p) => testingIds[p.id])
-  const retry = filtered.filter(p => retryIds?.includes(p.id)).map(p => p.id)
   const timedOut = filtered.filter(p => run && p.latencyMs === 0 && p.measurement?.run === run && p.measurement.reason === 'timeout')
   const anyPolicyTesting = Object.keys(testingGroupTags).length > 0
   const invalidCustomIds = useMemo(() => new Set(
@@ -282,14 +285,35 @@ export const ProxiesPage: React.FC = () => {
     if (!policyGroupsEnabled) return []
     return buildDesktopPolicyModels(
       scopedPolicyGroups,
-      isViewingActiveGroup ? runtimeGroups : [],
+      isViewingActiveGroup && isCoreRunning ? runtimeGroups : [],
       profiles,
       stripEmojis,
       isEnglish,
       activeGroupId,
       { ruleCountByGroupTag }
     )
-  }, [policyGroupsEnabled, scopedPolicyGroups, isViewingActiveGroup, runtimeGroups, profiles, stripEmojis, isEnglish, activeGroupId, ruleCountByGroupTag])
+  }, [policyGroupsEnabled, scopedPolicyGroups, isViewingActiveGroup, isCoreRunning, runtimeGroups, profiles, stripEmojis, isEnglish, activeGroupId, ruleCountByGroupTag])
+
+  const visiblePolicies = useMemo(() => filterPolicyGroups(policyModels, query), [policyModels, query])
+  const probeIds = useMemo(() => viewMode === 'POLICY'
+    ? policyProfileIds(visiblePolicies)
+    : filtered.map(p => p.id), [viewMode, visiblePolicies, filtered])
+  const anyTesting = probeIds.some(id => testingIds[id])
+  const probeBusy = anyTesting || anyPolicyTesting || Boolean(profileBatch)
+  const retry = useMemo(() => {
+    const pending = new Set(retryIds)
+    return probeIds.filter(id => pending.has(id))
+  }, [probeIds, retryIds])
+  const probeGroup = (tag: string) => {
+    if (probeBusy) return
+    if (!query.trim() && isViewingActiveGroup && isCoreRunning && runtimeGroups.some(g => g.tag === tag)) {
+      void testPolicyGroup(tag)
+      return
+    }
+    const ids = policyProfileIds(visiblePolicies.filter(group => group.tag === tag))
+    if (ids.length) void testProfiles(ids)
+    else toast(t('本组没有可测速的节点', '本群組沒有可測速的節點', 'No testable servers in this group'), 'info')
+  }
 
   const handleImportClipboard = async () => {
     try {
@@ -348,8 +372,9 @@ export const ProxiesPage: React.FC = () => {
   return (
     <PrismPageShell
       title={strings.navProxies}
+      stackActions
       actions={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           {(undoKind === 'timeouts' || undoKind === 'policies') && <PrismPillButton size="sm" onClick={() => void undo()}>
             {t('撤销上次操作','復原上次操作','Undo last change')}
           </PrismPillButton>}
@@ -467,7 +492,7 @@ export const ProxiesPage: React.FC = () => {
                   ]
             }
           />
-          {retry.length > 0 && !profileBatch && <PrismPillButton size="sm" onClick={() => void testProfiles(retry)}>
+          {retry.length > 0 && !probeBusy && <PrismPillButton size="sm" onClick={() => void testProfiles(retry)}>
             {t('重试未完成项','重試未完成項','Retry unfinished')} ({retry.length})
           </PrismPillButton>}
           {profileBatch ? (
@@ -484,24 +509,10 @@ export const ProxiesPage: React.FC = () => {
               size="sm"
               variant="primary"
               glyph="Bolt"
-              disabled={
-                viewMode === 'POLICY'
-                  ? isViewingActiveGroup && isCoreRunning
-                    ? anyPolicyTesting || policyModels.length === 0
-                    : anyTesting || filtered.length === 0
-                  : anyTesting || filtered.length === 0
-              }
-              onClick={() => {
-                if (viewMode === 'POLICY' && isViewingActiveGroup && isCoreRunning) {
-                  if (policyModels[0]) void testPolicyGroup(policyModels[0].tag)
-                } else {
-                  void testProfiles(filtered.map((p) => p.id))
-                }
-              }}
+              disabled={probeBusy || !probeIds.length}
+              onClick={() => void testProfiles(probeIds)}
             >
-              {(viewMode === 'POLICY' && isViewingActiveGroup && isCoreRunning ? anyPolicyTesting : anyTesting)
-                ? strings.testing
-                : strings.testAll}
+              {probeBusy ? strings.testing : strings.testAll}
             </PrismPillButton>
           )}
         </div>
@@ -510,6 +521,13 @@ export const ProxiesPage: React.FC = () => {
         <PrismToolbar
           left={
             <div className="flex items-center gap-2 overflow-x-auto py-1 max-w-full">
+              {policyGroupsEnabled && (
+                <PrismPillButton size="sm" onClick={() => { setShowNodes(viewMode === 'POLICY'); setQuery('') }}>
+                  {viewMode === 'POLICY'
+                    ? t('节点列表', '節點清單', 'Servers')
+                    : t('策略组', '策略群組', 'Policy groups')}
+                </PrismPillButton>
+              )}
               {(viewMode === 'NODES' || groups.length > 1) &&
                 groups.map((g) => {
                   const active = g.id === activeGroupId
@@ -547,7 +565,7 @@ export const ProxiesPage: React.FC = () => {
                 placeholder={strings.searchPlaceholder}
                 className="w-52 sm:w-56"
               />
-              <PrismSelect
+              {viewMode === 'NODES' && <PrismSelect
                 surface="card"
                 align="right"
                 value={settings?.proxySortMode || 'DEFAULT'}
@@ -559,7 +577,7 @@ export const ProxiesPage: React.FC = () => {
                 onChange={(v) =>
                   void updateSettings({ proxySortMode: v as 'DEFAULT' | 'LATENCY_ASC' | 'NAME_ASC' }, false)
                 }
-              />
+              />}
             </>
           }
         />
@@ -567,7 +585,9 @@ export const ProxiesPage: React.FC = () => {
     >
       {viewMode === 'POLICY' ? (
         <PolicyGroupsPanel
-          models={policyModels}
+          models={visiblePolicies}
+          probeBusy={probeBusy}
+          previewWarning={t('无法预览筛选条件，连接后可查看实际成员。', '無法預覽篩選條件，連線後可查看實際成員。', 'Filter preview unavailable. Connect to verify members.')}
           isCoreRunning={isCoreRunning}
           isDirectMode={isDirectMode}
           preferredCols={preferredCols}
@@ -575,17 +595,11 @@ export const ProxiesPage: React.FC = () => {
           testingGroupTags={testingGroupTags}
           testingProfileIds={testingIds}
           focusedTag={focusedPolicyGroupTag}
-          onConsumeFocusedTag={() => setFocusedPolicyGroupTag(null)}
+          onConsumeFocusedTag={() => { setShowNodes(false); setQuery(''); setFocusedPolicyGroupTag(null) }}
           isEnglish={isEnglish}
-          timeoutLabel={strings.timeout}
+          failureLabel={failureLabel}
           onSelectOutbound={(gTag, targetTag) => void selectPolicyOutbound(gTag, targetTag, activeGroupId)}
-          onTestGroup={(gTag) => {
-            if (isViewingActiveGroup && isCoreRunning) {
-              void testPolicyGroup(gTag)
-            } else {
-              void testProfiles(filtered.map((p) => p.id))
-            }
-          }}
+          onTestGroup={probeGroup}
           onApplyTemplate={viewingSubEntity?.importMode === 'FULL_CONFIG' ? undefined : previewTemplate}
           onCreateGroup={() => setEditingPolicy(newEmptyPolicyGroup(viewingPolicyOriginId))}
           onEditGroup={(g) => setEditingPolicy(g)}
@@ -666,7 +680,7 @@ export const ProxiesPage: React.FC = () => {
                         )}
                         {invalidCustomIds.has(p.id) && (
                           <span className="shrink-0 text-[12px]" style={{ color: 'var(--hb-red)' }}>
-                            {macText(settings?.language)('请修复 JSON', '請修復 JSON', 'Fix JSON')}
+                            {t('请修复 JSON', '請修復 JSON', 'Fix JSON')}
                           </span>
                         )}
                         <span
@@ -772,8 +786,7 @@ export const ProxiesPage: React.FC = () => {
                         <QuietLatencySpan
                           latencyMs={p.latencyMs}
                           testing={Boolean(testingIds[p.id])}
-                          timeoutLabel={p.measurement?.reason === 'timeout' ? strings.timeout : p.measurement?.reason === 'configuration'
-                            ? t('配置错误','設定錯誤','Invalid config') : p.measurement?.reason === 'failed' ? t('失败','失敗','Failed') : '--'}
+                          failureLabel={failureLabel(p.measurement?.reason)}
                           fallback="--"
                         />
                       </button>
@@ -819,7 +832,7 @@ export const ProxiesPage: React.FC = () => {
           />
         )}
         {nodeSaveFailed && <p role="alert" className="mt-2 text-[13px]" style={{ color: 'var(--hb-red)' }}>
-          {macText(settings?.language)('保存节点失败，已保留输入内容，请重试。', '儲存節點失敗，已保留輸入內容，請重試。',
+          {t('保存节点失败，已保留输入内容，请重试。', '儲存節點失敗，已保留輸入內容，請重試。',
             'Could not save the node. Your edits are still here. Please retry.')}
         </p>}
       </PrismDialog>

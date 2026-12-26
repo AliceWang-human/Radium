@@ -311,7 +311,7 @@ func (s *Server) macRemoteBackupRPC(method string, params json.RawMessage) (any,
 		if !pulling && errors.Is(err, cloudsync.ErrRemoteNotFound) {
 			return &cloudsync.RemoteMeta{}, nil
 		}
-		return nil, errors.New("WebDAV read failed")
+		return nil, macSyncError(err)
 	}
 	return s.processMacRemoteBackup(raw, view, commit, pulling, p.Token)
 }
@@ -391,7 +391,7 @@ func (s *Server) macSyncWriteRPC(method string, raw json.RawMessage) (any, error
 	if method == "sync/test" {
 		result, err := s.handleSyncTest()
 		if err != nil {
-			return nil, errors.New("WebDAV connection failed")
+			return nil, macSyncError(err)
 		}
 		return result, nil
 	}
@@ -405,11 +405,26 @@ func (s *Server) macSyncWriteRPC(method string, raw json.RawMessage) (any, error
 		return nil, errBackupStale
 	}
 	result, err := s.handleSyncPush(p.Token)
-	if errors.Is(err, cloudsync.ErrRemoteConflict) || errors.Is(err, cloudsync.ErrNoValidator) || errors.Is(err, errBackupStale) {
-		return nil, err
+	return result, macSyncError(err)
+}
+
+// Never return the URL, HTTP status text or credentials from a wrapped
+// transport error. Both desktop clients translate the same stable codes.
+func macSyncError(err error) error {
+	if err == nil {
+		return nil
 	}
-	if err != nil {
-		return nil, errors.New("encrypted WebDAV backup failed")
+	for _, public := range []error{cloudsync.ErrDAVAuth, cloudsync.ErrNoValidator, cloudsync.ErrRemoteConflict, errBackupStale, errBackupInvalid, errBackupSize, errBackupPassword} {
+		if errors.Is(err, public) {
+			return public
+		}
 	}
-	return result, nil
+	switch {
+	case errors.Is(err, cloudsync.ErrPasswordNeeded), errors.Is(err, cloudsync.ErrDecryptFailed):
+		return errBackupPassword
+	case errors.Is(err, cloudsync.ErrDocumentTooLarge):
+		return errBackupSize
+	default:
+		return errors.New("webdav_failed")
+	}
 }

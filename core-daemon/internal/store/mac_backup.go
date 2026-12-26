@@ -202,37 +202,39 @@ func (idx *macBackupIndex) validatePortableSettings(st model.AppSettings) error 
 	return nil
 }
 
-// Cloud payloads carry no local selection. A reused numeric ID alone does
-// not identify an endpoint. Retain history only for unchanged endpoints.
-func macCloudSettings(prev persistedData, incoming model.AppSettings, profiles []model.ProxyProfile) model.AppSettings {
+// Preserve local counters when a WebDAV snapshot renumbers an endpoint.
+// Selection belongs to a group; do not carry it across routing scopes.
+func mergeMacCloud(prev, next *persistedData, sources map[int64]int64) {
+	incoming := next.Settings
 	merged := model.MergeMacPortableSettings(prev.Settings, incoming)
 	merged.SyncLastAtMs, merged.SyncLastDevice = incoming.SyncLastAtMs, incoming.SyncLastDevice
 	merged.SelectedGroupId, merged.SelectedProfileId = 0, -1
 	merged.LastProfileByGroup = make(map[int64]int64)
-	old := make(map[int64]*model.ProxyProfile, len(prev.Profiles))
-	for i := range prev.Profiles {
-		p := &prev.Profiles[i]
-		old[p.ID] = p
-	}
-	for i := range profiles {
-		p := &profiles[i]
-		if prior := old[p.ID]; prior == nil || !sameProfileEndpoint(*prior, *p) {
+	old := profilesByID(prev.Profiles)
+	for i := range next.Profiles {
+		p := &next.Profiles[i]
+		prior := old[sources[p.ID]]
+		if prior == nil {
 			continue
 		}
-		if prev.Settings.LastProfileByGroup[p.GroupID] == p.ID {
+		copyLocalMeasurements(p, prior)
+		if prior.GroupID != p.GroupID {
+			continue
+		}
+		if prev.Settings.LastProfileByGroup[p.GroupID] == prior.ID {
 			merged.LastProfileByGroup[p.GroupID] = p.ID
 		}
-		if prev.Settings.SelectedProfileId == p.ID {
+		if prev.Settings.SelectedProfileId == prior.ID {
 			merged.SelectedGroupId, merged.SelectedProfileId = p.GroupID, p.ID
 		}
 	}
 	if merged.SelectedProfileId < 0 {
-		if p, ok := PickDefaultProfile(profiles, 0); ok {
+		if p, ok := PickDefaultProfile(next.Profiles, 0); ok {
 			merged.SelectedGroupId, merged.SelectedProfileId = p.GroupID, p.ID
 		}
 	}
 	if merged.SelectedProfileId > 0 {
 		merged.LastProfileByGroup[merged.SelectedGroupId] = merged.SelectedProfileId
 	}
-	return merged
+	next.Settings = merged
 }

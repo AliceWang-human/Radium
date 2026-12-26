@@ -43,18 +43,20 @@ type persistedData struct {
 }
 
 type Store struct {
-	probeRuns      map[int64]string
-	cleanup        map[int64]string
-	seal           *stateSeal
-	mu             sync.RWMutex
-	staged         bool
-	configRevision uint64
-	stageRevision  uint64 // immutable parent revision captured by PrepareSubscription
-	stageBase      *persistedData
-	checkRemovals  bool
-	filePath       string
-	data           persistedData
-	onMutate       func()
+	probeRuns          map[int64]string
+	cleanup            map[int64]string
+	seal               *stateSeal
+	mu                 sync.RWMutex
+	staged             bool
+	configRevision     uint64
+	stageRevision      uint64 // immutable parent revision captured by PrepareSubscription
+	stageBase          *persistedData
+	replacing          bool            // full backup or cloud replacement, staged until commit
+	measurementSources map[int64]int64 // new profile ID -> prior local ID
+	checkRemovals      bool
+	filePath           string
+	data               persistedData
+	onMutate           func()
 }
 
 type StoreSnapshot struct {
@@ -521,6 +523,19 @@ func sameProfileEndpoint(a, b model.ProxyProfile) bool {
 		reflect.DeepEqual(a.Config, b.Config)
 }
 
+func profilesByID(profiles []model.ProxyProfile) map[int64]*model.ProxyProfile {
+	index := make(map[int64]*model.ProxyProfile, len(profiles))
+	for i := range profiles {
+		index[profiles[i].ID] = &profiles[i]
+	}
+	return index
+}
+
+func copyLocalMeasurements(dst, src *model.ProxyProfile) {
+	dst.TxBytes, dst.RxBytes = src.TxBytes, src.RxBytes
+	dst.LatencyMs, dst.Measurement = src.LatencyMs, src.Measurement
+}
+
 // PrepareSubscription stages node replacement, reference remapping, groups
 // and rules in one isolated view. No file is written until validation succeeds.
 func (s *Store) PrepareSubscription() (*Store, func() error) {
@@ -530,10 +545,7 @@ func (s *Store) PrepareSubscription() (*Store, func() error) {
 	view := &Store{data: clonePersistedData(s.data), staged: true, stageRevision: revision, stageBase: &baseSnapshot}
 	view.probeRuns = maps.Clone(s.probeRuns)
 	s.mu.RUnlock()
-	baseByID := make(map[int64]model.ProxyProfile, len(baseSnapshot.Profiles))
-	for _, p := range baseSnapshot.Profiles {
-		baseByID[p.ID] = p
-	}
+	baseByID := profilesByID(baseSnapshot.Profiles)
 	return view, func() error {
 		next := clonePersistedData(view.data)
 		s.mu.Lock()
@@ -547,22 +559,31 @@ func (s *Store) PrepareSubscription() (*Store, func() error) {
 		// Measurements can change concurrently (live traffic or URLTest while CheckConfig/start runs).
 		// Carry forward only concurrent deltas on matching surviving endpoints, never overwriting
 		// synced metrics on a replaced endpoint reusing an ID or unmodified live counters.
-		live := make(map[int64]*model.ProxyProfile, len(s.data.Profiles))
-		for i := range s.data.Profiles {
-			profile := &s.data.Profiles[i]
-			live[profile.ID] = profile
-		}
+		live := profilesByID(s.data.Profiles)
 		for id, run := range view.cleanup {
 			p := live[id]
 			if p == nil || s.probeRuns[id] != run || p.Measurement.Run != run || p.Measurement.Reason != "timeout" || p.LatencyMs != 0 {
 				return ErrStagedRevisionConflict
 			}
 		}
+		var changed []int64
 		for i := range next.Profiles {
 			profile := &next.Profiles[i]
+			source, moved := view.measurementSources[profile.ID]
+			if moved || (view.replacing && view.measurementSources != nil) {
+				// Accounting may have settled after validation. Copy the final
+				// local values exactly once; leave unmatched remote rows intact.
+				if prior := live[source]; moved && prior != nil {
+					copyLocalMeasurements(profile, prior)
+				}
+				continue
+			}
 			base, hadBase := baseByID[profile.ID]
 			current := live[profile.ID]
-			if !hadBase || current == nil || !sameProfileEndpoint(base, *profile) {
+			if !hadBase || current == nil || !sameProfileEndpoint(*base, *profile) {
+				if _, measured := s.probeRuns[profile.ID]; measured {
+					changed = append(changed, profile.ID)
+				}
 				continue
 			}
 			if (current.LatencyMs != base.LatencyMs || current.Measurement != base.Measurement) && profile.LatencyMs == base.LatencyMs && profile.Measurement == base.Measurement {
@@ -581,7 +602,20 @@ func (s *Store) PrepareSubscription() (*Store, func() error) {
 		}
 		before := s.data
 		s.data = next
-		return s.commitLocked(before)
+		if view.replacing {
+			return s.commitReplacementLocked(before, view.measurementSources)
+		}
+		commit := s.commitLocked
+		if view.checkRemovals {
+			commit = s.commitPrunedLocked
+		}
+		if err := commit(before); err != nil {
+			return err
+		}
+		for _, id := range changed {
+			delete(s.probeRuns, id)
+		}
+		return nil
 	}
 }
 
@@ -727,6 +761,20 @@ func (s *Store) commitLocked(prev persistedData) error {
 	}
 	// Flush, traffic counters and latency measurements do not edit configuration.
 	s.configRevision++
+	return nil
+}
+
+// Invalidate pre-restore probes only after the replacement is durable.
+// A failed import must leave the current session usable.
+func (s *Store) commitReplacementLocked(prev persistedData, sources map[int64]int64) error {
+	if err := s.commitLocked(prev); err != nil {
+		return err
+	}
+	s.probeRuns = nil
+	if s.staged {
+		s.replacing = true
+		s.measurementSources = sources
+	}
 	return nil
 }
 
@@ -1018,6 +1066,7 @@ func (s *Store) SaveProfile(p model.ProxyProfile) (model.ProxyProfile, error) {
 	defer s.mu.Unlock()
 	prev := clonePersistedData(s.data)
 	p.GroupID = s.ensureTargetGroupLocked(p.GroupID)
+	changedEndpoint := false
 	if p.ID <= 0 {
 		p.TxBytes, p.RxBytes, p.Measurement = 0, 0, model.Measurement{}
 		p.ID = s.data.NextProfileID
@@ -1038,6 +1087,7 @@ func (s *Store) SaveProfile(p model.ProxyProfile) (model.ProxyProfile, error) {
 				p.CreatedAt, p.TxBytes, p.RxBytes, p.OrderIndex = old.CreatedAt, old.TxBytes, old.RxBytes, old.OrderIndex
 				p.LatencyMs, p.Measurement = old.LatencyMs, old.Measurement
 				if !sameProfileEndpoint(old, p) {
+					changedEndpoint = true
 					p.LatencyMs, p.Measurement = -1, model.Measurement{}
 				}
 				s.data.Profiles[i] = cloneProxyProfile(p)
@@ -1053,6 +1103,9 @@ func (s *Store) SaveProfile(p model.ProxyProfile) (model.ProxyProfile, error) {
 	if err := s.commitLocked(prev); err != nil {
 		return model.ProxyProfile{}, err
 	}
+	if changedEndpoint {
+		delete(s.probeRuns, p.ID)
+	}
 	return p, nil
 }
 
@@ -1061,8 +1114,9 @@ func (s *Store) ReplaceGroupProfiles(groupID int64, profiles []model.ProxyProfil
 	return added, err
 }
 
-// ReplaceGroupProfilesWithRemap returns the same identity decisions used for
-// policy references. Staged callers publish them only after committing the view.
+// ReplaceGroupProfilesWithRemap returns the verified old-to-new IDs for accounting.
+// Policy references may follow a renamed or rotated node, but its measurements
+// and history may only follow an unchanged endpoint and account.
 func (s *Store) ReplaceGroupProfilesWithRemap(groupID int64, profiles []model.ProxyProfile) ([]model.ProxyProfile, map[int64]int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1100,8 +1154,20 @@ func (s *Store) ReplaceGroupProfilesWithRemap(groupID int64, profiles []model.Pr
 	}
 	s.data.Profiles = kept
 	remap := BuildProfileIDRemap(oldGroup, added)
+	moves := make(map[int64]int64, len(remap))
 	if len(remap) > 0 {
 		s.remapNodeRefsLocked(remap)
+		previous := profilesByID(oldGroup)
+		for old, next := range remap {
+			i := int(next - added[0].ID)
+			p, prior := &added[i], previous[old]
+			if !sameSubscriptionEndpoint(*prior, *p) {
+				continue
+			}
+			moves[old] = next
+			copyLocalMeasurements(p, prior)
+			copyLocalMeasurements(&s.data.Profiles[len(kept)-len(added)+i], prior)
+		}
 	}
 	// A policy may follow a provider's rotating display name. A dormant
 	// last-used node must not silently pin an unrelated new endpoint.
@@ -1131,7 +1197,28 @@ func (s *Store) ReplaceGroupProfilesWithRemap(groupID int64, profiles []model.Pr
 	if err := s.commitRemovalLocked(prev); err != nil {
 		return nil, nil, err
 	}
-	return added, remap, nil
+	if s.staged && len(moves) > 0 {
+		if s.measurementSources == nil {
+			s.measurementSources = make(map[int64]int64, len(moves))
+		}
+		for old, next := range moves {
+			s.measurementSources[next] = old
+		}
+	}
+	return added, moves, nil
+}
+
+func sameSubscriptionEndpoint(old, next model.ProxyProfile) bool {
+	a, b := old.Config, next.Config
+	if old.Protocol != next.Protocol || strings.TrimSpace(a.Server) == "" || a.ServerPort <= 0 ||
+		!compatibleProvenance(a.SourceProvider, b.SourceProvider) ||
+		len(a.ChainHops) != 0 || a.DetourRef != "" || len(b.ChainHops) != 0 || b.DetourRef != "" {
+		return false
+	}
+	// The feed's display labels can change independently of the endpoint.
+	a.SourceName, b.SourceName = "", ""
+	a.SourceProvider, b.SourceProvider = "", ""
+	return reflect.DeepEqual(a, b)
 }
 
 func profileCredFingerprint(c model.ProxyConfig) string {
@@ -1162,226 +1249,162 @@ func BuildProfileIDRemap(oldList, newList []model.ProxyProfile) map[int64]int64 
 	if len(oldList) == 0 || len(newList) == 0 {
 		return nil
 	}
-	remap := make(map[int64]int64, len(oldList))
-	used := make(map[int64]bool, len(newList))
+	previous, incoming := matchProfiles(oldList), matchProfiles(newList)
+	remap := make(map[int64]int64, len(previous))
 
-	protoOf := func(p model.ProxyProfile) string {
-		pr := strings.ToUpper(strings.TrimSpace(string(p.Protocol)))
-		if pr == "" {
-			pr = strings.ToUpper(strings.TrimSpace(string(p.Config.Protocol)))
+	// Lock exact identities before falling back to provenance, display name
+	// or a rotated endpoint. Rebuild the index from unmatched rows each pass.
+	for _, tier := range []matchTier{matchFull, matchSourceEndpoint, matchProviderAccount,
+		matchSource, matchAccount, matchName, matchAddress} {
+		if len(remap) == len(previous) || len(remap) == len(incoming) {
+			break
 		}
-		return pr
-	}
-	provOf := func(p model.ProxyProfile) string { return strings.TrimSpace(p.Config.SourceProvider) }
-	srcNameOf := func(p model.ProxyProfile) string { return strings.TrimSpace(p.Config.SourceName) }
-	epKey := func(p model.ProxyProfile) string {
-		return fmt.Sprintf("%s\x00%s\x00%d", protoOf(p), strings.ToLower(strings.TrimSpace(p.Config.Server)), p.Config.ServerPort)
-	}
-	epCredKey := func(p model.ProxyProfile) string {
-		return epKey(p) + "\x00" + profileCredFingerprint(p.Config)
-	}
-	fullKey := func(p model.ProxyProfile) string {
-		return fmt.Sprintf("%s\x00%s\x00%s\x00%s", strings.TrimSpace(p.Name), provOf(p), srcNameOf(p), epCredKey(p))
-	}
-	provEpKey := func(p model.ProxyProfile) string {
-		return fmt.Sprintf("%s\x00%s\x00%s", provOf(p), srcNameOf(p), epCredKey(p))
-	}
-	provSrcKey := func(p model.ProxyProfile) string {
-		return provOf(p) + "\x00" + srcNameOf(p)
-	}
-
-	byFull := make(map[string][]model.ProxyProfile, len(newList))
-	byProvEp := make(map[string][]model.ProxyProfile, len(newList))
-	byProvSrc := make(map[string][]model.ProxyProfile, len(newList))
-	byEpCred := make(map[string][]model.ProxyProfile, len(newList))
-	byName := make(map[string][]model.ProxyProfile, len(newList))
-	byEp := make(map[string][]model.ProxyProfile, len(newList))
-	for _, np := range newList {
-		byFull[fullKey(np)] = append(byFull[fullKey(np)], np)
-		if provOf(np) != "" || srcNameOf(np) != "" {
-			byProvEp[provEpKey(np)] = append(byProvEp[provEpKey(np)], np)
+		type bucket struct {
+			prior int
+			next  []*matchProfile
 		}
-		if provOf(np) != "" && srcNameOf(np) != "" {
-			byProvSrc[provSrcKey(np)] = append(byProvSrc[provSrcKey(np)], np)
-		}
-		if strings.TrimSpace(np.Config.Server) != "" && np.Config.ServerPort > 0 {
-			byEpCred[epCredKey(np)] = append(byEpCred[epCredKey(np)], np)
-			byEp[epKey(np)] = append(byEp[epKey(np)], np)
-		}
-		byName[strings.TrimSpace(np.Name)] = append(byName[strings.TrimSpace(np.Name)], np)
-	}
-
-	pickFirst := func(cands []model.ProxyProfile) (int64, bool) {
-		for _, c := range cands {
-			if !used[c.ID] {
-				used[c.ID] = true
-				return c.ID, true
+		index := make(map[profileKey]*bucket, len(previous)-len(remap))
+		for i := range previous {
+			p := &previous[i]
+			if k, ok := p.key(tier); ok {
+				if index[k] == nil {
+					index[k] = &bucket{}
+				}
+				index[k].prior++
 			}
 		}
-		return 0, false
-	}
-
-	// Tier 1: Exact full identity (display name + provenance + endpoint + credentials).
-	for _, op := range oldList {
-		if id, ok := pickFirst(byFull[fullKey(op)]); ok {
-			remap[op.ID] = id
-		}
-	}
-	// Tier 2: Exact provenance + endpoint + credentials (survives synthetic "(2)" suffix shifts).
-	for _, op := range oldList {
-		if _, done := remap[op.ID]; done {
-			continue
-		}
-		if (provOf(op) == "" && srcNameOf(op) == "") || strings.TrimSpace(op.Config.Server) == "" || op.Config.ServerPort <= 0 {
-			continue
-		}
-		if id, ok := pickFirst(byProvEp[provEpKey(op)]); ok {
-			remap[op.ID] = id
-		}
-	}
-	// Tier 3: Same-provider exact endpoint + credential match (locks unchanged accounts 1:1 BEFORE
-	// source-name fallback so renumbering Seat1->Seat2 / Seat2->Seat3 never swaps accounts).
-	oldSameProvEpCredCount := make(map[string]int)
-	for _, op := range oldList {
-		if _, done := remap[op.ID]; !done && strings.TrimSpace(op.Config.Server) != "" && op.Config.ServerPort > 0 {
-			oldSameProvEpCredCount[provOf(op)+"\x00"+epCredKey(op)]++
-		}
-	}
-	for _, op := range oldList {
-		if _, done := remap[op.ID]; done || strings.TrimSpace(op.Config.Server) == "" || op.Config.ServerPort <= 0 {
-			continue
-		}
-		var sameProv []model.ProxyProfile
-		for _, c := range byEpCred[epCredKey(op)] {
-			if !used[c.ID] && provOf(c) == provOf(op) {
-				sameProv = append(sameProv, c)
-			}
-		}
-		if len(sameProv) == 1 && oldSameProvEpCredCount[provOf(op)+"\x00"+epCredKey(op)] == 1 {
-			used[sameProv[0].ID] = true
-			remap[op.ID] = sameProv[0].ID
-		} else if len(sameProv) > 1 {
-			for _, c := range sameProv {
-				if strings.TrimSpace(c.Name) == strings.TrimSpace(op.Name) || (srcNameOf(op) != "" && srcNameOf(c) == srcNameOf(op)) {
-					used[c.ID] = true
-					remap[op.ID] = c.ID
-					break
+		for i := range incoming {
+			p := &incoming[i]
+			if k, ok := p.key(tier); ok {
+				if b := index[k]; b != nil {
+					b.next = append(b.next, p)
 				}
 			}
 		}
-	}
-	// Tier 4: Unique provider + original source name (handles same provider rotating server IP/domain
-	// after unchanged endpoint+account pairs in that provider have already been locked).
-	oldProvSrcCount := make(map[string]int)
-	for _, op := range oldList {
-		if _, done := remap[op.ID]; !done && provOf(op) != "" && srcNameOf(op) != "" {
-			oldProvSrcCount[provSrcKey(op)]++
-		}
-	}
-	for _, op := range oldList {
-		if _, done := remap[op.ID]; done || provOf(op) == "" || srcNameOf(op) == "" {
-			continue
-		}
-		k := provSrcKey(op)
-		if oldProvSrcCount[k] != 1 {
-			continue
-		}
-		var matches []model.ProxyProfile
-		for _, c := range byProvSrc[k] {
-			if !used[c.ID] {
-				matches = append(matches, c)
+		for i := range previous {
+			old := &previous[i]
+			k, ok := old.key(tier)
+			if !ok {
+				continue
 			}
-		}
-		if len(matches) == 1 {
-			used[matches[0].ID] = true
-			remap[op.ID] = matches[0].ID
-		}
-	}
-	// Tier 5: Compatible endpoint + credential fingerprint for legacy profiles missing provenance
-	// (never crosses between two distinct non-empty providers).
-	oldEpCredCount := make(map[string]int)
-	for _, op := range oldList {
-		if _, done := remap[op.ID]; !done && strings.TrimSpace(op.Config.Server) != "" && op.Config.ServerPort > 0 {
-			oldEpCredCount[epCredKey(op)]++
-		}
-	}
-	for _, op := range oldList {
-		if _, done := remap[op.ID]; done || strings.TrimSpace(op.Config.Server) == "" || op.Config.ServerPort <= 0 {
-			continue
-		}
-		var compat []model.ProxyProfile
-		for _, c := range byEpCred[epCredKey(op)] {
-			if !used[c.ID] && compatibleProvenance(provOf(op), provOf(c)) {
-				compat = append(compat, c)
+			b := index[k]
+			if len(b.next) == 0 {
+				continue
 			}
-		}
-		if len(compat) == 1 && oldEpCredCount[epCredKey(op)] == 1 {
-			used[compat[0].ID] = true
-			remap[op.ID] = compat[0].ID
-		} else if len(compat) > 1 {
-			for _, c := range compat {
-				if strings.TrimSpace(c.Name) == strings.TrimSpace(op.Name) || (srcNameOf(op) != "" && srcNameOf(c) == srcNameOf(op)) {
-					used[c.ID] = true
-					remap[op.ID] = c.ID
-					break
-				}
+			var hit *matchProfile
+			if tier == matchFull || tier == matchSourceEndpoint {
+				// Exact duplicates retain subscription order, one to one.
+				hit, b.next = b.next[0], b.next[1:]
+			} else {
+				hit = old.unique(tier, b.next, b.prior)
 			}
-		}
-	}
-	// Tier 6: Unambiguous display name within the exact same provenance (handles inline node IP rotation
-	// without ever letting a new inline node hijack a provider node of the same name).
-	oldProvNameCount := make(map[string]int)
-	for _, op := range oldList {
-		if _, done := remap[op.ID]; !done {
-			oldProvNameCount[provOf(op)+"\x00"+strings.TrimSpace(op.Name)]++
-		}
-	}
-	for _, op := range oldList {
-		if _, done := remap[op.ID]; done {
-			continue
-		}
-		name := strings.TrimSpace(op.Name)
-		if name == "" || oldProvNameCount[provOf(op)+"\x00"+name] != 1 {
-			continue
-		}
-		var matches []model.ProxyProfile
-		for _, c := range byName[name] {
-			if !used[c.ID] && provOf(c) == provOf(op) {
-				matches = append(matches, c)
+			if hit != nil {
+				remap[old.id] = hit.id
+				old.used, hit.used = true, true
 			}
-		}
-		if len(matches) == 1 {
-			used[matches[0].ID] = true
-			remap[op.ID] = matches[0].ID
-		}
-	}
-	// Tier 7: Unique endpoint fallback when credentials rotated and name changed on a non-shared host.
-	oldEpCount := make(map[string]int)
-	for _, op := range oldList {
-		if _, done := remap[op.ID]; !done && strings.TrimSpace(op.Config.Server) != "" && op.Config.ServerPort > 0 {
-			oldEpCount[epKey(op)]++
-		}
-	}
-	for _, op := range oldList {
-		if _, done := remap[op.ID]; done || strings.TrimSpace(op.Config.Server) == "" || op.Config.ServerPort <= 0 {
-			continue
-		}
-		k := epKey(op)
-		if oldEpCount[k] != 1 {
-			continue
-		}
-		var matches []model.ProxyProfile
-		for _, c := range byEp[k] {
-			if !used[c.ID] && compatibleProvenance(provOf(op), provOf(c)) {
-				matches = append(matches, c)
-			}
-		}
-		if len(matches) == 1 {
-			used[matches[0].ID] = true
-			remap[op.ID] = matches[0].ID
 		}
 	}
 	return remap
+}
+
+// Index only fields used by selection remapping. A full ProxyProfile can
+// include large protocol settings, chains and transport headers.
+type profileKey struct {
+	provider, source, name, protocol, host, account string
+	port                                            int
+}
+
+type matchProfile struct {
+	id   int64
+	used bool
+	profileKey
+}
+
+type matchTier uint8
+
+const (
+	matchFull matchTier = iota
+	matchSourceEndpoint
+	matchProviderAccount
+	matchSource
+	matchAccount
+	matchName
+	matchAddress
+)
+
+func matchProfiles(profiles []model.ProxyProfile) []matchProfile {
+	out := make([]matchProfile, len(profiles))
+	for i := range profiles {
+		p := &profiles[i]
+		proto := strings.TrimSpace(string(p.Protocol))
+		if proto == "" {
+			proto = strings.TrimSpace(string(p.Config.Protocol))
+		}
+		out[i] = matchProfile{id: p.ID, profileKey: profileKey{
+			provider: strings.TrimSpace(p.Config.SourceProvider), source: strings.TrimSpace(p.Config.SourceName),
+			name: strings.TrimSpace(p.Name), protocol: strings.ToUpper(proto),
+			host: strings.ToLower(strings.TrimSpace(p.Config.Server)), port: p.Config.ServerPort,
+			account: profileCredFingerprint(p.Config),
+		}}
+	}
+	return out
+}
+
+func (p *matchProfile) key(tier matchTier) (profileKey, bool) {
+	k := p.profileKey
+	if p.used {
+		return profileKey{}, false
+	}
+	switch tier {
+	case matchFull:
+		return k, true
+	case matchSource:
+		return profileKey{provider: k.provider, source: k.source}, k.provider != "" && k.source != ""
+	case matchName:
+		return profileKey{provider: k.provider, name: k.name}, k.name != ""
+	case matchSourceEndpoint:
+		if k.provider == "" && k.source == "" {
+			return profileKey{}, false
+		}
+		k.name = ""
+	case matchProviderAccount:
+		k.source, k.name = "", ""
+	case matchAccount, matchAddress:
+		k.source, k.name, k.provider = "", "", ""
+		if tier == matchAddress {
+			k.account = ""
+		}
+	}
+	return k, k.host != "" && k.port > 0
+}
+
+// Legacy profiles can lack provider metadata. Never cross two named providers.
+// On a shared account, a matching name may resolve an otherwise ambiguous set.
+func (p *matchProfile) unique(tier matchTier, options []*matchProfile, prior int) *matchProfile {
+	var only, named *matchProfile
+	matches := 0
+	for _, c := range options {
+		if c.used || !compatibleProvenance(p.provider, c.provider) {
+			continue
+		}
+		only = c
+		matches++
+		if named == nil && (p.name == c.name || p.source != "" && p.source == c.source) {
+			named = c
+		}
+		if matches > 1 {
+			if tier != matchProviderAccount && tier != matchAccount {
+				return nil
+			}
+			if named != nil {
+				return named
+			}
+		}
+	}
+	if matches == 1 && prior == 1 {
+		return only
+	}
+	return nil
 }
 
 func (s *Store) remapNodeRefsLocked(remap map[int64]int64) {
@@ -1519,7 +1542,8 @@ func (s *Store) ClearGroupLatencies(groupID int64) error {
 func (s *Store) DeleteTimedOutProfiles(groupID int64, ids []int64, run string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if groupID <= 0 || len(ids) == 0 || run == "" {
+	// A zero scope is allowed only for a staged, explicitly scoped all-groups preview.
+	if groupID < 0 || (groupID == 0 && !s.staged) || len(ids) == 0 || run == "" {
 		return 0, errors.New("profile_no_timeouts")
 	}
 	selected := make(map[int64]string, len(ids))
@@ -1533,7 +1557,7 @@ func (s *Store) DeleteTimedOutProfiles(groupID int64, ids []int64, run string) (
 			kept = append(kept, p)
 			continue
 		}
-		if p.GroupID != groupID || p.LatencyMs != 0 || p.Measurement.Reason != "timeout" || p.Measurement.Run != run || s.probeRuns[p.ID] != run {
+		if (groupID > 0 && p.GroupID != groupID) || p.LatencyMs != 0 || p.Measurement.Reason != "timeout" || p.Measurement.Run != run || s.probeRuns[p.ID] != run {
 			return 0, ErrStagedRevisionConflict
 		}
 		removed++
@@ -1914,7 +1938,7 @@ func PickDefaultProfile(profiles []model.ProxyProfile, preferredID int64) (model
 	// selecting one on first import. An explicit remembered choice wins above.
 	selectable := make([]model.ProxyProfile, 0, len(profiles))
 	for _, p := range profiles {
-		if topology.CompatibilityError(p.Config.TopologyConfig()) == nil {
+		if topology.CompatibilityError(p.Config) == nil {
 			selectable = append(selectable, p)
 		}
 	}
@@ -2534,7 +2558,7 @@ func (s *Store) ImportBackupJSON(raw string) error {
 	}
 	s.data = d
 	s.normalizeLocked()
-	return s.commitLocked(prev)
+	return s.commitReplacementLocked(prev, nil)
 }
 
 // ReplaceSyncedData atomically replaces groups, profiles, rules, policy groups, and merged settings from Cloud Sync.
@@ -2548,9 +2572,6 @@ func (s *Store) ReplaceSyncedDataWithRoutingProfiles(
 ) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if runtime.GOOS == "darwin" {
-		settings = macCloudSettings(s.data, settings, profiles)
-	}
 	prev := clonePersistedData(s.data)
 	s.data.Settings = settings
 	s.data.AcceptedSubscriptions = nil
@@ -2563,8 +2584,13 @@ func (s *Store) ReplaceSyncedDataWithRoutingProfiles(
 	if runtime.GOOS == "darwin" || len(routingProfiles) > 0 {
 		s.data.RoutingProfiles = append([]model.RoutingProfile(nil), routingProfiles...)
 	}
+	var sources map[int64]int64
+	if runtime.GOOS == "darwin" {
+		sources = restoreSources(&prev, &s.data)
+		mergeMacCloud(&prev, &s.data, sources)
+	}
 	s.normalizeLocked()
-	return s.commitLocked(prev)
+	return s.commitReplacementLocked(prev, sources)
 }
 
 func (s *Store) ReplaceSyncedData(
