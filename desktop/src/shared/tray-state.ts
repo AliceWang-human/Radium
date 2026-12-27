@@ -46,7 +46,7 @@ export function buildTrayState(
 
   // A nested selector can resolve to direct/block or to a node outside the quick picker.
   const match = /^node_(\d+)$/.exec(primary?.resolved || primary?.selected || '')
-  const active = primary ? (match ? nodes.find((p) => p.id === Number(match[1])) : undefined) : selected
+  const active = status.selectionRecoveryPending ? undefined : primary ? (match ? nodes.find((p) => p.id === Number(match[1])) : undefined) : selected
   return {
     settings: {
       language: settings.language,
@@ -65,7 +65,7 @@ export function buildTrayState(
       winBridgeActive: status.winBridgeActive,
       winBridgeState: status.winBridgeState
     },
-    profiles,
+    profiles: status.selectionRecoveryPending ? [] : profiles,
     activeProfile: active && { id: active.id, name: active.name },
     updateAvailable: updateAvailable?.version ? { version: updateAvailable.version, ready: Boolean(updateAvailable.ready) } : null
   }

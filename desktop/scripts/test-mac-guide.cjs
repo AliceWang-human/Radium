@@ -21,7 +21,7 @@ function load(file, globals) {
 }
 
 // Use the real component event handlers, with a minimal hook store for repeated renders.
-function screen(file, name, { mac = true, release = false, isRustNetworkLab = false, language = 'EN', locale = 'en-US' } = {}) {
+function screen(file, name, { mac = true, release = false, isRadium = false, language = 'EN', locale = 'en-US' } = {}) {
   const nodes = []
   const hooks = []
   const portals = []
@@ -58,9 +58,9 @@ function screen(file, name, { mac = true, release = false, isRustNetworkLab = fa
     'react-dom': { createPortal: props => { portals.push(props) } },
     '@/i18n/strings': load('i18n/strings.ts', { navigator }),
     '@/store/useAppStore': { useAppStore },
-    '@/utils/identity': { isMacDesktop: mac, isMacLab: mac && !release, isRustNetworkLab,
+    '@/utils/identity': { isMacDesktop: mac, isMacLab: mac && !release, isRadium,
       macEdition: release ? 'release' : mac ? 'lab' : undefined,
-      appName: isRustNetworkLab ? 'Radium' : release ? 'Barium' : mac ? 'Barium Lab' : 'HacBox' },
+      appName: isRadium ? 'Radium' : release ? 'Barium' : mac ? 'Barium Lab' : 'HacBox' },
     '@/utils/format': { formatSpeed: () => 'speed' },
     '@/prism/PrismLayout': { usePrismViewport: () => ({ railCollapsed: false }) },
     '@shared/types': load('../../shared/types.ts', {})
@@ -70,6 +70,9 @@ function screen(file, name, { mac = true, release = false, isRustNetworkLab = fa
   mocks['@/components/MacNetworkService'] = load('components/MacNetworkService.tsx', {
     require: key => mocks[key] ?? symbols
   })
+  if (file === 'App.tsx') {
+    mocks['@/pages/ToolsPage'] = load('pages/ToolsPage.tsx', {require: key => mocks[key] ?? symbols})
+  }
   const view = load(file, {
     navigator, URL, document: { body: {} }, window: { matchMedia: () => ({ matches: false }) },
     require: key => mocks[key] ?? symbols
@@ -197,7 +200,7 @@ test('Mac release onboarding and guide do not inherit Windows instructions or th
 
 test('Radium guide and network access use the current product name in every locale', () => {
   for (const language of ['ZH_CN', 'ZH_TW', 'EN']) {
-    const options = { release: true, isRustNetworkLab: true, language }
+    const options = { release: true, isRadium: true, language }
     const text = screen('components/ModeGuideDialog.tsx', 'ModeGuideDialog', options).render()
     assert.match(text, /Radium/)
     assert.doesNotMatch(text, /Barium|Network Lab/)

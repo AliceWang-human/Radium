@@ -20,6 +20,9 @@ function load(file, modules = {}, globals = {}) {
   compiled.get(file).runInNewContext({
     Buffer, URL, TextEncoder, TextDecoder, __dirname: path.dirname(full), exports,
     require(name) {
+      if (name === "@shared/operations") return load("shared/operations.ts")
+      if (name === "@shared/rpc-errors") return require('./test-support/rpc-errors.cjs')
+      if (['./probes', './session', './logFeed', './navigation', './egressCache', './egress', './appInventory', './updates'].includes(name)) return load('renderer/src/store/' + name.slice(2) + '.ts',modules, globals)
       if (name in modules) return modules[name]
       if (name.startsWith('node:')) return require(name)
       throw new Error('Missing test dependency ' + name)
@@ -729,7 +732,7 @@ test('blocked deletes show local policy names and keep the current snapshot', as
   })
   const state = useAppStore.getState
   await state().deleteProfile(3)
-  await state().deleteGroup(2)
+  await state().deleteGroup({ ...state().groups[0], editRevision: 'current' }, 1)
   assert.equal(state().toasts.length, 2)
   for (const toast of state().toasts) assert.match(toast.message, /重新绑定.*策略组 Home \/ Media/)
   assert.equal(state().profiles[0].id, 3)

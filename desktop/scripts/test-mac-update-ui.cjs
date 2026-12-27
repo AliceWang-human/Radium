@@ -45,7 +45,7 @@ function fixture(edition = 'release') {
     }
     const exports = {}
     compiled.get(file).runInNewContext({
-      exports, URL, require: id => modules[id] || ignored, setTimeout: () => 0,
+      exports, URL, require: id => id === '@shared/rpc-errors' ? require('./test-support/rpc-errors.cjs') : ['./probes', './session', './logFeed', './navigation', './egressCache', './egress', './appInventory', './updates'].includes(id) ? load('store/' + id.slice(2) + '.ts') : modules[id] || ignored, setTimeout: () => 0,
       window: { hacbox: api, matchMedia: () => ({ matches: false }) }
     })
     return exports

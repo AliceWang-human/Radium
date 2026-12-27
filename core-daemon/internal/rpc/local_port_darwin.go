@@ -3,7 +3,6 @@ package rpc
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"strconv"
 	"syscall"
@@ -61,7 +60,7 @@ func (s *Server) preflightLocalPort(prev, candidate model.AppSettings) error {
 		return err
 	}
 	if probe.State == "busy" {
-		return fmt.Errorf("local_port_busy:%d: address already in use", candidate.MixedPort)
+		return portProblem("local_port_busy", "", candidate.MixedPort, nil)
 	}
 	return nil
 }

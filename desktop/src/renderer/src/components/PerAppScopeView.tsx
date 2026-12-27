@@ -19,7 +19,7 @@ import {
   TinyTagPill
 } from '@/prism/PrismKit'
 import { useAppStore } from '@/store/useAppStore'
-import { isMacDesktop, isRustNetworkLab } from '@/utils/identity'
+import { isMacDesktop, isRadium } from '@/utils/identity'
 import { macNetworkError, macText } from '@/utils/macAccess'
 import type {
   AppBundleCategory,
@@ -454,7 +454,7 @@ export const PerAppScopeView: React.FC<{ scope: PerAppScope; embedded?: boolean 
 
   return (
     <PrismPageShell
-      title={isWinBridge ? strings.winBridgePageTitle : isRustNetworkLab ? macText(settings?.language)('分应用代理', '分應用程式代理', 'Per-App Proxy') : strings.tunAppProxyTitle}
+      title={isWinBridge ? strings.winBridgePageTitle : isRadium ? macText(settings?.language)('分应用代理', '分應用程式代理', 'Per-App Proxy') : strings.tunAppProxyTitle}
       subtitle={strings.appProxySelectedCount(totalSelectedCount)}
       showBack={!embedded}
       onBack={goBack}

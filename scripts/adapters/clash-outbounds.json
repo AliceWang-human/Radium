@@ -1,0 +1,77 @@
+{
+  "id": "clash-outbounds",
+  "module": "github.com/sagernet/sing-box",
+  "version": "v1.14.6",
+  "file": "experimental/clashapi/proxies.go",
+  "darwinOnly": false,
+  "purpose": "保留出站类型和名称到内部标签的双向映射",
+  "regression": "TestClashNameRoundTrip",
+  "removeWhen": "上游提供独立的显示名称与选择接口",
+  "edits": [
+    {
+      "before": "\tdefault:\n\t\tclashType = C.ProxyDisplayName(detour.Type())",
+      "after": "\tcase \"mieru\":\n\t\tclashType = \"Mieru\"\n\tcase \"trusttunnel\":\n\t\tclashType = \"TrustTunnel\"\n\tcase \"juicity\":\n\t\tclashType = \"Juicity\"\n\tcase \"masque\":\n\t\tclashType = \"MASQUE\"\n\tcase \"amneziawg\":\n\t\tclashType = \"AmneziaWG\"\n\tcase \"fallback\":\n\t\tclashType = \"Fallback\"\n\tdefault:\n\t\tclashType = C.ProxyDisplayName(detour.Type())",
+      "count": 1
+    },
+    {
+      "before": "info.Put(\"name\", detour.Tag())",
+      "after": "info.Put(\"name\", controller.DisplayName(server.ctx, detour.Tag()))",
+      "count": 1
+    },
+    {
+      "before": "info.Put(\"now\", now)",
+      "after": "info.Put(\"now\", controller.DisplayName(server.ctx, now))",
+      "count": 1
+    },
+    {
+      "before": "info.Put(\"all\", group.All())",
+      "after": "info.Put(\"all\", controller.DisplayNames(server.ctx, group.All()))",
+      "count": 1
+    },
+    {
+      "before": "proxyMap.Put(tag, proxyInfo",
+      "after": "proxyMap.Put(controller.DisplayName(server.ctx, tag), proxyInfo",
+      "count": 1
+    },
+    {
+      "before": "\"all\":     allProxies",
+      "after": "\"all\": controller.DisplayNames(server.ctx, allProxies)",
+      "count": 1
+    },
+    {
+      "before": "\"now\":     defaultTag",
+      "after": "\"now\": controller.DisplayName(server.ctx, defaultTag)",
+      "count": 1
+    },
+    {
+      "before": "\"udp\":     true",
+      "after": "\"udp\": common.Contains(server.outbound.Default().Network(), N.NetworkUDP)",
+      "count": 1
+    },
+    {
+      "before": "server.outbound.Outbound(name)",
+      "after": "server.outbound.Outbound(controller.OutboundTag(server.ctx, name))",
+      "count": 1
+    },
+    {
+      "before": "r.Put(\"/\", updateProxy)",
+      "after": "r.Put(\"/\", server.updateProxy)",
+      "count": 1
+    },
+    {
+      "before": "func updateProxy(",
+      "after": "func (server *Server) updateProxy(",
+      "count": 1
+    },
+    {
+      "before": "selector.SelectOutbound(req.Name)",
+      "after": "selector.SelectOutbound(controller.OutboundTag(server.ctx, req.Name))",
+      "count": 1
+    },
+    {
+      "before": "import (",
+      "after": "import (\n\t\"github.com/hacrubin/hacbox/core-shared/controller\"",
+      "count": 1
+    }
+  ]
+}

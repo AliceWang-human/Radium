@@ -16,7 +16,7 @@ import { useAppStore } from '@/store/useAppStore'
 import { formatBytes } from '@/utils/format'
 import { isMacDesktop, macEdition } from '@/utils/identity'
 import { pollWhileVisible } from '@/utils/visibility'
-import { desktopNetwork, directConnection, selectConnections, subscriptionRules, type ActiveConnection, type PerAppEntry, type PerAppMatchMode, type RoutingRule } from '@shared/types'
+import { desktopNetwork, directConnection, selectConnections, routingScope, type ActiveConnection, type PerAppEntry, type PerAppMatchMode, type RoutingRule } from '@shared/types'
 
 // Preserve exact normalized host instead of naively stripping to the last 2 labels
 // (which wrongly produces public/private suffixes like com.br, co.in, or github.io).
@@ -60,22 +60,11 @@ export const ConnectionsPage: React.FC<{ embedded?: boolean }> = ({ embedded = f
   const [routeByApp, setRouteByApp] = useState(true)
   const [routeOutbound, setRouteOutbound] = useState('proxy')
 
-  const activeGroupId = useMemo(() => {
-    const sel = profiles.find((p) => p.id === settings?.selectedProfileId)
-    if (sel && groups.some((g) => g.id === sel.groupId)) return sel.groupId
-    if (settings?.selectedGroupId && groups.some((g) => g.id === settings.selectedGroupId)) return settings.selectedGroupId
-    return groups[0]?.id ?? 0
-  }, [groups, profiles, settings?.selectedProfileId, settings?.selectedGroupId])
-
-  const policyMode = Boolean(settings?.policyGroupsEnabled)
-  const activeGroup = groups.find((g) => g.id === activeGroupId) || null
-  const isFullSub = policyMode && activeGroup?.importMode === 'FULL_CONFIG'
-  const activeRuleOriginId = useMemo(() => {
-    if (isFullSub && activeGroup && subscriptionRules(activeGroup, allRules)) {
-      return activeGroup.id
-    }
-    return 0
-  }, [allRules, isFullSub, activeGroup])
+  const routingProfiles = useAppStore(s => s.routingProfiles)
+  const { policyMode, activeGroup, isFullSub, activeRuleOriginId, currentProfile } = useMemo(
+    () => routingScope(settings, groups, profiles, routingProfiles, allRules),
+    [settings, groups, profiles, routingProfiles, allRules]
+  )
   const scopedPolicyGroups = useMemo(() => {
     if (!policyMode) return []
     if (isFullSub && activeGroup) {
@@ -104,10 +93,7 @@ export const ConnectionsPage: React.FC<{ embedded?: boolean }> = ({ embedded = f
     const byApp = routeByApp && Boolean(exe)
     const value = byApp ? exe : suffix
     if (!value) return
-    const targetProfileId =
-      activeRuleOriginId !== 0
-        ? 'default'
-        : (activeGroup?.routingProfileId || '').trim() || settings?.activeRoutingProfileId || 'default'
+    const targetProfileId = activeRuleOriginId ? 'default' : currentProfile.id
     const rule: RoutingRule = {
       id: 0,
       name: value,
@@ -127,8 +113,8 @@ export const ConnectionsPage: React.FC<{ embedded?: boolean }> = ({ embedded = f
       originGroupId: activeRuleOriginId,
       profileId: targetProfileId
     }
+    if (!await saveRule(rule)) return
     setRouteTarget(null)
-    await saveRule(rule)
     toast(strings.connRouteAdded(value), 'success')
   }
 

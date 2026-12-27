@@ -10,6 +10,17 @@ import (
 	singjson "github.com/sagernet/sing/common/json"
 )
 
+// WireGuardPeerError preserves a 1-based position independently of private input.
+type WireGuardPeerError struct {
+	Number int
+	cause  error
+}
+
+func (e *WireGuardPeerError) Error() string {
+	return fmt.Sprintf("WireGuard peer %d: %v", e.Number, e.cause)
+}
+func (e *WireGuardPeerError) Unwrap() error { return e.cause }
+
 // ParseSingBoxWireGuardEndpoint is shared by full and nodes-only imports.
 // An unrepresentable peer invalidates the whole document. Otherwise a refresh
 // could replace a working tunnel with a subset of peers or broader routes.
@@ -34,7 +45,7 @@ func ParseSingBoxWireGuardEndpoint(ep map[string]any) (*ParsedProxy, error) {
 	for i, item := range raw {
 		peer, err := parseWireGuardPeer(item)
 		if err != nil {
-			return nil, fmt.Errorf("WireGuard peer %d: %w", i+1, err)
+			return nil, &WireGuardPeerError{Number: i + 1, cause: err}
 		}
 		if len(awg) > 0 && len(peer.Reserved) > 0 {
 			return nil, fmt.Errorf("AmneziaWG cannot use reserved bytes")

@@ -34,7 +34,7 @@ import { QrImportDialog } from '@/components/QrImportDialog'
 import { resolveActiveGroupId, useAppStore } from '@/store/useAppStore'
 import { protocolShortTag } from '@/utils/format'
 import { customConfigObject } from '@/utils/configInputs'
-import { macText } from '@/utils/macAccess'
+import { macNetworkError, macText } from '@/utils/macAccess'
 import { manualDestination, subscriptionRules, type PolicyGroup, type ProxyConfig, type ProxyProfile, type ProxyProtocol } from '@shared/types'
 
 const PROTOCOLS: ProxyProtocol[] = [
@@ -144,8 +144,12 @@ export const ProxiesPage: React.FC = () => {
   const failureLabel = probeFailureLabel(strings.timeout, t)
   const isEnglish = (settings?.language || '').toUpperCase().startsWith('EN')
   const policyGroupsEnabled = Boolean(settings?.policyGroupsEnabled)
-  const [showNodes, setShowNodes] = useState(false)
-  const viewMode = policyGroupsEnabled && (!showNodes || focusedPolicyGroupTag) ? 'POLICY' : 'NODES'
+  // A routing deep link is temporary. Old snapshots always stored NODES,
+  // even if the user had never selected a view.
+  const [policyFocus, setPolicyFocus] = useState(false)
+  const preferNodes = settings?.proxyViewModeChosen && settings.proxyViewMode === 'NODES'
+  const viewMode = policyGroupsEnabled && (policyFocus || focusedPolicyGroupTag || !preferNodes) ? 'POLICY' : 'NODES'
+  const focusedNode = useRef<number | null>(null)
   const stripEmojis = settings?.stripGroupEmojis !== false
   const isCoreRunning = status?.state === 'RUNNING'
   const [query, setQuery] = useState('')
@@ -202,11 +206,16 @@ export const ProxiesPage: React.FC = () => {
   const destination = manualDestination(groups, profiles, settings, activeGroupId)
   const destinationId = destination?.id || 0
   const localName = destination?.name || 'Local'
+  const selectionPending = !!status?.selectionRecoveryPending
   const isDirectMode = settings?.outboundMode === 'DIRECT'
 
+  const selectionHint = selectionPending
+    ? macNetworkError('policy_selection_reconcile_required', settings?.language)
+    : isDirectMode ? strings.directModeActiveHint : null
+  const groupNodes = useMemo(() => profiles.filter(p => p.groupId === activeGroupId), [profiles, activeGroupId])
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    let list = profiles.filter((p) => p.groupId === activeGroupId)
+    let list = groupNodes
     if (q) {
       list = list.filter(
         (p) =>
@@ -226,7 +235,7 @@ export const ProxiesPage: React.FC = () => {
       list = [...list].sort((a, b) => a.name.localeCompare(b.name))
     }
     return list
-  }, [profiles, activeGroupId, query, settings?.proxySortMode])
+  }, [groupNodes, query, settings?.proxySortMode])
 
   const timedOut = filtered.filter(p => run && p.latencyMs === 0 && p.measurement?.run === run && p.measurement.reason === 'timeout')
   const anyPolicyTesting = Object.keys(testingGroupTags).length > 0
@@ -290,9 +299,9 @@ export const ProxiesPage: React.FC = () => {
       stripEmojis,
       isEnglish,
       activeGroupId,
-      { ruleCountByGroupTag }
+      { ruleCountByGroupTag, selectionPending }
     )
-  }, [policyGroupsEnabled, scopedPolicyGroups, isViewingActiveGroup, isCoreRunning, runtimeGroups, profiles, stripEmojis, isEnglish, activeGroupId, ruleCountByGroupTag])
+  }, [policyGroupsEnabled, scopedPolicyGroups, isViewingActiveGroup, isCoreRunning, runtimeGroups, profiles, stripEmojis, isEnglish, activeGroupId, ruleCountByGroupTag, selectionPending])
 
   const visiblePolicies = useMemo(() => filterPolicyGroups(policyModels, query), [policyModels, query])
   const probeIds = useMemo(() => viewMode === 'POLICY'
@@ -522,7 +531,12 @@ export const ProxiesPage: React.FC = () => {
           left={
             <div className="flex items-center gap-2 overflow-x-auto py-1 max-w-full">
               {policyGroupsEnabled && (
-                <PrismPillButton size="sm" onClick={() => { setShowNodes(viewMode === 'POLICY'); setQuery('') }}>
+                <PrismPillButton size="sm" onClick={() => {
+                  setQuery('')
+                  setPolicyFocus(false)
+                  setFocusedPolicyGroupTag(null)
+                  void updateSettings({ proxyViewMode: viewMode === 'POLICY' ? 'NODES' : 'POLICY', proxyViewModeChosen: true }, false)
+                }}>
                   {viewMode === 'POLICY'
                     ? t('节点列表', '節點清單', 'Servers')
                     : t('策略组', '策略群組', 'Policy groups')}
@@ -595,7 +609,7 @@ export const ProxiesPage: React.FC = () => {
           testingGroupTags={testingGroupTags}
           testingProfileIds={testingIds}
           focusedTag={focusedPolicyGroupTag}
-          onConsumeFocusedTag={() => { setShowNodes(false); setQuery(''); setFocusedPolicyGroupTag(null) }}
+          onConsumeFocusedTag={() => { setPolicyFocus(true); setQuery(''); setFocusedPolicyGroupTag(null) }}
           isEnglish={isEnglish}
           failureLabel={failureLabel}
           onSelectOutbound={(gTag, targetTag) => void selectPolicyOutbound(gTag, targetTag, activeGroupId)}
@@ -616,6 +630,15 @@ export const ProxiesPage: React.FC = () => {
           onDeleteProfile={(p) => void deleteProfile(p.id)}
           onDirectModeHint={() => toast(strings.directModeActiveHint, 'info')}
         />
+      ) : !filtered.length && groupNodes.length > 0 ? (
+        <PrismCard className="text-center py-14">
+          <p role="status" className="text-[15.5px] font-semibold mb-5">
+            {t('没有匹配的节点', '沒有相符的節點', 'No matching nodes')}
+          </p>
+          <PrismPillButton onClick={() => setQuery('')}>
+            {t('清空搜索', '清除搜尋', 'Clear search')}
+          </PrismPillButton>
+        </PrismCard>
       ) : filtered.length === 0 ? (
         <PrismCard className="text-center py-14">
           <div className="text-[15.5px] font-semibold">{strings.noNodesYet}</div>
@@ -645,22 +668,16 @@ export const ProxiesPage: React.FC = () => {
           {(columns) => (
             <PrismGridRows
               columns={columns}
+              keepItem={(p) => focusedNode.current === p.id}
               items={filtered}
               rowKind={(row) => effectiveCols === 1 || row.some((p) => p.protocol === 'CHAIN') ? 'detail' : 'compact'}
             >
               {(p) => {
-                const selected = !isDirectMode && p.id === settings?.selectedProfileId
+                const selected = !selectionHint && p.id === settings?.selectedProfileId
                 return (
                   <div
                     key={p.id}
-                    onClick={() => {
-                      if (isDirectMode) {
-                        toast(strings.directModeActiveHint, 'info')
-                        return
-                      }
-                      void selectProfile(p.id)
-                    }}
-                    className="hb-card px-4 py-3 cursor-pointer active:scale-[0.985]"
+                    className="hb-card relative px-4 py-3 active:scale-[0.985]"
                     style={{
                       borderRadius: 18,
                       opacity: isDirectMode ? 0.66 : 1,
@@ -671,7 +688,23 @@ export const ProxiesPage: React.FC = () => {
                     }}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <button
+                        type="button"
+                        className="hb-node-select flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                        aria-label={selectionHint ? [p.name, selectionHint].join(' · ') : p.name}
+                        aria-pressed={selected}
+                        aria-disabled={!!selectionHint}
+                        title={selectionHint || p.name}
+                        onFocus={() => { focusedNode.current = p.id }}
+                        onBlur={() => { focusedNode.current = null }}
+                        ref={(el) => {
+                          if (el && focusedNode.current === p.id && document.activeElement === document.body) el.focus()
+                        }}
+                        onClick={() => {
+                          if (selectionHint) toast(selectionHint, 'info')
+                          else void selectProfile(p.id)
+                        }}
+                      >
                         {selected && (
                           <span
                             className="h-[6px] w-[6px] rounded-full shrink-0"
@@ -692,13 +725,15 @@ export const ProxiesPage: React.FC = () => {
                         >
                           {p.name}
                         </span>
-                      </div>
+                      </button>
 
                       <PrismPopoverMenu
                         trigger={
                           <button
                             type="button"
-                            className="h-6 w-6 rounded-full flex items-center justify-center hover:bg-black/[0.06] dark:hover:bg-white/[0.08] cursor-pointer"
+                            aria-label={[t('更多操作', '更多操作', 'More actions'), p.name].join(' · ')}
+                            data-node-menu={p.id}
+                            className="relative h-6 w-6 rounded-full flex items-center justify-center hover:bg-black/[0.06] dark:hover:bg-white/[0.08] cursor-pointer"
                           >
                             <HacIcon glyph="More" size={14} color="var(--hb-text-muted)" />
                           </button>
@@ -781,7 +816,8 @@ export const ProxiesPage: React.FC = () => {
                           e.stopPropagation()
                           void testProfiles([p.id])
                         }}
-                        className="px-1 py-0.5 rounded-[6px] cursor-pointer hover:opacity-80 shrink-0"
+                        aria-label={[strings.testLatency, p.name].join(' · ')}
+                        className="relative px-1 py-0.5 rounded-[6px] cursor-pointer hover:opacity-80 shrink-0"
                       >
                         <QuietLatencySpan
                           latencyMs={p.latencyMs}

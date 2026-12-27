@@ -93,7 +93,7 @@ export function buildDesktopPolicyModels(
   stripEmojis: boolean,
   isEnglish: boolean,
   activeSubGroupId: number,
-  options: { ruleCountByGroupTag?: Record<string, number>; summaryOnly?: boolean } = {}
+  options: { ruleCountByGroupTag?: Record<string, number>; summaryOnly?: boolean; selectionPending?: boolean } = {}
 ): PolicyGroupDisplay[] {
   const { ruleCountByGroupTag = {}, summaryOnly = false } = options
   const profileById = new Map(profiles.map((p) => [p.id, p]))
@@ -297,13 +297,14 @@ export function buildDesktopPolicyModels(
     const rt = runtimeByTag.get(tag)
     const dto = persistedByTag.get(tag)
     const gType = (rt?.type || dto?.type || 'selector').toLowerCase()
-    const selectable = rt ? rt.selectable : gType === 'selector'
+    const selectable = !options.selectionPending && (rt ? rt.selectable : gType === 'selector')
     const members = rt?.all || (dto ? expandOfflineMembers(dto) : [])
-    const selectedTag = rt?.selected || (dto ? pickOfflineSelected(dto, members) : members[0] || '')
+    const selectedTag = options.selectionPending ? '' : rt?.selected || (dto ? pickOfflineSelected(dto, members) : members[0] || '')
 
     const resolved = resolveChain(tag)
-    const leaf = resolved.chain[resolved.chain.length - 1] || ''
-    const resolvedName = leaf ? nameForTag(leaf) : isEnglish ? 'Unassigned' : '未选择'
+    const leaf = options.selectionPending ? '' : resolved.chain[resolved.chain.length - 1] || ''
+    const resolvedName = options.selectionPending ? (isEnglish ? 'Check selection' : '选择待核对')
+      : leaf ? nameForTag(leaf) : isEnglish ? 'Unassigned' : '未选择'
     // Accordion header subtitle displays ONLY direct selection (no redundant `→ leaf` suffix).
     const chainText = selectedTag ? nameForTag(selectedTag) : resolvedName
     const dotColor =
@@ -399,7 +400,7 @@ export function buildDesktopPolicyModels(
       resolvedName,
       chainText,
       dotColor,
-      resolvedLatencyMs: resolved.delay,
+      resolvedLatencyMs: options.selectionPending ? -1 : resolved.delay,
       failureReason: memberProfile(leaf)?.measurement?.reason,
       candidates,
       persisted: dto,

@@ -18,7 +18,7 @@ function load(file, mocks = {}, globals = {}) {
   }
   const exports = {}
   compiled.get(file).runInNewContext({
-    exports, ...globals, require(id) { assert.ok(id in mocks, id); return mocks[id] }
+    exports, ...globals, require(id) { if(id==="@shared/operations")return load("shared/operations.ts"); if(id==="@shared/rpc-errors")return require('./test-support/rpc-errors.cjs'); if (['./probes', './session', './logFeed', './navigation', './egressCache', './egress', './appInventory', './updates'].includes(id))return load('renderer/src/store/' + id.slice(2) + '.ts',mocks,globals); assert.ok(id in mocks, id); return mocks[id] }
   })
   return exports
 }
@@ -26,7 +26,7 @@ function load(file, mocks = {}, globals = {}) {
 const missing = { platform: 'darwin', serviceInstalled: false, serviceRunning: false, tunReady: false }
 const ready = { platform: 'darwin', serviceInstalled: true, serviceRunning: false, tunReady: true }
 
-async function fixture(edition = 'release', network = { edition: 'release', systemProxy: true, tun: true }, isRustNetworkLab = false) {
+async function fixture(edition = 'release', network = { edition: 'release', systemProxy: true, tun: true }, isRadium = false) {
   const calls = [], starts = []
   const snapshot = {
     settings: { language: 'EN', mixedPort: 17891, tunEnabled: false, systemProxyEnabled: false },
@@ -46,7 +46,7 @@ async function fixture(edition = 'release', network = { edition: 'release', syst
     }
   }
   const mocks = {
-    '@/utils/identity': { isMacDesktop: true, macEdition: edition, isRustNetworkLab, appName: isRustNetworkLab ? 'Radium' : 'Barium' },
+    '@/utils/identity': { isMacDesktop: true, macEdition: edition, isRadium, appName: isRadium ? 'Radium' : 'Barium' },
     '@shared/types': load('shared/types.ts'), zustand: require('zustand'), '@/i18n/strings': {}
   }
   mocks['@/utils/macAccess'] = load('renderer/src/utils/macAccess.ts', mocks)

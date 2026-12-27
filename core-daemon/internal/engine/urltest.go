@@ -10,7 +10,6 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"runtime"
-	"runtime/debug"
 	"sync"
 	"time"
 
@@ -68,7 +67,7 @@ func (e *Engine) UrlTestBatch(
 	defer func() {
 		cancel()
 		if len(tags) > 1 || runtime.GOOS != "darwin" {
-			debug.FreeOSMemory()
+			requestMemoryTrim()
 		}
 	}()
 
@@ -80,7 +79,7 @@ func (e *Engine) UrlTestBatch(
 		opts.Route.AutoDetectInterface = false
 	}
 
-	instance, err := box.New(box.Options{
+	instance, _, err := construct(box.Options{
 		Context: batchCtx,
 		Options: opts,
 	})

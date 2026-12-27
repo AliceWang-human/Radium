@@ -52,6 +52,7 @@ type SubscriptionFetchResult struct {
 	Title        string
 	UserInfo     SubscriptionUserInfo
 	Proxies      []ParsedProxy
+	Warnings     []ImportIssue
 	RawBody      string
 	HasProviders bool // parse and resolve children even for a nodes-only URL
 }
@@ -146,7 +147,7 @@ func FetchSubscriptionForGroup(
 			if rawBody != "" && err != nil && err != subscription.ErrNotFullConfig {
 				// A malformed policy must not silently switch to another UA's
 				// document or lose the location of the offending rule.
-				return nil, err
+				return nil, InvalidDocument(rawBody, err)
 			}
 			// Keep the original document for review even if every rule was
 			// unmappable. Trying another UA here would hide the conversion loss.
@@ -158,10 +159,11 @@ func FetchSubscriptionForGroup(
 		// Always reject routing-only sing-box JSON skeletons during network subscription fetch
 		// (both NODES_ONLY and FULL_CONFIG) so fallback User-Agents are tried instead of saving
 		// a placeholder CUSTOM node.
-		proxies, err := parseSubscriptionContent(rawBody, true)
-		if err != nil {
-			return nil, err
+		report := inspectDecoded(rawBody, true)
+		if report.Issue != "" && report.Issue != NoNodes && report.Issue != EmptyText {
+			return nil, report.Issue
 		}
+		proxies := report.Nodes
 		// A Clash feed may consist entirely of provider URLs. Keep it on
 		// the structured path even when no routes were requested. Check a
 		// real top-level mapping rather than matching a comment or label.
@@ -173,7 +175,7 @@ func FetchSubscriptionForGroup(
 			hasProviders = subscription.DecodeClash(rawBody, &doc) == nil && len(doc.Providers) > 0
 		}
 		if len(proxies) == 0 && !hasProviders && !(allowFullConfig && looksLikeFullSubscriptionPayload(rawBody)) {
-			lastErr = fmt.Errorf("no valid proxy nodes found in subscription")
+			lastErr = report.Issue
 			continue
 		}
 		if len(proxies) > 0 && !hasProviders {
@@ -195,6 +197,7 @@ func FetchSubscriptionForGroup(
 			Title:        title,
 			UserInfo:     userInfo,
 			Proxies:      proxies,
+			Warnings:     report.Warnings,
 			RawBody:      rawBody,
 			HasProviders: hasProviders,
 		}, nil
@@ -297,8 +300,7 @@ func ParseSubscriptionContent(raw string) []ParsedProxy {
 }
 
 func ParseSubscriptionContentWithOptions(raw string, nodesOnly bool) []ParsedProxy {
-	nodes, _ := parseSubscriptionContent(raw, nodesOnly)
-	return nodes
+	return InspectContent(raw, nodesOnly).Nodes
 }
 
 // Surface unsafe conversions to the network refresh path before it can

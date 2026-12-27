@@ -39,8 +39,8 @@ pub fn trial() -> bool {
 
 fn verify_trial_idle(d: &Desktop) -> Result<(), String> {
     d.session
-        .lock()
-        .unwrap()
+        .acquire()?
+        .live
         .as_ref()
         .ok_or(BUSY)?
         .update_idle()
@@ -48,13 +48,16 @@ fn verify_trial_idle(d: &Desktop) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn update_ready(window: WebviewWindow, app: AppHandle) -> Reply {
+pub async fn update_ready(window: WebviewWindow, app: AppHandle, app_version: String) -> Reply {
     trusted(&window)?;
     worker(move || {
         let d = app.state::<Desktop>();
         d.available()?;
         if d.test {
             return Err(BUSY.into());
+        }
+        if app.config().version.as_deref() != Some(&app_version) {
+            return Err("mac_update_version_mismatch".into());
         }
         if trial() {
             verify_trial_idle(&d)?;
@@ -110,10 +113,10 @@ pub async fn update(window: WebviewWindow, app: AppHandle, action: String) -> Re
         };
         let switch = || -> Result<(), String> {
             {
-                let mut slot = d.session.lock().unwrap();
-                slot.as_mut().ok_or(BUSY)?.shutdown_for_update()?;
+                let mut owner = d.session.acquire()?;
+                owner.live.as_mut().ok_or(BUSY)?.shutdown_for_update()?;
                 d.vault.clear();
-                drop(slot.take());
+                drop(owner.live.take());
             }
             staged.launch()
         };
@@ -121,7 +124,7 @@ pub async fn update(window: WebviewWindow, app: AppHandle, action: String) -> Re
             d.closing.store(false, Ordering::Release);
             if d.client().is_err() || d.client().is_ok_and(|c| c.closed()) {
                 if d.connect(&app).is_ok() {
-                    lifecycle::notify_connected(&app);
+                    let _ = d.notify_connected(&app);
                 } else {
                     lifecycle::lost(app.clone());
                 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/hacrubin/hacbox/core-daemon/internal/model"
@@ -83,6 +84,11 @@ func (s *Store) BindPolicyRules(group model.PolicyGroup, edits []RuleBinding) er
 // A single, session-local undo record. Never copy credentials from settings,
 // roll back live counters, or recycle numeric IDs. A newer edit invalidates it.
 type Undo struct {
+	// Session-only, never serialized. Only group edits can restore group
+	// membership and approval, and only until the next configuration write.
+	groups          []model.ProxyGroup
+	approvals       map[int64]string
+	expiresMs       int64
 	Kind            string
 	Revision        uint64
 	rules           []model.RoutingRule
@@ -96,6 +102,12 @@ type Undo struct {
 func (v *Store) UndoFor(kind string) *Undo {
 	old := v.stageBase
 	u := &Undo{Kind: kind, Revision: v.stageRevision + 1}
+	if kind == "group" || kind == "subscription" {
+		u.groups = old.Groups
+		u.approvals = old.AcceptedSubscriptions
+		u.rules, u.policies = old.Rules, old.PolicyGroups
+		u.expiresMs = model.NowMs() + 5*60*1000
+	}
 	if kind == "rules" || kind == "policies" {
 		u.rules = old.Rules
 	}
@@ -103,7 +115,7 @@ func (v *Store) UndoFor(kind string) *Undo {
 		u.policies = old.PolicyGroups
 		u.enabled = old.Settings.PolicyGroupsEnabled
 	}
-	if kind == "timeouts" {
+	if kind == "timeouts" || kind == "group" {
 		present := map[int64]bool{}
 		for _, p := range v.data.Profiles {
 			present[p.ID] = true
@@ -118,9 +130,19 @@ func (v *Store) UndoFor(kind string) *Undo {
 	}
 	return u
 }
+func (u *Undo) Available(rev uint64) bool {
+	return u != nil && u.Revision == rev && (u.expiresMs == 0 || model.NowMs() < u.expiresMs)
+}
+
 func (v *Store) RestoreUndo(u *Undo) error {
-	if !v.staged || u == nil || u.Revision != v.stageRevision {
+	if !v.staged || !u.Available(v.stageRevision) {
 		return ErrStagedRevisionConflict
+	}
+	if u.Kind == "group" || u.Kind == "subscription" {
+		v.data.Groups = slices.Clone(u.groups)
+		v.data.AcceptedSubscriptions = maps.Clone(u.approvals)
+		v.data.Rules = slices.Clone(u.rules)
+		v.data.PolicyGroups = slices.Clone(u.policies)
 	}
 	if u.Kind == "rules" || u.Kind == "policies" {
 		v.data.Rules = slices.Clone(u.rules)
@@ -129,7 +151,7 @@ func (v *Store) RestoreUndo(u *Undo) error {
 		v.data.PolicyGroups = slices.Clone(u.policies)
 		v.data.Settings.PolicyGroupsEnabled = u.enabled
 	}
-	if u.Kind == "timeouts" {
+	if u.Kind == "timeouts" || u.Kind == "group" {
 		v.data.Profiles = append(v.data.Profiles, cloneProxyProfiles(u.removed)...)
 		v.data.Settings.SelectedProfileId, v.data.Settings.SelectedGroupId = u.selected, u.group
 		v.data.Settings.LastProfileByGroup = maps.Clone(u.remembered)
@@ -143,6 +165,22 @@ func (s *Store) RemoteBase(key string) string {
 	defer s.mu.RUnlock()
 	return s.data.SyncBases[key]
 }
+
+// Upload receipts are local only. SyncBases is omitted from exported backups
+// and cloned in every staged edit. Both target and content are opaque digests.
+func (s *Store) PendingUpload(target string) string { return s.RemoteBase("pending:" + target) }
+func (s *Store) MarkUpload(target, digest string) error {
+	if !s.staged || target == "" || digest == "" {
+		return errors.New("invalid upload intent")
+	}
+	if s.data.SyncBases == nil {
+		s.data.SyncBases = map[string]string{}
+	}
+	s.data.SyncBases["pending:"+target] = digest
+	s.data.SyncBases["revision:"+target] = strconv.FormatUint(s.StageRevision(), 10)
+	return nil
+}
+
 func (s *Store) RecordRemoteBase(key, digest string) error {
 	if !s.staged {
 		return errors.New("remote version requires a staged store")
@@ -150,6 +188,8 @@ func (s *Store) RecordRemoteBase(key, digest string) error {
 	if s.data.SyncBases == nil {
 		s.data.SyncBases = map[string]string{}
 	}
+	delete(s.data.SyncBases, "revision:"+key)
+	delete(s.data.SyncBases, "pending:"+key)
 	s.data.SyncBases[key] = digest
 	return nil
 }
@@ -162,25 +202,41 @@ func (s *Store) BeginProbe(ids []int64, run string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// A skipped or stale ID must not claim a future profile with that ID.
-	targets := make(map[int64]struct{}, min(len(ids), len(s.data.Profiles)))
+	s.ensureProbeIndexLocked()
+	if s.probeRuns == nil {
+		s.probeRuns = make(map[int64]string, min(len(ids), len(s.probeIndex)))
+	}
 	for _, id := range ids {
-		if id > 0 && id < s.data.NextProfileID {
-			targets[id] = struct{}{}
+		if _, ok := s.probeIndex[id]; ok && id > 0 && id < s.data.NextProfileID {
+			s.probeRuns[id] = run
 		}
 	}
-	if s.probeRuns == nil {
-		s.probeRuns = make(map[int64]string, len(targets))
+}
+
+func (s *Store) ensureProbeIndexLocked() {
+	if s.probeIndex != nil && s.probeRevision == s.configRevision {
+		return
 	}
+	s.probeIndex = make(map[int64]int, len(s.data.Profiles))
 	for i := range s.data.Profiles {
-		id := s.data.Profiles[i].ID
-		if _, ok := targets[id]; ok {
-			s.probeRuns[id] = run
-			delete(targets, id)
-			if len(targets) == 0 {
-				break
+		s.probeIndex[s.data.Profiles[i].ID] = i
+	}
+	s.probeRevision = s.configRevision
+}
+
+func (s *Store) ProbeTargets(ids []int64, run string) map[int64]model.ProxyProfile {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureProbeIndexLocked()
+	result := make(map[int64]model.ProxyProfile, min(len(ids), len(s.probeIndex)))
+	for _, id := range ids {
+		if i, ok := s.probeIndex[id]; ok && s.probeRuns[id] == run {
+			if _, found := result[id]; !found {
+				result[id] = cloneProxyProfile(s.data.Profiles[i])
 			}
 		}
 	}
+	return result
 }
 
 func (s *Store) RecordProbe(expected model.ProxyProfile, ms int, run, reason string) (model.Measurement, bool) {
@@ -189,12 +245,10 @@ func (s *Store) RecordProbe(expected model.ProxyProfile, ms int, run, reason str
 	if run == "" || s.probeRuns[expected.ID] != run {
 		return model.Measurement{}, false
 	}
-	for i := range s.data.Profiles {
+	s.ensureProbeIndexLocked()
+	if i, ok := s.probeIndex[expected.ID]; ok {
 		p := &s.data.Profiles[i]
-		if p.ID != expected.ID {
-			continue
-		}
-		if !sameProfileEndpoint(*p, expected) {
+		if p.ID != expected.ID || !sameProfileEndpoint(*p, expected) {
 			return model.Measurement{}, false
 		}
 		previous := p.Measurement.LastSuccess
@@ -213,4 +267,28 @@ func (s *Store) RecordProbe(expected model.ProxyProfile, ms int, run, reason str
 		return p.Measurement, true
 	}
 	return model.Measurement{}, false
+}
+
+type ProbeDelta struct {
+	ProfileID   int64             `json:"profileId"`
+	LatencyMs   int               `json:"latencyMs"`
+	Measurement model.Measurement `json:"measurement"`
+}
+
+// A reliable request reply carries a compact final projection even if a
+// best-effort progress notification was coalesced or dropped.
+func (s *Store) ProbeDeltas(run string) []ProbeDelta {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	result := []ProbeDelta{}
+	if run == "" {
+		return result
+	}
+	for i := range s.data.Profiles {
+		p := &s.data.Profiles[i]
+		if s.probeRuns[p.ID] == run && p.Measurement.Run == run {
+			result = append(result, ProbeDelta{p.ID, p.LatencyMs, p.Measurement})
+		}
+	}
+	return result
 }

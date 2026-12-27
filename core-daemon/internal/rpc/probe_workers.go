@@ -1,0 +1,236 @@
+package rpc
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/hacrubin/hacbox/core-daemon/internal/config"
+	"github.com/hacrubin/hacbox/core-daemon/internal/engine"
+	"github.com/hacrubin/hacbox/core-daemon/internal/model"
+	"github.com/hacrubin/hacbox/core-shared/topology"
+)
+
+func (s *Server) runUrlTestBatch(profileIDs []int64) (any, error) {
+	return s.prepareURLTest(context.Background(), urlTestRequest{ProfileIDs: profileIDs})()
+}
+
+// macOS ordinary node tests should measure the same isolated path whether
+// launched from the dashboard or from the list. Preserve live sessions for
+// stateful endpoints and chains which can require a fixed port or login.
+func preferLiveProbe(p model.ProxyProfile) bool {
+	if runtime.GOOS != "darwin" || p.Config.DetourRef != "" {
+		return true
+	}
+	switch p.Config.Protocol {
+	case model.ProtocolWireGuard, model.ProtocolOpenConnect, model.ProtocolOpenVPN, model.ProtocolChain:
+		return true
+	}
+	return false
+}
+
+func (s *Server) setProbeDelay(id int64, delay int, original model.AppSettings) {
+	if !s.engine.IsRunning() {
+		return
+	}
+	tag := topology.NodeTag(id)
+	if runtime.GOOS == "darwin" && !original.PolicyGroupsEnabled && original.SelectedProfileId == id && original.OutboundMode != "DIRECT" {
+		// A single selected outbound is named proxy. A delayed result must
+		// never be published as the delay of a newly selected profile.
+		current := s.store.Settings()
+		if !current.PolicyGroupsEnabled && current.SelectedProfileId == id && current.OutboundMode != "DIRECT" {
+			tag = "proxy"
+		}
+	}
+	s.engine.SetOutboundDelay(tag, delay)
+}
+
+func (s *Server) runUrlTestBatchWithContext(probeCtx context.Context, req urlTestRequest) (any, error) {
+	profileIDs := req.ProfileIDs
+	if err := probeCtx.Err(); err != nil {
+		return nil, err
+	}
+	targets := make([]model.ProxyProfile, 0, len(profileIDs))
+	eligible := make(map[int64]bool, len(profileIDs))
+	byTag := make(map[string]*model.ProxyProfile)
+	var tags []string
+	byID := s.store.ProbeTargets(profileIDs, req.run)
+	for _, id := range profileIDs {
+		if err := probeCtx.Err(); err != nil {
+			return nil, err
+		}
+		if eligible[id] {
+			continue
+		}
+		if prof, ok := byID[id]; ok && prof.Config.Protocol != model.ProtocolCustom {
+			eligible[id] = true
+			targets = append(targets, prof)
+			tag := fmt.Sprintf("node-%d", prof.ID)
+			byTag[tag] = &targets[len(targets)-1]
+			tags = append(tags, tag)
+		}
+	}
+	if len(targets) == 0 {
+		return req.summary(eligible, map[int64]int{}, false), nil
+	}
+
+	settings := s.store.Settings()
+	// Fast path: when testing a single node that is already compiled inside the live running core,
+	// probe it directly so HistoryStorage & runtimeGroups refresh immediately with zero temporary box spin-up.
+	if len(targets) == 1 && preferLiveProbe(targets[0]) && s.engine.IsRunning() {
+		pid := targets[0].ID
+		liveTag := topology.NodeTag(pid)
+		pCtx, pCancel := context.WithTimeout(probeCtx, 6*time.Second)
+		ms, found, testErr := s.engine.TestSingleOutbound(pCtx, liveTag, settings.UrlTestUrl, 5000)
+		if !found && !settings.PolicyGroupsEnabled && settings.OutboundMode != "DIRECT" && pid == settings.SelectedProfileId {
+			ms, found, testErr = s.engine.TestSingleOutbound(pCtx, "proxy", settings.UrlTestUrl, 5000)
+		}
+		pCancel()
+		if probeCtx.Err() != nil {
+			return nil, probeCtx.Err()
+		}
+		if found {
+			if testErr != nil {
+				ms = 0
+			}
+			detail := engine.SanitizeProbeError(testErr)
+			if !s.publishMeasurement(targets[0], ms, req.run, req.ProbeID, detail, settings) {
+				return map[string]any{"superseded": true}, nil
+			}
+			_ = s.store.Flush()
+			s.broadcast("event/stateSync", s.stateSnapshot())
+			return req.summary(eligible, map[int64]int{pid: ms}, false), nil
+		}
+	}
+
+	profiles, groups := s.store.Profiles(), s.store.AllEffectivePolicyGroups()
+	if err := probeCtx.Err(); err != nil {
+		return nil, err
+	}
+	cfgJson, compileErrors, err := config.BuildBatchUrlTestConfigWithTopologyDetailed(targets, profiles, groups, settings)
+
+	results := make(map[int64]int)
+	var resMu sync.Mutex
+	if len(compileErrors) > 0 {
+		filteredTags := make([]string, 0, len(tags))
+		for _, tag := range tags {
+			if probeCtx.Err() != nil {
+				break
+			}
+			id := byTag[tag].ID
+			if cerr, failed := compileErrors[id]; failed {
+				if s.publishMeasurement(*byTag[tag], 0, req.run, req.ProbeID, engine.SanitizeStageError("configuration", cerr), settings) {
+					results[id] = 0
+				}
+				continue
+			}
+			filteredTags = append(filteredTags, tag)
+		}
+		tags = filteredTags
+	}
+	if err != nil {
+		if len(results) > 0 {
+			_ = s.store.Flush()
+			s.broadcast("event/stateSync", s.stateSnapshot())
+		}
+		return nil, errors.New(engine.SanitizeStageError("configuration", err))
+	}
+
+	ctx, cancel := context.WithTimeout(probeCtx, 75*time.Second)
+	defer cancel()
+
+	if len(tags) > 0 {
+		report := func(r engine.UrlTestBatchResult) {
+			if ctx.Err() != nil {
+				return
+			}
+			target := byTag[r.Tag]
+			if target == nil || target.ID <= 0 {
+				return
+			}
+			id := target.ID
+			if s.publishMeasurement(*target, r.LatencyMs, req.run, req.ProbeID, r.Error, settings) {
+				resMu.Lock()
+				results[id] = r.LatencyMs
+				resMu.Unlock()
+			}
+		}
+		run := func(part []string) error {
+			raw := cfgJson
+			if len(part) != len(tags) {
+				subset := make([]model.ProxyProfile, 0, len(part))
+				for _, tag := range part {
+					subset = append(subset, *byTag[tag])
+				}
+				var buildErr error
+				raw, _, buildErr = config.BuildBatchUrlTestConfigWithTopologyDetailed(subset, profiles, groups, settings)
+				if buildErr != nil {
+					return buildErr
+				}
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return s.engine.UrlTestBatch(ctx, raw, part, settings.UrlTestUrl, settings.UrlTestConcurrency, 5000, report)
+		}
+		err = runProbePartitions(ctx, tags, run, report)
+	}
+	if probeCtx.Err() != nil {
+		return nil, probeCtx.Err()
+	}
+	resMu.Lock()
+	hasResults := len(results) > 0
+	resMu.Unlock()
+	if hasResults {
+		_ = s.store.Flush()
+	}
+	if err != nil && ctx.Err() == nil {
+		return nil, errors.New(engine.SanitizeProbeError(err))
+	}
+	if s.engine.IsRunning() {
+		s.broadcast("event/stateSync", s.stateSnapshot())
+	}
+	return req.summary(eligible, results, errors.Is(ctx.Err(), context.DeadlineExceeded)), nil
+}
+
+// Split only failures raised before the first worker starts. Never repeat
+// completed network probes or extend the original cancellation deadline.
+func runProbePartitions(
+	ctx context.Context,
+	tags []string,
+	run func([]string) error,
+	report func(engine.UrlTestBatchResult),
+) error {
+	var probe func([]string) error
+	probe = func(part []string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := run(part)
+		var stage *engine.ProbeStageError
+		if err == nil || ctx.Err() != nil || !errors.As(err, &stage) {
+			return err
+		}
+		switch stage.Stage {
+		case "configuration", "core setup", "core startup":
+		default:
+			return err
+		}
+		if len(part) == 1 {
+			if len(tags) == 1 {
+				return err
+			}
+			report(engine.UrlTestBatchResult{Tag: part[0], Error: engine.SanitizeProbeError(err)})
+			return nil
+		}
+		mid := len(part) / 2
+		if err := probe(part[:mid]); err != nil {
+			return err
+		}
+		return probe(part[mid:])
+	}
+	return probe(tags)
+}

@@ -1,9 +1,11 @@
+import { commandError } from '@shared/rpc-errors'
+import { CoreOperations } from '@shared/operations'
 import { canMacHandoff, macNetworkAuthorized, type StateSnapshot, type DesktopUpdateState, type LoginItemState } from '@shared/types'
 import type { HacBoxBridge } from '../../desktop/src/preload'
 import { buildTrayState, type TrayMenuState } from '@shared/tray-state'
 import type { useAppStore } from '@/store/useAppStore'
-type Message = { method: string, params: unknown }
-type Environment = { test: boolean, network: boolean, updates: boolean, dataDir: string, appVersion: string }
+type Message = { method: string, params: unknown, sessionGeneration?: number }
+type Environment = { test: boolean, network: boolean, updates: boolean, dataDir: string, appVersion: string, sessionGeneration?:number, trial?:boolean }
 declare const __BARIUM_RUST_NETWORK__: boolean
 const network = __BARIUM_RUST_NETWORK__
 declare global {
@@ -18,7 +20,7 @@ declare global {
 const { core, event } = window.__TAURI__
 async function request<T>(command: string, params?: Record<string, unknown>): Promise<T> {
   try { return await core.invoke<T>(command, params) }
-  catch (e) { throw new Error(typeof e === 'string' ? e : '桌面操作失败') }
+  catch (e) { throw commandError(e) }
 }
 function channel<T>() {
   const handlers = new Set<(data: T) => void>()
@@ -61,17 +63,45 @@ let perform: (item: string) => Promise<void> = unsupported
 // The Go log stream belongs to the stdio connection. Preserve only the current
 // subscriber intent across a retry, even if the previous connection failed.
 let streamWanted = false
+let streamRevision = 0
 let streamPending = Promise.resolve()
-function rpc<T>(method: string, params?: unknown): Promise<T> {
-  const call = () => request<T>('desktop_rpc', { method, params: params ?? {} })
-  if (method !== 'logs/setStream') return call()
-  streamWanted = (params as { enabled?: unknown } | undefined)?.enabled === true
-  // Serialize subscribe/unsubscribe to avoid a late enable after leaving Logs.
+function serialStream<T>(call: () => Promise<T>) {
   const result = streamPending.then(call)
   streamPending = result.then(() => undefined, () => undefined)
   return result
 }
+let sessionGeneration = 0
+let connectedGeneration = 0
+let transportEpoch = 0
+const directRpc = async <T>(method: string, params?: unknown) => {
+  const epoch = transportEpoch
+  const result = await request<T>('desktop_rpc', { method, params: params ?? {} })
+  if (epoch !== transportEpoch) throw new Error('operation_outcome_unknown')
+  return result
+}
+const operations = new CoreOperations(directRpc)
+function rpc<T>(method: string, params?: unknown): Promise<T> {
+  const call = () => operations.run<T>(method, params)
+  if (method !== 'logs/setStream') return call()
+  streamWanted = (params as { enabled?: unknown } | undefined)?.enabled === true
+  // Serialize subscribe/unsubscribe to avoid a late enable after leaving Logs.
+  streamRevision++
+  return serialStream(call)
+}
 function onCore(message: Message) {
+  const generation = message.sessionGeneration
+  if (generation && Number.isSafeInteger(generation)) {
+    if (generation < sessionGeneration) return
+    sessionGeneration = generation
+    if (message.method === 'event/coreReconnected') {
+      if (generation <= connectedGeneration) return
+      connectedGeneration = generation
+    }
+  }
+  if (message.method === 'event/coreDisconnected' || message.method === 'event/coreReconnected') {
+    transportEpoch++
+    operations.detach()
+  }
   if (message.method === 'event/coreReconnected' && streamWanted) {
     void rpc('logs/setStream', { enabled: true }).catch(() => undefined)
   }
@@ -87,15 +117,34 @@ function macLoginItem(enabled?: boolean): Promise<LoginItemState> {
   return result
 }
 
+async function retryCore() {
+  const info = await request<{mode:'background'|'stdio';sessionGeneration:number}>('retry_core')
+  onCore({method:'event/coreReconnected',sessionGeneration:info.sessionGeneration,params:info})
+  return info
+}
+
+let committed: { version:string; epoch:number } | undefined
+let trialPending = false
+let checkCommit: (() => void) | undefined
+
 const api: HacBoxBridge = {
   isolatedToolHome: true,
   isMacLab: !network,
+  macCapabilities: network ? Object.freeze({
+    contract: 1, platform: 'darwin', product: 'Radium', handoff: true,
+    perApp: true, ruleSets: true, mcp: true, idleIp: true, loginItem: true
+  } as const) : undefined,
   macEdition: network ? 'release' : 'lab',
-  ...(network && { macHandoff: () => perform('handoff') }),
+  ...(network && { macOperations: operations, macHandoff: () => perform('handoff') }),
   macMcp: network ? action => native<string>('mcp-' + action) : undefined,
   rpc,
-  retryCore: () => request('retry_core'),
-  reconnectCore: async () => { await request('retry_core'); return { mode: 'stdio' } },
+  retryCore: async () => { await retryCore() },
+  reconnectCore: retryCore,
+  macTrialPending: () => trialPending,
+  macRendererReady: (version, epoch) => {
+    committed = {version,epoch}
+    checkCommit?.()
+  },
   getMeta: async () => {
     const { dataDir, appVersion } = await request<Environment>('environment')
     return { platform: 'darwin', arch: 'arm64', isDev: false, dataDir, appVersion }
@@ -212,6 +261,8 @@ async function bindMenu(store: typeof useAppStore, route: (item: string) => void
     app.status.lastError?.includes('core_restart_required') ||
     (app.status.state !== 'RUNNING' && app.status.state !== 'STOPPED')
 
+  const holdsWindow = (app: App) => !!(app.refreshProgress || app.ruleSetUpdating || app.coreWritePending || app.profileBatch)
+  const editing = () => !!document.querySelector('[role="dialog"], dialog[open], [data-lightweight-draft]')
   const busy = (app: App) => performing || blocked(app)
   const canCancel = (app: App) => network && !test && app.ready && !app.coreDisconnected && !!app.status &&
     !app.macServiceAction && app.updateState?.phase !== 'INSTALLING' && !app.status.macStopDeferred &&
@@ -237,10 +288,10 @@ async function bindMenu(store: typeof useAppStore, route: (item: string) => void
         session_key: JSON.stringify([status?.serverInstanceId, status?.connectedSinceMs, status?.mixedPort,
           settings?.selectedProfileId, settings?.mixedPort, settings?.tunMtu, settings?.tunStack,
           settings?.tunEnabled, settings?.systemProxyEnabled, status?.systemProxyWaiting]),
-        automatic: !!settings?.autoLightweight,
+        automatic: !!settings?.autoLightweight && !holdsWindow(app),
         core_only: settings?.lightweightMode === 'CORE',
         delay: Number.isInteger(settings?.lightweightDelaySec) ? Math.min(3600, Math.max(1, settings!.lightweightDelaySec || 60)) : 60,
-        handoff: !busy(app) && canMacHandoff(app),
+        handoff: !busy(app) && !holdsWindow(app) && canMacHandoff(app),
         recovery: !!warning?.recovery,
         unconfirmed: !!warning && !warning.recovery,
         authorized: macNetworkAuthorized(privilege),
@@ -287,7 +338,11 @@ async function bindMenu(store: typeof useAppStore, route: (item: string) => void
     if (busy(app)) return
     if (item === 'handoff') {
       if (!network || !canMacHandoff(app)) return
-      if (document.querySelector('[role="dialog"], dialog[open], [data-lightweight-draft]')) {
+      if (holdsWindow(app)) {
+        app.toast(text()('任务仍在进行，请稍后再退出界面。','工作仍在進行，請稍後再退出介面。','Wait for pending tasks to finish before closing the interface.'), 'info')
+        return
+      }
+      if (editing()) {
         app.toast(text()('请先完成或取消当前编辑，再退出界面。','請先完成或取消目前的編輯，再退出介面。','Finish or cancel editing before closing the interface.'), 'info')
         return
       }
@@ -367,12 +422,34 @@ async function bindMenu(store: typeof useAppStore, route: (item: string) => void
     await event.listen<number>('lab-idle', ({ payload }) => {
       const app = store.getState()
       const phase = app.updateState?.phase
-      if (busy(app) || !app.settings?.autoLightweight || app.profileBatch || app.macStateIssue ||
+      if (busy(app) || !app.settings?.autoLightweight || holdsWindow(app) || app.macStateIssue ||
           (phase && !['IDLE', 'FAILED', 'PAUSED', 'READY'].includes(phase)) ||
-          !document.body || document.querySelector('[role="dialog"], dialog[open], [data-lightweight-draft]')) return
+          !document.body || editing()) return
       const core = app.settings.lightweightMode === 'CORE' && app.status?.state === 'RUNNING'
       if (core && !canMacHandoff(app)) return
-      void request('idle_ready', { generation: payload, version, core }).catch(() => {})
+      const attempt = { generation: payload, version, core }
+      if (core) {
+        void request('idle_ready', attempt).catch(() => undefined)
+        return
+      }
+      // The native close operation pauses logs immediately before destroying
+      // the window. Queue it with subscriptions so a new listener cannot be
+      // switched off while a cancelled close is still in flight.
+      const revision = streamRevision
+      const transport = transportEpoch
+      void serialStream(async () => {
+        if (transport !== transportEpoch || revision !== streamRevision || version !== attempt.version ||
+            busy(store.getState()) || holdsWindow(store.getState()) || editing()) return
+        try {
+          await request('idle_ready', attempt)
+        } catch {
+          if (!streamWanted || transport !== transportEpoch || revision !== streamRevision) return
+          await directRpc('logs/setStream', { enabled: true })
+          if (streamWanted && transport === transportEpoch && revision === streamRevision) {
+            messages.send({method: 'event/logResumed', params: {}})
+          }
+        }
+      }).catch(() => { /* The reconnect handler owns the next stream. */ })
     })
     await event.listen('lab-reprobe', () => {
       if (binding && checked !== binding) { binding = ''; refreshListener(store.getState()) }
@@ -385,11 +462,17 @@ async function bindMenu(store: typeof useAppStore, route: (item: string) => void
     }
   })
   store.subscribe((next, prev) => {
+    // A latency batch cannot change membership. Ignore measurements not
+    // visible in the quick picker before projecting the large profile list.
+    if (next.probeChanges && next.probeChanges !== prev.probeChanges &&
+        !menu?.profiles.some(p => next.probeChanges?.has(p.id))) return
     if (next.settings !== prev.settings || next.status !== prev.status ||
       next.profiles !== prev.profiles || next.policyGroups !== prev.policyGroups ||
       next.runtimeGroups !== prev.runtimeGroups || next.macNetworkAction !== prev.macNetworkAction ||
       next.macServiceAction !== prev.macServiceAction || next.privilege !== prev.privilege ||
       next.connectionEpoch !== prev.connectionEpoch || next.macCommandId !== prev.macCommandId ||
+      next.coreWritePending !== prev.coreWritePending || !!next.refreshProgress !== !!prev.refreshProgress ||
+      next.ruleSetUpdating !== prev.ruleSetUpdating || !!next.profileBatch !== !!prev.profileBatch ||
       next.coreDisconnected !== prev.coreDisconnected || next.ready !== prev.ready ||
       next.updateState?.phase !== prev.updateState?.phase) publish()
   })
@@ -400,38 +483,53 @@ async function bindMenu(store: typeof useAppStore, route: (item: string) => void
 // React page to paint as well, so a blank or disconnected renderer cannot
 // cause the installer to discard the last known working bundle.
 function confirmOnRender(store: typeof useAppStore, appVersion: string) {
+  // The installer owns the outer 60 s rollback timer. A slow paint or a
+  // transient busy reply must not permanently unsubscribe a healthy renderer.
+  const deadline = Date.now() + 55_000
   let pending = false
+  let finished = false
+  let retries = 0
   function healthy() {
     const app = store.getState()
-    return app.ready && app.settings && app.privilege && !app.coreDisconnected && !app.macStateIssue &&
+    return committed?.version === appVersion && committed.epoch === app.connectionEpoch &&
+      app.ready && app.settings && app.privilege && !app.coreDisconnected && !app.macStateIssue &&
       app.status?.serverInstanceId && app.meta?.appVersion === appVersion &&
       app.updateState?.currentVersion === appVersion && typeof app.updateState.macAutomatic === 'boolean'
   }
+  function finish(error: boolean) {
+    finished = true
+    checkCommit = undefined
+    unsubscribe()
+    if (error) store.getState().toast('无法确认本次更新的启动状态。', 'error')
+  }
   function check() {
-    if (pending || !healthy()) return
+    if (finished || pending || !healthy()) return
+    if (Date.now() >= deadline) return finish(true)
     pending = true
-    let painted = false
-    let frames = 0
+    let painted: Element | null = null
     function frame() {
-      if (!healthy() || ++frames > 120) {
-        pending = false
-        return
-      }
+      if (!healthy()) { pending = false; return }
+      if (Date.now() >= deadline) return finish(true)
       const page = document.querySelector('main [data-page][data-core-ready="true"]')
-      const rendered = !!page?.textContent?.trim()
-      if (!rendered || !painted) {
-        painted = rendered
+      if (!page?.textContent?.trim() || !page.isConnected || !page.getClientRects().length || painted !== page) {
+        painted = page
         requestAnimationFrame(frame)
         return
       }
-      unsubscribe()
-      void request('update_ready').then(() => update('get').catch(() => undefined)).catch(() => {
-        store.getState().toast('无法确认本次更新的启动状态。', 'error')
+      void request('update_ready', { appVersion }).then(() => {
+        finish(false)
+        trialPending = false
+        messages.send({ method: 'event/updateVerified', params: {} })
+        void update('get').catch(() => undefined)
+      }, e => {
+        if ((e as Error).message !== 'mac_update_busy' || retries >= 6 || Date.now() >= deadline) return finish(true)
+        setTimeout(() => { pending = false; check() }, Math.min(200 * 2 ** retries++, 2500))
       })
     }
     requestAnimationFrame(frame)
   }
   const unsubscribe = store.subscribe(check)
+  checkCommit = check
   check()
 }
 
@@ -450,6 +548,8 @@ async function start() {
   // Reject a stale asset bundle before loading the renderer or initializing
   // any operation from saved preferences.
   if (env.network !== network) throw new Error('桌面组件版本不匹配')
+  trialPending = !!env.trial
+  sessionGeneration = Math.max(sessionGeneration, env.sessionGeneration ?? 0)
   updatesEnabled = network && env.updates === true && !env.test
   if (updatesEnabled) await event.listen<DesktopUpdateState>('lab-update', e => receiveUpdate(e.payload))
   startupStage = 'renderer'
@@ -466,7 +566,7 @@ async function start() {
   }
   startupStage = 'menu'
   await bindMenu(store, route, env.test)
-  if (updatesEnabled) confirmOnRender(store, env.appVersion)
+  if (updatesEnabled && env.trial !== false) confirmOnRender(store, env.appVersion)
   if (env.test) {
     const { smoke } = await import('./smoke')
     await smoke(store, route, network, stage => { startupStage = stage })

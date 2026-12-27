@@ -1,4 +1,4 @@
-import { appName, isRustNetworkLab } from '@/utils/identity'
+import { appName, isRadium } from '@/utils/identity'
 import React, { useEffect, useRef, useState } from 'react'
 import { PrismPageShell } from '@/prism/PrismLayout'
 import {
@@ -54,9 +54,9 @@ export const LocalDeveloperTools: React.FC<{ embedded?: boolean }> = ({ embedded
   const writing = useRef(false)
   const text = labels(language)
   const isolated = window.hacbox.isolatedToolHome === true
-  const privateDir = isRustNetworkLab ? 'Radium/Private' : 'Lab/Private'
+  const privateDir = isRadium ? 'Radium/Private' : 'Lab/Private'
   const toolPath = (tool: Tool) => isolated ? privateDir + tool.path.slice(1) : tool.path
-  const isolatedNotice = isRustNetworkLab ? text(
+  const isolatedNotice = isRadium ? text(
     '关联仅修改 Radium 私有目录，不会更改终端配置。可复制下方命令到当前终端，关闭该终端后失效。',
     '連結只修改 Radium 私有目錄，不會變更終端機設定。可複製下方指令至目前終端機，關閉後失效。',
     'Links affect only Radium’s private directory. Paste the command below in your terminal to use the proxy for that session.'
@@ -223,7 +223,7 @@ export const LocalDeveloperTools: React.FC<{ embedded?: boolean }> = ({ embedded
               'Linking edits your user-wide settings. They persist after you quit. After a port change, check for tools that need to be resynced.'
             )}
           </p>
-          {isRustNetworkLab && isolated && canLink && <>
+          {isRadium && isolated && canLink && <>
             <code className="block mt-2 text-xs hb-select-text break-all">{sessionCommand}</code>
             <PrismPillButton size="sm" onClick={async () => {
               try {

@@ -1,3 +1,4 @@
+import { GroupChangeDialog, reviewGroupChange, type GroupChange } from '@/components/GroupChangeDialog'
 import { ShareDialog, ConfigDialog } from '@/components/ShareDialog'
 import type { ShareTarget } from '@/utils/sharing'
 import React, { useState } from 'react'
@@ -53,6 +54,9 @@ export const ProfilesPage: React.FC = () => {
   const stopRefresh = useAppStore(s => s.stopRefresh)
   const refreshAllSubscriptions = useAppStore((s) => s.refreshAllSubscriptions)
   const saveGroup = useAppStore((s) => s.saveGroup)
+  const [pendingChange, setPendingChange] = useState<GroupChange | null>(null)
+  const undoGroup = useAppStore(s => s.undoKind === 'group' || s.undoKind === 'subscription')
+  const undoChange = useAppStore(s => s.undoChange)
   const deleteGroup = useAppStore((s) => s.deleteGroup)
   const importText = useAppStore((s) => s.importText)
   const activateGroup = useAppStore((s) => s.activateGroup)
@@ -119,6 +123,34 @@ export const ProfilesPage: React.FC = () => {
     setEditIntervalDraft(String(hr))
     setEditCustomUa(ua !== '' && !uaPresets.some((p) => p.value === ua))
     setEditingGroup(copy)
+  }
+
+  const submitGroupChange = async (base: ProxyGroup, draft?: ProxyGroup, review?: GroupChange, discardCustom = false) => {
+    if (savingGroup) return
+    setSavingGroup(true)
+    try {
+      if (draft) {
+        await saveGroup(draft, base, review && {revision: review.revision, discardCustom})
+        setEditingGroup(null)
+      } else if (review) {
+        await deleteGroup(base, review.revision)
+      }
+    } catch {
+      toast(t('未能保存更改。请核对最新配置和引用后重试。','未能儲存變更。請核對最新設定和引用後重試。','Could not save. Check the latest settings and references, then retry.'), 'error')
+    } finally {
+      setPendingChange(null)
+      setSavingGroup(false)
+    }
+  }
+  const reviewChange = (base: ProxyGroup, draft?: ProxyGroup) => {
+    const review = reviewGroupChange(base, draft)
+    if (!review) {
+      toast(t('配置已变化，请重新打开分组。','設定已變更，請重新開啟分組。','Settings changed. Reopen the group.'), 'error')
+    } else if (draft && !review.rules && !review.policies) {
+      void submitGroupChange(base, draft, review)
+    } else {
+      setPendingChange(review)
+    }
   }
 
   const openAddDialog = (mode: 'sub' | 'paste' | 'local' = 'sub') => {
@@ -264,6 +296,9 @@ export const ProfilesPage: React.FC = () => {
       stackActions
       actions={
         <div className="flex flex-wrap items-center justify-end gap-2">
+          {undoGroup && <PrismPillButton size="sm" onClick={() => void undoChange()}>
+            {t('撤销分组更改','復原分組變更','Undo group change')}
+          </PrismPillButton>}
           {window.hacbox.macShare && <PrismPillButton size="sm" glyph="Folder" onClick={()=>setConfigOpen(true)}>
             {t('完整配置','完整設定','Full configuration')}
           </PrismPillButton>}
@@ -498,7 +533,7 @@ export const ProfilesPage: React.FC = () => {
                           label: strings.delete,
                           glyph: 'Delete',
                           danger: true,
-                          onClick: () => void deleteGroup(g.id)
+                          onClick: () => reviewChange(g)
                         }
                       ]}
                     />
@@ -533,7 +568,7 @@ export const ProfilesPage: React.FC = () => {
                           {g.expireMs > 0 ? `${strings.expirePrefix}${formatRelativeDate(g.expireMs)}` : g.expiryReported ? t('服务商返回有效期 0','服務商回報有效期 0','Reported expiry 0') : t('有效期未知','有效期未知','Expiry unknown')}
                         </span>
                         <span className="shrink-0">
-                          {g.lastUpdatedMs > 0 ? `${strings.updatedPrefix}${formatRelativeDate(g.lastUpdatedMs)}` : ''}
+                          {g.sourcePending ? t('等待首次刷新 · 沿用原节点','等待首次重新整理 · 沿用原節點','Awaiting first refresh · previous nodes retained') : g.lastUpdatedMs > 0 ? `${strings.updatedPrefix}${formatRelativeDate(g.lastUpdatedMs)}` : ''}
                         </span>
                       </div>
                     </div>
@@ -774,7 +809,7 @@ export const ProfilesPage: React.FC = () => {
 
       {/* Edit Group Modal */}
       <PrismDialog
-        open={Boolean(editingGroup)}
+        open={Boolean(editingGroup) && !pendingChange}
         title={strings.editGroupTitle}
         onClose={() => !savingGroup && setEditingGroup(null)}
       >
@@ -792,16 +827,10 @@ export const ProfilesPage: React.FC = () => {
                   draft.autoUpdateIntervalHr = clampIntervalHr(editIntervalDraft, originalHours)
                 }
               }
-              setSavingGroup(true)
-              try {
-                await saveGroup(draft, base)
-                setEditingGroup(null)
-              } catch {
-                toast(isEn ? 'Unable to save. Reopen the group to check the latest settings.'
-                  : isZhTw ? '儲存失敗，請重新開啟分組並確認最新設定。'
-                    : '保存失败，请重新打开分组并确认最新设置。', 'error')
-              } finally {
-                setSavingGroup(false)
+              if (base.importMode === 'FULL_CONFIG' && draft.importMode === 'NODES_ONLY') {
+                reviewChange(base, draft)
+              } else {
+                await submitGroupChange(base, draft)
               }
             }}
           >
@@ -1000,6 +1029,9 @@ export const ProfilesPage: React.FC = () => {
           </form>
         )}
       </PrismDialog>
+      {pendingChange && <GroupChangeDialog change={pendingChange} busy={savingGroup}
+        onClose={() => !savingGroup && setPendingChange(null)}
+        onConfirm={(discard) => void submitGroupChange(pendingChange.base, pendingChange.draft, pendingChange, discard)} />}
       <OverridesDialog open={showOverrides} onClose={() => setShowOverrides(false)} />
       {share && <ShareDialog target={share} close={()=>setShare(null)} />}
       {configOpen && <ConfigDialog close={()=>setConfigOpen(false)} />}

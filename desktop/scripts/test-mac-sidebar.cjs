@@ -7,7 +7,7 @@ const vm = require('node:vm')
 const ts = require('typescript')
 
 const scripts = new Map()
-function desktop(edition = 'release', width = 1120, isRustNetworkLab = false) {
+function desktop(edition = 'release', width = 1120, isRadium = false) {
   const nodes = []
   const keys = []
   const window = { innerWidth: width, addEventListener: (name, fn) => { if (name === 'keydown') keys.push(fn) } }
@@ -27,9 +27,9 @@ function desktop(edition = 'release', width = 1120, isRustNetworkLab = false) {
     '@/assets/barium-lab.png': 'barium-lab.png',
     '@/assets/radium.png': 'radium.png',
     '@/utils/identity': {
-      isMacDesktop: edition !== 'win', isMacLab: edition === 'lab', isRustNetworkLab,
+      isMacDesktop: edition !== 'win', isMacLab: edition === 'lab', isRadium,
       macEdition: edition === 'win' ? undefined : edition,
-      appName: isRustNetworkLab ? 'Radium' : edition === 'lab' ? 'Barium Lab' : edition === 'win' ? 'HacBox' : 'Barium'
+      appName: isRadium ? 'Radium' : edition === 'lab' ? 'Barium Lab' : edition === 'win' ? 'HacBox' : 'Barium'
     },
     '@/prism/PrismLayout': { COMPACT_WINDOW_WIDTH: 780, usePrismViewport: () => ({ railCollapsed: window.innerWidth < 780 }) }
   }
@@ -44,7 +44,7 @@ function desktop(edition = 'release', width = 1120, isRustNetworkLab = false) {
     }
     const exports = {}
     scripts.get(file).runInNewContext({
-      exports, window, navigator: { language: 'zh-CN' }, require: id => modules[id] ?? symbols
+      exports, window, navigator: { language: 'zh-CN' }, require: id => id === '@shared/rpc-errors' ? require('./test-support/rpc-errors.cjs') : ['./probes', './session', './logFeed', './navigation', './egressCache', './egress', './appInventory', './updates'].includes(id) ? load('store/' + id.slice(2) + '.ts') : modules[id] ?? symbols
     })
     return exports
   }

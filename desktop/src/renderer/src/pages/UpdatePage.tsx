@@ -2,7 +2,7 @@ import { RadiumAnimatedIcon } from '@/components/RadiumAnimatedIcon'
 import { radiumNotes } from '@/utils/radiumNotes'
 import { macText, macUpdateActions, canPrepareMacUpdate, macUpdateResult } from '@/utils/macAccess'
 import { ReleaseNotesMarkdown } from '@/components/ReleaseNotesMarkdown'
-import { appName, isMacDesktop, isMacLab, isRustNetworkLab, macEdition, macFallbackVersion } from '@/utils/identity'
+import { appName, isMacDesktop, isMacLab, isRadium, macEdition, macFallbackVersion } from '@/utils/identity'
 import type { AppLanguage } from '@shared/types'
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { resolveStrings } from '@/i18n/strings'
@@ -670,7 +670,7 @@ function macUpdateMessage(code: string, t: ReturnType<typeof macText>) {
         '無法確認連線已關閉且網路已復原，已暫停安裝。請檢查網路狀態後重試。',
         'Installation paused. Radium could not confirm that connections closed and network settings were restored. Check the network status and retry.')
     case 'mac_update_busy':
-      if (isRustNetworkLab) return t('网络操作尚未完成或内核不可用，请稍后重试。', '網路操作尚未完成或核心無法使用，請稍後重試。',
+      if (isRadium) return t('网络操作尚未完成或内核不可用，请稍后重试。', '網路操作尚未完成或核心無法使用，請稍後重試。',
         'A network change is in progress or the core is unavailable. Try again shortly.')
       return t(`请先断开 ${appName}，等网络设置恢复后再安装。`, `請先中斷 ${appName} 連線，等網路設定復原後再安裝。`,
         `Disconnect ${appName} and wait for network settings to be restored before installing.`)
@@ -722,11 +722,13 @@ function MacSoftwareUpdate({ currentVersion, language, onCheck, palette }: {
   const checkedTime = checked && Number.isFinite(checked.getTime())
     ? [formatRelativeDate(state.checkedAtMs), [checked.getHours(), checked.getMinutes()].map(n => String(n).padStart(2, '0')).join(':')].join(' ')
     : ''
-  // A local installation can be ahead of the public release. Keep the
-  // changelog and its label together when falling back to bundled notes.
-  const notesRelease = radium && !hasUpdate && release?.latestVersion !== currentVersion ? undefined : release
+  // Two installers can share a public version. An equal or older feed must
+  // not overwrite the notes bundled with this particular installation.
+  const useLocalNotes = radium && !hasUpdate &&
+    (currentVersion === macFallbackVersion || release?.latestVersion !== currentVersion)
+  const notesRelease = useLocalNotes ? undefined : release
   const notes = radium ? radiumNotes(language, notesRelease?.releaseNotes, currentVersion) : release?.releaseNotes
-  const result = isRustNetworkLab && macUpdateResult(state.macResult, language)
+  const result = isRadium && macUpdateResult(state.macResult, language)
   const { download: canDownload, ready, pause: canPause, cancel: canCancel } = macUpdateActions(state)
   const asset = release?.installerAsset
   const total = state.totalBytes || asset?.size || 0
@@ -794,7 +796,7 @@ function MacSoftwareUpdate({ currentVersion, language, onCheck, palette }: {
             </div>
           </div>
         )}
-        {isRustNetworkLab && ready && connected && !busy && !error && (
+        {isRadium && ready && connected && !busy && !error && (
           <p className="text-center text-[13px] leading-relaxed text-[var(--hb-text-muted)]">
             {t('确认更新后，Radium 会自动断开所有代理连接，恢复系统网络设置并重启。',
               '確認更新後，Radium 會自動中斷所有代理連線、復原系統網路設定並重新啟動。',
@@ -822,7 +824,7 @@ function MacSoftwareUpdate({ currentVersion, language, onCheck, palette }: {
             )}
             {ready && (
               <PrismPillButton variant="primary" disabled={!canPrepare || installPending} onClick={() => void install()}>
-                {isRustNetworkLab ? t('更新并重启', '更新並重新啟動', 'Update and Restart') :
+                {isRadium ? t('更新并重启', '更新並重新啟動', 'Update and Restart') :
                   t('安装并重启', '安裝並重新啟動', 'Install and Restart')}
               </PrismPillButton>
             )}
@@ -983,7 +985,7 @@ export const UpdatePage: React.FC<{ embedded?: boolean }> = ({ embedded = false 
             variant="glass"
             value={updateTab}
             options={[
-              { value: 'app', label: isRustNetworkLab && updateState?.macAutomatic !== undefined
+              { value: 'app', label: isRadium && updateState?.macAutomatic !== undefined
                 ? macText(lang)('软件更新', '軟體更新', 'Software Update')
                 : isMacDesktop ? appName : isEn ? 'App Update' : '软件更新' },
               { value: 'core', label: macText(lang)('内核与规则', '核心與規則', 'Core & Rules') }

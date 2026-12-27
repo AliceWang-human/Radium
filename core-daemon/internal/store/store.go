@@ -43,20 +43,24 @@ type persistedData struct {
 }
 
 type Store struct {
-	probeRuns          map[int64]string
-	cleanup            map[int64]string
-	seal               *stateSeal
-	mu                 sync.RWMutex
-	staged             bool
-	configRevision     uint64
-	stageRevision      uint64 // immutable parent revision captured by PrepareSubscription
-	stageBase          *persistedData
-	replacing          bool            // full backup or cloud replacement, staged until commit
-	measurementSources map[int64]int64 // new profile ID -> prior local ID
-	checkRemovals      bool
-	filePath           string
-	data               persistedData
-	onMutate           func()
+	probeRuns           map[int64]string
+	cleanup             map[int64]string
+	seal                *stateSeal
+	mu                  sync.RWMutex
+	staged              bool
+	probeIndex          map[int64]int
+	probeRevision       uint64
+	profileTrafficDirty bool
+	configRevision      uint64
+	stageRevision       uint64 // immutable parent revision captured by PrepareSubscription
+	stageBase           *persistedData
+	replacing           bool            // full backup or cloud replacement, staged until commit
+	measurementSources  map[int64]int64 // new profile ID -> prior local ID
+	mergedProfiles      map[int64]int64 // staged many-to-one deduplication only
+	checkRemovals       bool
+	filePath            string
+	data                persistedData
+	onMutate            func()
 }
 
 type StoreSnapshot struct {
@@ -467,6 +471,7 @@ func (s *Store) normalizeLocked() {
 	}
 	if s.data.Settings.ProxyViewMode != "POLICY" && s.data.Settings.ProxyViewMode != "NODES" {
 		s.data.Settings.ProxyViewMode = "NODES"
+		s.data.Settings.ProxyViewModeChosen = false
 	}
 	if s.data.Version < 1 {
 		s.data.Version = 1
@@ -600,6 +605,9 @@ func (s *Store) PrepareSubscription() (*Store, func() error) {
 				profile.RxBytes = current.RxBytes
 			}
 		}
+		if err := view.reconcileMergedTraffic(&next, baseByID, live); err != nil {
+			return err
+		}
 		before := s.data
 		s.data = next
 		if view.replacing {
@@ -632,6 +640,14 @@ func (s *Store) StageCurrent(view *Store) bool {
 }
 
 func (s *Store) saveLocked() error {
+	if err := s.writeStateLocked(); err != nil {
+		return err
+	}
+	s.profileTrafficDirty = false
+	return nil
+}
+
+func (s *Store) writeStateLocked() error {
 	if s.staged {
 		return nil
 	}
@@ -880,7 +896,7 @@ func (s *Store) StageSubscriptionApproval(id int64, digest string) error {
 	return nil
 }
 
-func (s *Store) UpdateGroup(g model.ProxyGroup) (model.ProxyGroup, error) {
+func (s *Store) updateGroup(g model.ProxyGroup, discard bool) (model.ProxyGroup, error) {
 	g.EditRevision = ""
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -891,6 +907,9 @@ func (s *Store) UpdateGroup(g model.ProxyGroup) (model.ProxyGroup, error) {
 			if g.Type != prev.Type || g.SubscriptionUrl != prev.SubscriptionUrl || g.UserAgent != prev.UserAgent || g.ImportMode != prev.ImportMode {
 				delete(s.data.AcceptedSubscriptions, g.ID)
 			}
+			if g.SubscriptionUrl != prev.SubscriptionUrl && g.Type == model.GroupSubscription {
+				resetSourceMetadata(&g)
+			}
 			// Only a successful full import may replace the subscription's final target.
 			g.DefaultOutbound = prev.DefaultOutbound
 			downgradedFromFull := strings.EqualFold(prev.ImportMode, "FULL_CONFIG") &&
@@ -899,20 +918,7 @@ func (s *Store) UpdateGroup(g model.ProxyGroup) (model.ProxyGroup, error) {
 				g.ImportMode = "NODES_ONLY"
 				g.HostsJson = ""
 				g.DefaultOutbound = ""
-				nextPGs := make([]model.PolicyGroup, 0, len(s.data.PolicyGroups))
-				for _, pg := range s.data.PolicyGroups {
-					if pg.OriginGroupId != g.ID {
-						nextPGs = append(nextPGs, pg)
-					}
-				}
-				s.data.PolicyGroups = nextPGs
-				nextRules := make([]model.RoutingRule, 0, len(s.data.Rules))
-				for _, r := range s.data.Rules {
-					if r.OriginGroupId != g.ID {
-						nextRules = append(nextRules, r)
-					}
-				}
-				s.data.Rules = nextRules
+				s.suspendSubscriptionLocked(g.ID, discard)
 			}
 			s.data.Groups[i] = g
 			if err := s.commitLocked(prevData); err != nil {
@@ -1529,14 +1535,23 @@ func (s *Store) ClearGroupLatencies(groupID int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prev := clonePersistedData(s.data)
+	var cleared []int64
 	for i := range s.data.Profiles {
 		if groupID <= 0 || s.data.Profiles[i].GroupID == groupID {
 			s.data.Profiles[i].LatencyMs = -1
 			s.data.Profiles[i].Measurement = model.Measurement{}
-			delete(s.probeRuns, s.data.Profiles[i].ID)
+			cleared = append(cleared, s.data.Profiles[i].ID)
 		}
 	}
-	return s.saveOrRollbackLocked(prev)
+	if err := s.saveOrRollbackLocked(prev); err != nil {
+		return err
+	}
+	// The same lock guards RecordProbe. A failed save leaves both the old
+	// results and the previous run owners intact.
+	for _, id := range cleared {
+		delete(s.probeRuns, id)
+	}
+	return nil
 }
 
 func (s *Store) DeleteTimedOutProfiles(groupID int64, ids []int64, run string) (int, error) {
@@ -1900,6 +1915,9 @@ func (s *Store) DeduplicateProfiles(groupID int64) (int, map[int64]int64, bool, 
 	s.syncSelectedGroupToProfileLocked()
 	if err := s.commitRemovalLocked(prev); err != nil {
 		return 0, nil, false, err
+	}
+	if s.staged {
+		s.mergedProfiles = maps.Clone(remapped)
 	}
 	return len(removedSet), remapped, changedRuntime, nil
 }
@@ -2467,6 +2485,32 @@ func (s *Store) CustomRuleSets() []model.RuleSetEntry {
 	return append([]model.RuleSetEntry(nil), s.data.CustomRuleSets...)
 }
 
+// ReplaceCustomRuleSets commits a complete catalog in one transaction. Optional
+// revision matches the catalog and its routing dependencies at preparation time.
+func (s *Store) ReplaceCustomRuleSets(entries []model.RuleSetEntry, expected *uint64) error {
+	normalized := slices.Clone(entries)
+	known := make(map[string]bool, len(entries))
+	for i, entry := range normalized {
+		tag := strings.ToLower(strings.TrimSpace(entry.Tag))
+		if tag == "" || known[tag] {
+			return errors.New("invalid or duplicate rule-set tag")
+		}
+		normalized[i].Tag = tag
+		known[tag] = true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if expected != nil && s.configRevision != *expected {
+		return ErrStagedRevisionConflict
+	}
+	if slices.Equal(s.data.CustomRuleSets, normalized) {
+		return nil
+	}
+	prev := clonePersistedData(s.data)
+	s.data.CustomRuleSets = normalized
+	return s.commitLocked(prev)
+}
+
 func (s *Store) SaveCustomRuleSet(entry model.RuleSetEntry) (model.RuleSetEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2746,18 +2790,21 @@ func (s *Store) UpdatePolicyGroupSelection(groupTag, targetRef string) error {
 	return s.UpdatePolicyGroupSelectionForOrigin(groupTag, targetRef, -1)
 }
 
-func (s *Store) UpdatePolicyGroupSelectionForOrigin(groupTag, targetRef string, originGroupId int64) error {
-	return s.writePolicySelection(groupTag, targetRef, originGroupId, false, nil)
+func (s *Store) UpdatePolicyGroupSelectionForOrigin(groupTag, targetRef string, originGroupId int64, expected ...uint64) error {
+	return s.writePolicySelection(groupTag, targetRef, originGroupId, false, nil, expected...)
 }
 
 // A rejected live switch must restore the origin of a selection as well as its value.
-func (s *Store) RestorePolicySelection(group model.PolicyGroup, prior *model.AppSettings) error {
-	return s.writePolicySelection(group.Tag, group.Selected, group.OriginGroupId, group.SelectedByDefault, prior)
+func (s *Store) RestorePolicySelection(group model.PolicyGroup, prior *model.AppSettings, expected ...uint64) error {
+	return s.writePolicySelection(group.Tag, group.Selected, group.OriginGroupId, group.SelectedByDefault, prior, expected...)
 }
 
-func (s *Store) writePolicySelection(groupTag, targetRef string, originGroupId int64, fromDefault bool, prior *model.AppSettings) error {
+func (s *Store) writePolicySelection(groupTag, targetRef string, originGroupId int64, fromDefault bool, prior *model.AppSettings, expected ...uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(expected) > 0 && s.configRevision != expected[0] {
+		return ErrStagedRevisionConflict
+	}
 	for i := range s.data.PolicyGroups {
 		if s.data.PolicyGroups[i].Tag == groupTag && (originGroupId < 0 || s.data.PolicyGroups[i].OriginGroupId == originGroupId) {
 			prev := clonePersistedData(s.data)
@@ -2781,7 +2828,17 @@ func (s *Store) writePolicySelection(groupTag, targetRef string, originGroupId i
 			return s.commitLocked(prev)
 		}
 	}
+	if len(expected) > 0 {
+		return ErrStagedRevisionConflict
+	}
 	return nil
+}
+
+// ConfigRevision does not advance for traffic and probe samples.
+func (s *Store) ConfigRevision() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.configRevision
 }
 
 // SelectProfileAndPolicySelection atomically persists the active node selection together with
@@ -2789,10 +2846,13 @@ func (s *Store) writePolicySelection(groupTag, targetRef string, originGroupId i
 func (s *Store) SelectProfileAndPolicySelection(
 	profileID, groupID int64,
 	groupTag, targetRef string,
-	originGroupID int64,
+	originGroupID int64, expected ...uint64,
 ) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(expected) > 0 && s.configRevision != expected[0] {
+		return ErrStagedRevisionConflict
+	}
 	prev := clonePersistedData(s.data)
 	s.data.Settings.SelectedProfileId = profileID
 	s.data.Settings.SelectedGroupId = groupID
@@ -2801,12 +2861,18 @@ func (s *Store) SelectProfileAndPolicySelection(
 	}
 	s.data.Settings.LastProfileByGroup[groupID] = profileID
 	if groupTag != "" && targetRef != "" {
+		found := false
 		for i := range s.data.PolicyGroups {
 			if s.data.PolicyGroups[i].Tag == groupTag && (originGroupID < 0 || s.data.PolicyGroups[i].OriginGroupId == originGroupID) {
 				s.data.PolicyGroups[i].Selected = targetRef
 				s.data.PolicyGroups[i].SelectedByDefault = false
+				found = true
 				break
 			}
+		}
+		if !found && len(expected) > 0 {
+			s.data = prev
+			return ErrStagedRevisionConflict
 		}
 	}
 	return s.commitLocked(prev)

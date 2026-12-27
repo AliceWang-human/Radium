@@ -3,12 +3,14 @@ import type { AppLanguage } from '@shared/types'
 import { resolveStrings } from '@/i18n/strings'
 import { PrismDialog, PrismPillButton } from '@/prism/PrismKit'
 import type { SubscriptionRefreshReport, SubscriptionReview } from '@/store/useAppStore'
-import { macStateError, macText } from '@/utils/macAccess'
+import { macStateError, macText, problemText } from '@/utils/macAccess'
 
 // Network and parser errors may embed the URL, credentials or raw source.
 export function subscriptionFailure(err: unknown, action: 'import' | 'refresh', language?: AppLanguage) {
   const t = macText(language)
   const message = String(err)
+  const known = problemText(message, language)
+  if (known) return known
   const stateError = macStateError(message, language)
   if (stateError) return stateError
   if (message.includes('subscription_policy_conflict')) return t('策略组与本地组重名，请重命名本地组后重试。', '策略群組與本機群組同名，請重新命名後重試。', 'Rename the conflicting local policy group and retry.')

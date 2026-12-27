@@ -82,19 +82,7 @@ pub fn consent(app: &AppHandle, root: &std::path::Path) -> Result<bool, String> 
     Ok(true)
 }
 
-pub fn notify_connected(app: &AppHandle) {
-    let desktop = app.state::<Desktop>();
-    let background = desktop
-        .session
-        .lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(Session::background);
-    let _=app.emit_to("main","lab-core",json!({"method":"event/coreReconnected","params":{"mode":if background {"background"}else{"stdio"}}}));
-}
-
-// Restart transport only. Never replay a failed mutation, grant, Start or
-// last-known takeover. Stale proxy recovery belongs to the signed Go driver.
+// Only a current, published session may announce a new connection.
 pub fn lost(app: AppHandle) {
     thread::spawn(move || {
         for delay in [700, 1600, 4000] {
@@ -107,7 +95,7 @@ pub fn lost(app: AppHandle) {
                 return;
             }
             if d.connect(&app).is_ok() {
-                notify_connected(&app);
+                let _ = d.notify_connected(&app);
                 native::show(&app);
                 return;
             }
@@ -176,18 +164,21 @@ pub fn handoff_if(app: &AppHandle, current: impl Fn() -> bool) -> Reply {
     if d.test || d.closing.swap(true, Ordering::AcqRel) {
         return Err("无法交接".into());
     }
-    let mut slot = d.session.lock().unwrap();
-    if let Err(err) = slot
-        .as_mut()
-        .ok_or_else(|| "实验核心未连接".to_string())
-        .and_then(|s| s.handoff_if(current))
-    {
+    let step = || -> Result<(), String> {
+        let mut owner = d.session.acquire()?;
+        owner
+            .live
+            .as_mut()
+            .ok_or("实验核心未连接")?
+            .handoff_if(current)?;
+        drop(owner.live.take());
+        Ok(())
+    };
+    if let Err(err) = step() {
         d.closing.store(false, Ordering::Release);
         return Err(err);
     }
     d.vault.clear();
-    drop(slot.take());
-    drop(slot);
     d.exit_ready.store(true, Ordering::Release);
     app.exit(0);
     Ok(Value::Null)
@@ -225,13 +216,13 @@ fn begin_shutdown(app: &AppHandle, source: ExitSource) -> bool {
             // If the background socket dropped, reconnect to the authenticated
             // owner before attempting to stop it. Never signal a PID from disk.
             if d.client().is_ok_and(|c| c.closed()) {
-                d.connect(&host)?;
+                d.connect_inner(&host, true)?;
             }
-            let mut slot = d.session.lock().unwrap();
-            if let Some(s) = slot.as_mut() {
+            let mut owner = d.session.acquire()?;
+            if let Some(s) = owner.live.as_mut() {
                 s.shutdown()?;
             }
-            drop(slot.take());
+            drop(owner.live.take());
             Ok(())
         };
         let ok = close().is_ok();

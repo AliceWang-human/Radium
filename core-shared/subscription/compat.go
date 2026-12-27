@@ -208,6 +208,7 @@ func TransportHeaders(raw any) (string, map[string][]string) {
 func ValidationReason(message string) string {
 	lower := strings.ToLower(message)
 	for _, item := range []struct{ key, label string }{
+		{"unsupported flow", "VLESS flow"}, {"vless flow", "VLESS flow"},
 		{"packet encoding", "packet encoding"},
 		{"packet_encoding", "packet encoding"},
 		{"plugin", "plugin settings"},

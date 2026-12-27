@@ -24,9 +24,11 @@ func groupEditRevision(instance string, g model.ProxyGroup) string {
 }
 
 type groupEdit struct {
-	ID           int64                      `json:"id"`
-	BaseRevision string                     `json:"baseRevision"`
-	Changes      map[string]json.RawMessage `json:"changes"`
+	ID            int64                      `json:"id"`
+	BaseRevision  string                     `json:"baseRevision"`
+	DiscardCustom bool                       `json:"discardCustom"`
+	Revision      *uint64                    `json:"revision"`
+	Changes       map[string]json.RawMessage `json:"changes"`
 }
 
 var errInvalidGroupEdit = errors.New("invalid group edit")
@@ -87,8 +89,10 @@ func (s *Server) saveGroup(method string, params json.RawMessage) (any, error) {
 	}
 
 	var resetID int64
-	err := s.applyStagedRuntimeMutation("group save", func(view *store.Store) (bool, error) {
-		resetID = 0
+	var undo *store.Undo
+	s.opMu.Lock()
+	err := s.applyStagedRuntimeMutationLocked("group save", func(view *store.Store) (bool, error) {
+		resetID, undo = 0, nil
 		old, found := view.GetGroup(edit.ID)
 		if edit.ID > 0 && !found {
 			return false, errors.New("group no longer exists")
@@ -125,8 +129,21 @@ func (s *Server) saveGroup(method string, params json.RawMessage) (any, error) {
 			_, err := view.CreateGroup(next)
 			return false, err
 		}
-		if _, err := view.UpdateGroup(next); err != nil {
+		if edit.Revision != nil && view.StageRevision() != *edit.Revision {
+			return false, store.ErrStagedRevisionConflict
+		}
+		if edit.DiscardCustom {
+			if edit.Revision == nil || method != "group/edit" {
+				return false, errInvalidGroupEdit
+			}
+			if _, err := view.DiscardGroupRouting(next, *edit.Revision); err != nil {
+				return false, err
+			}
+		} else if _, err := view.UpdateGroup(next); err != nil {
 			return false, err
+		}
+		if next.SubscriptionUrl != old.SubscriptionUrl || edit.DiscardCustom {
+			undo = view.UndoFor("subscription")
 		}
 		if next.AutoUpdate {
 			resetID = next.ID
@@ -134,6 +151,10 @@ func (s *Server) saveGroup(method string, params json.RawMessage) (any, error) {
 		return old.RoutingProfileID != next.RoutingProfileID ||
 			!strings.EqualFold(old.ImportMode, next.ImportMode), nil
 	})
+	if err == nil && undo != nil {
+		s.undo = undo
+	}
+	s.opMu.Unlock()
 	if err != nil {
 		return nil, err
 	}

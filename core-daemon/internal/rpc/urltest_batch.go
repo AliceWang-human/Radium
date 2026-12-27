@@ -125,7 +125,12 @@ func (s *Server) prepareURLTest(parent context.Context, req urlTestRequest) func
 			return nil, parent.Err()
 		}
 		if ctx.Err() != nil {
-			return map[string]any{"cancelled": true}, nil
+			result, err = map[string]any{"cancelled": true, "run": req.run}, nil
+		}
+		if summary, ok := result.(map[string]any); ok && err == nil {
+			summary["deltas"] = s.store.ProbeDeltas(req.run)
+			summary["probeId"] = req.ProbeID
+			summary["instance"] = s.instanceID
 		}
 		return result, err
 	}

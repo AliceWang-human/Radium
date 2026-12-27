@@ -1,0 +1,42 @@
+{
+  "id": "clash-rules-action",
+  "module": "github.com/sagernet/sing-box",
+  "version": "v1.14.6",
+  "file": "experimental/clashapi/rules.go",
+  "darwinOnly": false,
+  "purpose": "将分流目标显示为用户可识别的名称",
+  "regression": "TestClashNameRoundTrip",
+  "removeWhen": "上游可在规则列表显示代理名称",
+  "edits": [
+    {
+      "before": "\"github.com/sagernet/sing-box/adapter\"",
+      "after": "",
+      "count": 1
+    },
+    {
+      "before": "router adapter.Router",
+      "after": "server *Server",
+      "count": 2
+    },
+    {
+      "before": "getRules(router)",
+      "after": "getRules(server)",
+      "count": 1
+    },
+    {
+      "before": "router.Rules()",
+      "after": "server.router.Rules()",
+      "count": 1
+    },
+    {
+      "before": "rule.Action().String()",
+      "after": "controller.DisplayRuleAction(server.ctx, rule.Action().String())",
+      "count": 1
+    },
+    {
+      "before": "import (",
+      "after": "import (\n\t\"github.com/hacrubin/hacbox/core-shared/controller\"",
+      "count": 1
+    }
+  ]
+}

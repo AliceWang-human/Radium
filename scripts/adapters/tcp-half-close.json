@@ -1,0 +1,47 @@
+{
+  "id": "tcp-half-close",
+  "module": "github.com/sagernet/sing-box",
+  "version": "v1.14.6",
+  "file": "route/conn.go",
+  "darwinOnly": true,
+  "purpose": "转发时区分半关闭和阻塞写入",
+  "regression": "TestMacTCPHalfCloseProgress",
+  "removeWhen": "上游可在 FIN 后继续传输响应并回收阻塞写入",
+  "edits": [
+    {
+      "before": "var done atomic.Bool\n\tif closed, _ := m.kickWriteHandshake",
+      "after": "done := newBariumTCP(conn, remoteConn)\n if closed, _ := m.kickWriteHandshake",
+      "count": 1
+    },
+    {
+      "before": "done *atomic.Bool, onClose N.CloseHandlerFunc) {\n\t_, err := bufio.CopyWithIncreateBuffer(destination,",
+      "after": "done *bariumTCP, onClose N.CloseHandlerFunc) {\n _, err := bufio.CopyWithIncreateBuffer(done.writer(destination, direction),",
+      "count": 1
+    },
+    {
+      "before": "done *atomic.Bool, onClose N.CloseHandlerFunc) {\n\tif err != nil {",
+      "after": "done *bariumTCP, onClose N.CloseHandlerFunc) {\n if err==nil { done.halfClose() }\n if err != nil {",
+      "count": 1
+    },
+    {
+      "before": "if done.Swap(true) {\n\t\tif onClose != nil {",
+      "after": "if done.Swap(true) {\n done.stop()\n if onClose != nil {",
+      "count": 1
+    },
+    {
+      "before": "done *atomic.Bool, onClose N.CloseHandlerFunc) (bool, bool)",
+      "after": "done *bariumTCP, onClose N.CloseHandlerFunc) (bool, bool)",
+      "count": 1
+    },
+    {
+      "before": "_, err = destinationWriter.Write(payload.Bytes())",
+      "after": "_, err = done.writer(destinationWriter,direction).Write(payload.Bytes())",
+      "count": 1
+    },
+    {
+      "before": "if !done.Swap(true) {\n\t\tif onClose != nil {\n\t\t\tonClose(err)\n\t\t}\n\t}\n\tcommon.Close(source, destination)\n\tif !direction {",
+      "after": "done.stop()\nif !done.Swap(true) {\n\t\tif onClose != nil {\n\t\t\tonClose(err)\n\t\t}\n\t}\n\tcommon.Close(source, destination)\n\tif !direction {",
+      "count": 1
+    }
+  ]
+}

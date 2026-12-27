@@ -1,0 +1,32 @@
+{
+  "id": "clash-connections",
+  "module": "github.com/sagernet/sing-box",
+  "version": "v1.14.6",
+  "file": "experimental/clashapi/connections.go",
+  "darwinOnly": false,
+  "purpose": "连接链使用相同显示名",
+  "regression": "TestClashNameRoundTrip",
+  "removeWhen": "上游链路接口支持出站名称映射",
+  "edits": [
+    {
+      "before": "func connectionsSnapshot(trafficManager",
+      "after": "func connectionsSnapshot(ctx context.Context, trafficManager",
+      "count": 1
+    },
+    {
+      "before": "connectionsSnapshot(trafficManager)",
+      "after": "connectionsSnapshot(ctx, trafficManager)",
+      "count": 2
+    },
+    {
+      "before": "return connectionObject(*metadata)",
+      "after": "item := connectionObject(*metadata)\n\t\t\titem.Chain = controller.DisplayNames(ctx, item.Chain)\n\t\t\treturn item",
+      "count": 1
+    },
+    {
+      "before": "import (",
+      "after": "import (\n\t\"github.com/hacrubin/hacbox/core-shared/controller\"",
+      "count": 1
+    }
+  ]
+}

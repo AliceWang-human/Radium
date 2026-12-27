@@ -112,6 +112,7 @@ function fixture(mac = true, language = 'EN') {
   const window = { hacbox: client }
   const tools = load('components/LocalDeveloperTools', mocks, window)
   mocks['@/components/LocalDeveloperTools'] = tools
+  mocks['@/utils/macAccess'] = load('utils/macAccess.ts', mocks, window)
   const app = load('pages/AppProxyPage', mocks, window)
   mocks['@/pages/AppProxyPage'] = app
   const render = (component = tools.LocalDeveloperTools) => {
@@ -571,8 +572,13 @@ test('Mac navigation bypasses the process scanner, keeps domain routing and loca
   for (const mac of [true, false]) {
     const f = fixture(mac)
     f.render(f.app.AppProxyPage)
-    assert.equal(f.controls[0].type, mac ? f.tools.LocalDeveloperTools : 'PerAppScopeView')
-    if (!mac) assert.equal(f.controls[0].props.scope, 'tun')
+    if (mac) {
+      assert.equal(f.controls[0].props.role, 'status')
+      assert.equal(f.controls.some(row => row.type === f.tools.LocalDeveloperTools),false)
+    } else {
+      assert.equal(f.controls[0].type, 'PerAppScopeView')
+      assert.equal(f.controls[0].props.scope, 'tun')
+    }
     f.mocks['@/utils/macAccess'] = load('utils/macAccess.ts', f.mocks, f.window)
     f.render(load('pages/ToolsPage', f.mocks, f.window).ToolsPage)
     f.get('PrismSplitWorkspace').master(true)

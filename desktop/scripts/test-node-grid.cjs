@@ -86,7 +86,7 @@ async function run() {
   assert.ok(await js('cards().length < 120'), 'Off-screen cards were mounted')
   await js('page().scrollTop = page().scrollHeight / 2')
   await until("!!named('Example 303')", 'Jumping over the preload margin left a blank viewport')
-  await js("named('Example 303').closest('.hb-card').querySelector('button').focus()")
+  await js("named('Example 303').closest('.hb-card').querySelector('[data-node-menu]').focus()")
   await js('page().scrollTop = 0')
   await until("!named('Example 330')", 'Off-screen rows were not released')
   assert.ok(await js("document.activeElement.closest('.hb-card')?.textContent.includes('Example 303')"))

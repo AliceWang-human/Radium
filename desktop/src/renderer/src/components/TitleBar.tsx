@@ -3,7 +3,7 @@ import { resolveStrings } from '@/i18n/strings'
 import { HacIcon } from '@/prism/HacIcon'
 import { PrismTopIconButton } from '@/prism/PrismKit'
 import { useAppStore } from '@/store/useAppStore'
-import { isMacDesktop, isRustNetworkLab } from '@/utils/identity'
+import { isMacDesktop, isRadium } from '@/utils/identity'
 
 // Borderless Prism Header aligned with PrismPageShell maxWidth, plus Sidebar reveal control when hidden
 export const TitleBar: React.FC<{
@@ -33,7 +33,7 @@ export const TitleBar: React.FC<{
 
   return (
     <header
-      data-tauri-drag-region={isRustNetworkLab ? 'deep' : undefined}
+      data-tauri-drag-region={isRadium ? 'deep' : undefined}
       className={`hb-drag h-[58px] shrink-0 flex items-center relative ${isMac ? 'pb-[6px]' : 'pt-1'}`}
       style={{
         // Keep the title and actions on the native traffic lights' 26px centreline.
@@ -73,7 +73,7 @@ export const TitleBar: React.FC<{
           </div>
         </div>
 
-        {actions && <div data-tauri-drag-region={isRustNetworkLab ? 'false' : undefined} className="hb-title-actions hb-no-drag flex items-center gap-2 shrink-0">{actions}</div>}
+        {actions && <div data-tauri-drag-region={isRadium ? 'false' : undefined} className="hb-title-actions hb-no-drag flex items-center gap-2 shrink-0">{actions}</div>}
       </div>
 
       {!isMac && (

@@ -129,7 +129,8 @@ func TestBackgroundHandoff(t *testing.T) {
 		denyRestore.Store(true)
 		rejected := call(resumed, "core/exitBackground", "", -32000)
 		denyRestore.Store(false)
-		if !strings.HasPrefix(rejected.Error.Message, macRestoreFailed) {
+		if rejected.Error.Message != strings.TrimSuffix(macRestoreFailed, ": ") ||
+			rejected.Error.Data == nil || rejected.Error.Data.Code != rejected.Error.Message {
 			t.Fatalf("unexpected exit failure: %v", rejected.Error)
 		}
 		if current, err := os.ReadFile(endpoint); err != nil || string(current) != string(raw) {

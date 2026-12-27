@@ -1,0 +1,104 @@
+[
+  {
+    "legacy": "local_port_busy:17891",
+    "data": {
+      "code": "local_port_busy",
+      "certainty": "unapplied",
+      "retryable": false,
+      "port": 17891
+    }
+  },
+  {
+    "legacy": "controller_port_busy:clash:9090",
+    "data": {
+      "code": "controller_port_busy",
+      "certainty": "unapplied",
+      "retryable": false,
+      "controller": "clash",
+      "port": 9090
+    }
+  },
+  {
+    "legacy": "controller_port_busy:native:9091",
+    "data": {
+      "code": "controller_port_busy",
+      "certainty": "unapplied",
+      "retryable": false,
+      "controller": "native",
+      "port": 9091
+    }
+  },
+  {
+    "legacy": "controller_host_unavailable:native:unavailable",
+    "data": {
+      "code": "controller_host_unavailable",
+      "certainty": "unapplied",
+      "retryable": false,
+      "controller": "native"
+    }
+  },
+  {
+    "legacy": "mac_proxy_restore_failed",
+    "data": {
+      "code": "mac_proxy_restore_failed",
+      "certainty": "unknown",
+      "retryable": false
+    }
+  },
+  {
+    "legacy": "sync_remote_written_local_pending",
+    "data": {
+      "code": "sync_remote_written_local_pending",
+      "certainty": "applied",
+      "retryable": false
+    }
+  },
+  {
+    "legacy": "operation_outcome_unknown",
+    "data": {
+      "code": "operation_outcome_unknown",
+      "certainty": "unknown",
+      "retryable": false
+    }
+  },
+  {
+    "legacy": "policy_selection_reconcile_required",
+    "data": {
+      "code": "policy_selection_reconcile_required",
+      "certainty": "unknown",
+      "retryable": false
+    }
+  },
+  {
+    "legacy": "subscription_timeout",
+    "data": {
+      "code": "subscription_timeout",
+      "certainty": "unapplied",
+      "retryable": true
+    }
+  },
+  {
+    "legacy": "import_json_invalid",
+    "data": {
+      "code": "import_json_invalid",
+      "certainty": "unapplied",
+      "retryable": false
+    }
+  },
+  {
+    "legacy": "import_wireguard_incomplete",
+    "data": {
+      "code": "import_wireguard_incomplete",
+      "certainty": "unapplied",
+      "retryable": false
+    }
+  },
+  {
+    "legacy": "operation_failed",
+    "data": {
+      "code": "operation_failed",
+      "certainty": "unknown",
+      "retryable": false
+    }
+  }
+]

@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -11,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/hacrubin/hacbox/core-daemon/internal/model"
+	"github.com/hacrubin/hacbox/core-daemon/internal/operation"
+	"github.com/hacrubin/hacbox/core-daemon/internal/parser"
 	"github.com/hacrubin/hacbox/core-shared/subscription"
 )
 
@@ -83,6 +86,10 @@ func subscriptionReply(result any, err error) (any, error) {
 	if errors.As(err, &review) {
 		return map[string]any{"warnings": review.warnings, "blocked": review.blocked, "needsConfirmation": !review.blocked, "previewId": review.previewID}, nil
 	}
+	var issue parser.ImportIssue
+	if errors.As(err, &issue) {
+		return nil, issue
+	}
 	// The underlying errors can include a full subscription URL or server
 	// response. Only fixed labels may be shown or logged by the desktop.
 	if errors.Is(err, errAlreadyRefreshing) {
@@ -149,7 +156,7 @@ func failedRefresh(id int64, err error) refreshGroupResult {
 	return result
 }
 
-func (s *Server) refreshSubscriptions(raw json.RawMessage) (any, error) {
+func (s *Server) refreshSubscriptions(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		GroupIDs []int64 `json:"groupIds"`
 	}
@@ -165,11 +172,26 @@ func (s *Server) refreshSubscriptions(raw json.RawMessage) (any, error) {
 	}
 	results := make([]refreshGroupResult, 0)
 	updatedGroups, totalNodes := 0, 0
-	for _, group := range s.store.Groups() {
+	groups := s.store.Groups()
+	total := len(selected)
+	if p.GroupIDs == nil {
+		for _, g := range groups {
+			if g.Type == model.GroupSubscription {
+				total++
+			}
+		}
+	}
+	ticket := operation.From(ctx)
+	for _, group := range groups {
 		if group.Type != model.GroupSubscription || p.GroupIDs != nil && !selected[group.ID] {
 			continue
 		}
 		delete(selected, group.ID)
+		if !ticket.Progress(len(results), total) {
+			results = append(results, refreshGroupResult{GroupID: group.ID, Status: "skipped", ReasonCode: "cancelled", Reason: "已按要求停止刷新"})
+			continue
+		}
+		group.EditRevision = groupEditRevision(s.instanceID, group)
 		if strings.TrimSpace(group.SubscriptionUrl) == "" {
 			results = append(results, refreshGroupResult{GroupID: group.ID, Status: "skipped", ReasonCode: "missingURL", Reason: "未设置订阅地址"})
 			continue
@@ -194,5 +216,6 @@ func (s *Server) refreshSubscriptions(raw json.RawMessage) (any, error) {
 			delete(selected, id)
 		}
 	}
+	ticket.Progress(len(results), total)
 	return map[string]any{"updatedGroups": updatedGroups, "totalNodes": totalNodes, "results": results, "state": s.stateSnapshot()}, nil
 }

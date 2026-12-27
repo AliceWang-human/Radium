@@ -1,0 +1,17 @@
+{
+  "id": "clash-rules-router",
+  "module": "github.com/sagernet/sing-box",
+  "version": "v1.14.6",
+  "file": "experimental/clashapi/server.go",
+  "darwinOnly": false,
+  "purpose": "给规则列表传递当前请求的名称映射",
+  "regression": "TestClashNameRoundTrip",
+  "removeWhen": "上游允许规则列表读取请求上下文",
+  "edits": [
+    {
+      "before": "ruleRouter(s.router)",
+      "after": "ruleRouter(s)",
+      "count": 1
+    }
+  ]
+}

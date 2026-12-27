@@ -10,14 +10,16 @@ config="$crate/tauri.network.conf.json"
 features=network
 version="$(plutil -extract version raw "$config")"
 build_number=3
+check_flags=(--check)
 case "${1:-}" in
   '') [[ "$#" == 0 ]] ;;
-  --updater) [[ "$#" == 1 ]]; features=updater; build_number=32 ;;
+  --updater) [[ "$#" == 1 ]]; features=updater; build_number="$(plutil -extract bundle.macOS.bundleVersion raw "$config")" ;;
   --qa-updater)
-    [[ "$#" == 2 && "$2" =~ ^1\.0\.[05678]$ && "${BARIUM_QA_FEED_SHA256:-}" =~ ^[0-9a-f]{64}(,[0-9a-f]{64})*$ ]]
-    features=qa-updater; version="$2"; build_number="$2" ;;
+    [[ "$#" == 2 && "${BARIUM_QA_FEED_SHA256:-}" =~ ^[0-9a-f]{64}(,[0-9a-f]{64})*$ ]]
+    features=qa-updater; version="$2"; build_number="$2"; check_flags+=("--qa-version=$2") ;;
   *) exit 1 ;;
 esac
+node scripts/radium-release.mjs "${check_flags[@]}" --channel="$features"
 name="$(plutil -extract productName raw "$config")"
 identifier="$(plutil -extract identifier raw "$config")"
 [[ "$name" == Radium && "$identifier" == io.github.beargrandfather.boreallab.rust.network ]]

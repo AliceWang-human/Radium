@@ -53,7 +53,7 @@ const api = {
   rpc: <T = unknown>(method: string, params?: unknown): Promise<T> =>
     ipcRenderer.invoke('hacbox:rpc', { method, params }),
 
-  reconnectCore: (): Promise<{ mode: 'service' | 'stdio' }> =>
+  reconnectCore: (): Promise<{ mode: 'service' | 'stdio' | 'background'; sessionGeneration?: number }> =>
     ipcRenderer.invoke('hacbox:core:reconnect'),
 
   retryCore: (): Promise<void> => ipcRenderer.invoke('hacbox:core:retry'),
@@ -153,6 +153,20 @@ const api = {
 contextBridge.exposeInMainWorld('hacbox', api)
 
 export type HacBoxBridge = typeof api & {
+  readonly macCapabilities?: Readonly<{
+    contract: 1
+    platform: 'darwin'
+    product: 'Radium'
+    handoff: boolean
+    perApp: boolean
+    ruleSets: boolean
+    mcp: boolean
+    idleIp: boolean
+    loginItem: boolean
+  }>
+  macTrialPending?: () => boolean
+  macRendererReady?: (version:string, epoch:number) => void
+  macOperations?: import('../shared/operations').OperationBridge
   macShare?: {
     qr: (payload: string) => Promise<string>
     save: (format: 'png' | 'txt', payload: string) => Promise<boolean>

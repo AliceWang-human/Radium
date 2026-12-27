@@ -257,6 +257,24 @@ html.hb-tray-mode #root {
   font-variant-numeric: tabular-nums;
 }
 
+/* Extend only the primary action across the card. Its sibling buttons
+   paint above this hit area and keep their own focus and click behavior. */
+.hb-node-select::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 18px;
+}
+
+.hb-node-select:focus-visible {
+  outline: none;
+}
+
+.hb-node-select:focus-visible::after {
+  outline: 2px solid var(--hb-primary);
+  outline-offset: 2px;
+}
+
 .hb-card {
   background: var(--hb-card);
   border-radius: 24px;

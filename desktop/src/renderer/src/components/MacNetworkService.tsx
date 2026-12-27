@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import { desktopNetwork, macNetworkAuthorized } from '@shared/types'
 import { PrismConfirmDialog, PrismDialog, PrismPillButton, PrismSettingRow } from '@/prism/PrismKit'
 import { useAppStore } from '@/store/useAppStore'
-import { appName, isRustNetworkLab, macEdition } from '@/utils/identity'
+import { appName, isRadium, macEdition } from '@/utils/identity'
 import { canInstallMacService, canRevokeMacService, macNetworkError, macServiceRecovering, macText } from '@/utils/macAccess'
 
 export const MacNetworkService: React.FC<{ dialog?: boolean }> = ({ dialog = false }) => {
@@ -81,7 +81,7 @@ export const MacNetworkService: React.FC<{ dialog?: boolean }> = ({ dialog = fal
   const showConfirm = confirm && canRevoke && !busy && confirm.instance === core?.serverInstanceId && confirm.epoch === epoch
   return (
     <section aria-label={title} aria-busy={busy}>
-      <PrismSettingRow glyph="Key" title={title} subtitle={!ready ? isRustNetworkLab
+      <PrismSettingRow glyph="Key" title={title} subtitle={!ready ? isRadium
         ? t(`仅授权 ${appName}`, `僅授權 ${appName}`, `${appName} only`) : undefined : privilege?.serviceRunning
         ? t('网络辅助程序运行中', '網路輔助程式執行中', 'Network helper running')
         : t('辅助程序按需启动', '輔助程式按需啟動', 'Helper starts on demand')} trailing={
@@ -101,7 +101,7 @@ export const MacNetworkService: React.FC<{ dialog?: boolean }> = ({ dialog = fal
       {showConfirm && <PrismConfirmDialog open destructive title={t(`撤销 ${appName} 的系统权限？`, `撤銷 ${appName} 的系統權限？`, `Revoke ${appName}’s system access?`)}
         confirmText={revoke} cancelText={t('取消', '取消', 'Cancel')} onClose={() => setConfirm(null)}
         onConfirm={() => { setConfirm(null); void manage('revoke') }}>
-        {isRustNetworkLab ? t(`macOS 将请求管理员授权，仅移除 ${appName} 的辅助程序并关闭其系统代理和 TUN 开关。正式版授权和数据保持不变。`,
+        {isRadium ? t(`macOS 将请求管理员授权，仅移除 ${appName} 的辅助程序并关闭其系统代理和 TUN 开关。正式版授权和数据保持不变。`,
           `macOS 將要求管理員授權，僅移除 ${appName} 的輔助程式並關閉其系統代理和 TUN 開關。正式版授權和資料保持不變。`,
           `macOS will ask to remove only the ${appName} helper and switch off System Proxy and TUN in ${appName}. The release app keeps its data and authorization.`)
           : t(`macOS 将请求管理员授权，移除 ${appName} 的网络辅助程序并关闭系统代理和 TUN 开关。节点、分应用名单和本地端口设置会保留。`,

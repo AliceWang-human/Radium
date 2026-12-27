@@ -6,6 +6,7 @@ mod install;
 #[cfg(feature = "network")]
 mod lifecycle;
 mod native;
+mod session_owner;
 mod share;
 mod tray;
 #[cfg(feature = "updater")]
@@ -32,7 +33,8 @@ use tauri::{
 };
 
 struct Desktop {
-    session: Mutex<Option<Session>>,
+    idle_checks: Arc<core::IdleChecks>,
+    session: session_owner::Owner,
     startup_error: Mutex<Option<String>>,
     home: PathBuf,
     test: bool,
@@ -54,26 +56,42 @@ impl Desktop {
         Ok(())
     }
     fn client(&self) -> Result<Client, String> {
-        self.session
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|s| s.client.clone())
-            .ok_or_else(|| {
-                self.startup_error
-                    .lock()
-                    .unwrap()
-                    .clone()
-                    .unwrap_or_else(|| "实验核心未连接".into())
-            })
+        self.session.view().map(|s| s.client).ok_or_else(|| {
+            self.startup_error
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "实验核心未连接".into())
+        })
+    }
+    fn notify_connected(&self, app: &AppHandle) -> Reply {
+        let view = self
+            .session
+            .view()
+            .filter(|s| !s.client.closed())
+            .ok_or("core_session_closed")?;
+        let info = view.info();
+        let _ = app.emit_to(
+            "main",
+            "lab-core",
+            json!({"method":"event/coreReconnected",
+            "sessionGeneration":view.generation,"params":info}),
+        );
+        Ok(info)
     }
     fn connect(&self, app: &AppHandle) -> Result<(), String> {
-        let mut slot = self.session.lock().unwrap();
-        if slot.as_ref().is_some_and(|s| !s.client.closed()) {
+        self.connect_inner(app, false)
+    }
+    fn connect_inner(&self, app: &AppHandle, exiting: bool) -> Result<(), String> {
+        let mut lease = self.session.acquire()?;
+        if !exiting {
+            self.available()?;
+        }
+        if lease.live.as_ref().is_some_and(|s| !s.client.closed()) {
             return Ok(());
         }
         self.vault.clear();
-        drop(slot.take());
+        let generation = lease.replace();
         let host = app.clone();
         #[cfg(feature = "network")]
         let ready = Arc::new(AtomicBool::new(false));
@@ -84,14 +102,24 @@ impl Desktop {
         struct CoreEvent<'a> {
             method: &'a str,
             params: &'a Value,
+            #[serde(rename = "sessionGeneration")]
+            generation: u64,
         }
         let emit = Arc::new(move |method: &str, params: Value| {
+            if !host
+                .try_state::<Desktop>()
+                .is_some_and(|d| d.session.is_current(generation))
+            {
+                return;
+            }
+
             let _ = host.emit_to(
                 "main",
                 "lab-core",
                 CoreEvent {
                     method,
                     params: &params,
+                    generation,
                 },
             );
             #[cfg(feature = "network")]
@@ -100,11 +128,20 @@ impl Desktop {
             }
         });
         let resources = app.path().resource_dir().map_err(|_| "找不到实验核心")?;
-        match Session::start(&resources, &self.home, self.test, emit) {
+        match Session::start_scoped(
+            &resources,
+            &self.home,
+            self.test,
+            emit,
+            self.idle_checks.clone(),
+        ) {
             Ok(session) => {
-                *slot = Some(session);
+                lease.live = Some(session);
                 #[cfg(feature = "network")]
                 ready.store(true, Ordering::Release);
+                if lease.live.as_ref().is_some_and(|s| s.client.closed()) {
+                    return Err("core_session_closed".into());
+                }
                 *self.startup_error.lock().unwrap() = None;
             }
             Err(err) => {
@@ -147,8 +184,13 @@ async fn worker(run: impl FnOnce() -> Reply + Send + 'static) -> Reply {
 #[tauri::command]
 fn environment(window: WebviewWindow, d: State<'_, Desktop>) -> Reply {
     trusted(&window)?;
+    #[cfg(feature = "updater")]
+    let trial = update_flow::trial();
+    #[cfg(not(feature = "updater"))]
+    let trial = false;
     Ok(json!({"test":d.test,"network":cfg!(feature="network"),
             "updates":cfg!(feature="updater") && !d.test,
+            "sessionGeneration": d.session.view().map(|s|s.generation), "trial":trial,
             "dataDir":core::data_path(&d.home),"appVersion":window.config().version}))
 }
 
@@ -159,12 +201,7 @@ async fn retry_core(window: WebviewWindow, app: AppHandle) -> Reply {
         let d = app.state::<Desktop>();
         d.available()?;
         d.connect(&app)?;
-        let _ = app.emit_to(
-            "main",
-            "lab-core",
-            json!({"method":"event/coreReconnected","params":{"mode":"stdio"}}),
-        );
-        Ok(Value::Null)
+        d.notify_connected(&app)
     })
     .await
 }
@@ -175,26 +212,14 @@ async fn desktop_rpc(
     d: State<'_, Desktop>,
     method: String,
     params: Value,
-) -> Reply {
+) -> core::DetailedReply {
     trusted(&window)?;
     d.available()?;
     #[cfg(feature = "updater")]
-    if update_flow::trial()
-        && !matches!(
-            method.as_str(),
-            "state/get"
-                | "privilege/status"
-                | "logs/setStream"
-                | "logs/recent"
-                | "policy/list"
-                | "policy/runtimeGroups"
-                | "ruleset/list"
-                | "traffic/stats"
-                | "connections/list"
-                | "tailscale/status"
-                | "localPort/tools"
-        )
-    {
+    let trial = update_flow::trial();
+    #[cfg(not(feature = "updater"))]
+    let trial = false;
+    if trial && !core::during_trial(&method) {
         return Err("正在验证更新，请稍后重试".into());
     }
     if matches!(method.as_str(), "privilege/install" | "privilege/uninstall")
@@ -202,6 +227,12 @@ async fn desktop_rpc(
             || !window.is_visible().unwrap_or(false))
     {
         return Err("请在可见的设置窗口操作".into());
+    }
+    if method == "egress/inspect"
+        && params["idleOnce"] == true
+        && (!window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(true))
+    {
+        return Err("mac_probe_cancelled".into());
     }
     let params = if d.test && method == "settings/update" {
         // Test only the theme branch. Reconstruct the payload instead of
@@ -218,7 +249,9 @@ async fn desktop_rpc(
         return Err("当前模式不允许此操作".into());
     };
     let client = d.client()?;
-    worker(move || client.request(&method, params)).await
+    tauri::async_runtime::spawn_blocking(move || client.desktop_request(&method, params))
+        .await
+        .map_err(|_| "桌面操作失败")?
 }
 
 #[tauri::command]
@@ -317,7 +350,7 @@ fn test_step(window: WebviewWindow, d: State<'_, Desktop>, page: String) -> Resu
 fn reopen_test(app: &AppHandle) -> Result<u32, String> {
     let win = app.get_webview_window("main").ok_or("窗口不可用")?;
     let d = app.state::<Desktop>();
-    let pid = d.session.lock().unwrap().as_ref().ok_or("未连接")?.pid;
+    let pid = d.session.view().ok_or("未连接")?.pid;
     let check = || d.client()?.request("state/get", json!({}));
     let initial = check()?;
     if app.tray_by_id("desktop").is_none()
@@ -502,7 +535,8 @@ fn main() {
             native::dock_connected(false);
             let home = core::private_dir(&root, "Private")?;
             app.manage(Desktop {
-                session: Mutex::new(None),
+                idle_checks: Arc::default(),
+                session: session_owner::Owner::default(),
                 startup_error: Mutex::new(None),
                 home,
                 test,
@@ -527,8 +561,8 @@ fn main() {
             }
             let (hidden, autoconnect) = d
                 .session
-                .lock()
-                .unwrap()
+                .acquire()?
+                .live
                 .as_mut()
                 .map(|s| (s.hidden, s.connect_on_start.take()))
                 .unwrap_or_default();
@@ -594,7 +628,7 @@ fn main() {
                 api.prevent_close();
                 invalidate(w.app_handle());
                 let d = w.state::<Desktop>();
-                if d.test || d.client().is_ok_and(|c| c.close_to_tray()) {
+                if d.test || d.session.view().is_some_and(|s| s.client.close_to_tray()) {
                     let _ = w.hide();
                     #[cfg(feature = "network")]
                     tray::idle::visibility(w.app_handle(), true);
@@ -637,7 +671,7 @@ fn main() {
             }
             if let Some(d) = app.try_state::<Desktop>() {
                 d.vault.clear();
-                drop(d.session.lock().unwrap().take());
+                drop(d.session.retire());
             }
         }
         _ => (),

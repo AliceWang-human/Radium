@@ -1,36 +1,22 @@
-import { appName, isMacDesktop, isRustNetworkLab, macEdition, macFallbackVersion } from '@/utils/identity'
-import { macText, macUpdateActions, macUpdateResult } from '@/utils/macAccess'
+import { applyPrismTheme } from '@/theme/palettes'
+import { resolveStrings } from '@/i18n/strings'
 import { desktopNetwork } from '@shared/types'
+import { appName, isMacDesktop, isRadium, macEdition, macFallbackVersion } from '@/utils/identity'
+import { macText, macUpdateActions, macUpdateResult } from '@/utils/macAccess'
 import React, { useEffect, useRef, useState } from 'react'
 import { MacNetworkService } from '@/components/MacNetworkService'
 import { ModeGuideDialog } from '@/components/ModeGuideDialog'
 import { OnboardingDialog, ONBOARDING_STORAGE_KEY, TUN_PROMPT_STORAGE_KEY } from '@/components/OnboardingDialog'
 import { BottomNavigation, Sidebar } from '@/components/Sidebar'
 import { StartupUpdateDialog } from '@/components/StartupUpdateDialog'
-import { resolveStrings } from '@/i18n/strings'
-import { AppProxyPage } from '@/pages/AppProxyPage'
-import { LocalDeveloperTools } from '@/components/LocalDeveloperTools'
-import { CloudSyncPage } from '@/pages/CloudSyncPage'
-import { ConnectionsPage } from '@/pages/ConnectionsPage'
 import { DashboardPage } from '@/pages/DashboardPage'
-import { LogsPage } from '@/pages/LogsPage'
 import { ProfilesPage } from '@/pages/ProfilesPage'
 import { ProxiesPage } from '@/pages/ProxiesPage'
-import { McpPage } from '@/pages/McpPage'
-import { RuleSetsPage } from '@/components/RuleSetsDialog'
-import { RoutingPage } from '@/pages/RoutingPage'
-import { SettingsPage } from '@/pages/SettingsPage'
-import { SingBoxDashboardPage } from '@/pages/SingBoxDashboardPage'
-import { TailscalePage } from '@/pages/TailscalePage'
-import { ToolsPage } from '@/pages/ToolsPage'
-import { TrafficStatsPage } from '@/pages/TrafficStatsPage'
-import { UpdatePage } from '@/pages/UpdatePage'
-import { WinBridgePage } from '@/pages/WinBridgePage'
+import { ToolContent, ToolsPage } from '@/pages/ToolsPage'
 import { HacIcon } from '@/prism/HacIcon'
 import { COMPACT_WINDOW_WIDTH, PrismViewportProvider, usePrismViewport } from '@/prism/PrismLayout'
 import { PrismDialog, PrismPillButton, PrismToastHost } from '@/prism/PrismKit'
 import { useAppStore } from '@/store/useAppStore'
-import { applyPrismTheme } from '@/theme/palettes'
 
 // Keep the page mounted across width changes. Both navigation surfaces live
 // outside its scroll area and its animated stacking context.
@@ -56,7 +42,10 @@ export const AppWindow: React.FC<{
 export default function App(): React.ReactElement {
   const ready = useAppStore((s) => s.ready)
   const disconnected = useAppStore((s) => s.coreDisconnected)
+  const runtimeSync = useAppStore(s => s.runtimeSync)
+  const retryRuntime = useAppStore(s => s.retryRuntime)
   const macStateIssue = useAppStore((s) => s.macStateIssue)
+  const renderEpoch = useAppStore(s => s.connectionEpoch)
   const retryCore = useAppStore((s) => s.retryCore)
   const [retrying, setRetrying] = useState(false)
   const profiles = useAppStore((s) => s.profiles)
@@ -65,6 +54,11 @@ export default function App(): React.ReactElement {
   const toolsDetail = useAppStore((s) => s.toolsDetail)
   const settings = useAppStore((s) => s.settings)
   const meta = useAppStore((s) => s.meta)
+  useEffect(() => {
+    if (ready && settings && meta?.appVersion && !disconnected && !macStateIssue) {
+      window.hacbox.macRendererReady?.(meta.appVersion, renderEpoch)
+    }
+  }, [ready, !!settings, meta?.appVersion, disconnected, macStateIssue, renderEpoch, activeTab, subPage])
   const updateState = useAppStore((s) => s.updateState)
   const downloadDesktopUpdate = useAppStore((s) => s.downloadDesktopUpdate)
   const privilege = useAppStore((s) => s.privilege)
@@ -100,15 +94,18 @@ export default function App(): React.ReactElement {
   useEffect(() => {
     const onVis = () => setAppForeground(!document.hidden)
     const onFocus = () => setAppForeground(true)
+    const onOffline = () => onHostNetworkChanged(true)
     const onNet = () => onHostNetworkChanged()
     document.addEventListener('visibilitychange', onVis)
     window.addEventListener('focus', onFocus)
+    window.addEventListener('offline', onOffline)
     window.addEventListener('online', onNet)
     const navConn = (navigator as Navigator & { connection?: EventTarget }).connection
     navConn?.addEventListener?.('change', onNet)
     return () => {
       document.removeEventListener('visibilitychange', onVis)
       window.removeEventListener('focus', onFocus)
+      window.removeEventListener('offline', onOffline)
       window.removeEventListener('online', onNet)
       navConn?.removeEventListener?.('change', onNet)
     }
@@ -188,7 +185,7 @@ export default function App(): React.ReactElement {
   const macUpdate = isMacDesktop && updateState ? macUpdateActions(updateState) : null
   const resultShown = useRef(false)
   useEffect(() => {
-    if (!isRustNetworkLab || !ready || !settings || resultShown.current || !updateState?.macResult) return
+    if (!isRadium || !ready || !settings || resultShown.current || !updateState?.macResult) return
     const message = macUpdateResult(updateState.macResult, settings.language)
     if (!message) return
     resultShown.current = true
@@ -227,7 +224,7 @@ export default function App(): React.ReactElement {
 
   // Before state/get arrives there is no authoritative mode, selection or IP.
   // Keep the startup view until then, but leave the offline recovery UI accessible.
-  if (isRustNetworkLab && !ready && !disconnected) {
+  if (isRadium && !ready && !disconnected) {
     const text = macText(settings?.language || 'SYSTEM')
     return (
       <main className="startup hb-drag" role="status" aria-live="polite"
@@ -265,20 +262,7 @@ export default function App(): React.ReactElement {
   }
 
   const renderMainContent = () => {
-    if (subPage === 'win_bridge') return isMacDesktop ? <AppProxyPage /> : <WinBridgePage />
-    if (subPage === 'app_proxy') return <AppProxyPage />
-    if (subPage === 'developer_tools' && isMacDesktop) return <LocalDeveloperTools />
-    if (subPage === 'routing') return <RoutingPage />
-    if (subPage === 'rule_sets' && isRustNetworkLab) return <RuleSetsPage />
-    if (subPage === 'mcp' && isRustNetworkLab) return <McpPage />
-    if (subPage === 'tailscale') return <TailscalePage />
-    if (subPage === 'traffic_stats') return <TrafficStatsPage />
-    if (subPage === 'connections') return <ConnectionsPage />
-    if (subPage === 'logs') return <LogsPage />
-    if (subPage === 'singbox_dashboard') return isRustNetworkLab ? <ToolsPage /> : <SingBoxDashboardPage />
-    if (subPage === 'cloud_sync') return <CloudSyncPage />
-    if (subPage === 'updates') return <UpdatePage />
-    if (subPage === 'settings') return <SettingsPage />
+    if (subPage) return <ToolContent route={subPage} />
 
     if (activeTab === 'proxies') return <ProxiesPage />
     if (activeTab === 'profiles') return <ProfilesPage />
@@ -300,7 +284,7 @@ export default function App(): React.ReactElement {
       !tunPromptOpen &&
       !onUpdatesScreen &&
       !updateBusyPhase &&
-      (!isRustNetworkLab || (updateState?.release?.installerAsset && updateState.macResult !== 'rolled-back')) &&
+      (!isRadium || (updateState?.release?.installerAsset && updateState.macResult !== 'rolled-back')) &&
       updateState?.hasUpdate &&
       latestUpdateVersion &&
       latestUpdateVersion !== (settings.dismissedUpdateVersion || '') &&
@@ -311,10 +295,19 @@ export default function App(): React.ReactElement {
     <PrismViewportProvider stageRef={stageRef}>
       <AppWindow stageRef={stageRef}>
         <div key={pageKey} data-page={subPage || activeTab}
-          data-core-ready={isRustNetworkLab && ready && settings && meta ? 'true' : undefined}
+          data-core-ready={isRadium && ready && settings && meta ? 'true' : undefined}
           className="flex-1 min-h-0 flex flex-col hb-page-enter">
           {renderMainContent()}
         </div>
+        {runtimeSync !== 'ready' && <div role="status" className="flex items-center justify-center gap-2 px-4 py-2 text-[12px]"
+          style={{ color: 'var(--hb-text-muted)' }}>
+          {runtimeSync === 'pending'
+            ? macText(settings?.language)('正在同步策略组…','正在同步策略組…','Syncing policy groups…')
+            : <>{macText(settings?.language)('策略组尚未同步','策略組尚未同步','Policy groups not synchronized')}
+              <button className="font-medium" style={{color: 'var(--hb-primary)'}} onClick={() => void retryRuntime()}>
+                {macText(settings?.language)('重试','重試','Retry')}
+              </button></>}
+        </div>}
       </AppWindow>
       <>
         <ModeGuideDialog />

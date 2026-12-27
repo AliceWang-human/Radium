@@ -16,6 +16,9 @@ const shared = { exports: {} }
 compile('../../desktop/src/shared/tray-state.ts').runInNewContext(shared)
 const types = { exports: {} }
 compile('../../desktop/src/shared/types.ts').runInNewContext(types)
+const operations = { exports: {}, setTimeout, crypto: require('node:crypto').webcrypto }
+compile('../../desktop/src/shared/operations.ts').runInNewContext(operations)
+const errors = require('../../desktop/scripts/test-support/rpc-errors.cjs')
 const bridge = compile('bridge.ts')
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
@@ -51,10 +54,12 @@ async function fixture(smoke = false, login, network = false, hostNetwork = netw
   const access = {}
   compile('../../desktop/src/renderer/src/utils/macAccess.ts').runInNewContext({
     exports: access, require: id => id === '@shared/types' ? types.exports :
-      { isMacDesktop: true, macEdition: network ? 'release' : 'lab', isRustNetworkLab: network }
+      { isMacDesktop: true, macEdition: network ? 'release' : 'lab', isRadium: network }
   })
   const mocks = {
     '@/utils/macAccess': access,
+    '@shared/operations': operations.exports,
+    '@shared/rpc-errors': errors,
     '@shared/tray-state': shared.exports,
     '@shared/types': types.exports,
     '../../desktop/src/renderer/src/main': {},
@@ -66,18 +71,21 @@ async function fixture(smoke = false, login, network = false, hostNetwork = netw
   }
   const window = { __TAURI__: {
     core: { invoke: async (cmd, args) => {
-      if (cmd === 'idle_ready') return actions.push(structuredClone(args))
+      if (cmd === 'idle_ready') {
+        actions.push(structuredClone(args))
+        return state.idle?.()
+      }
       if (cmd === 'desktop_rpc' && args.method === 'localPort/check') return state.check?.() ?? { state: 'ready', port: args.params.port }
       if (cmd === 'desktop_rpc' && args.method === 'state/get') return state.refetch?.() ?? state
       if (cmd === 'native_action' && login) return login(args.action, args.value)
       if (cmd === 'desktop_rpc' && args.method === 'logs/setStream') {
         streams.push(args.params.enabled)
-        if (streams.length === 1) throw Error('lost connection')
+        if (streams.length === 1 && !state.connected) throw Error('lost connection')
         return {}
       }
-      if (cmd === 'environment') return { test: smoke, network: hostNetwork, updates: !!updater, appVersion: '1.0.5' }
+      if (cmd === 'environment') return { trial: updater?.trial, test: smoke, network: hostNetwork, updates: !!updater, appVersion: '1.0.5' }
       if (cmd === 'update' || cmd === 'update_ready') {
-        assert.deepEqual(Object.keys(args ?? {}), cmd === 'update' ? ['action'] : [])
+        assert.deepEqual(Object.keys(args ?? {}), cmd === 'update' ? ['action'] : ['appVersion'])
         return updater(cmd === 'update' ? args.action : 'ready')
       }
       if (cmd === 'finish_test') return actions.push('failed')
@@ -93,7 +101,7 @@ async function fixture(smoke = false, login, network = false, hostNetwork = netw
   } }
   const document = { body: {}, querySelector: () => null }
   bridge.runInNewContext({ exports: {}, require: key => mocks[key], window, document, __BARIUM_RUST_NETWORK__: network,
-    requestAnimationFrame: cb => frames.push(cb) })
+    setTimeout, requestAnimationFrame: cb => frames.push(cb) })
   await tick()
   const last = () => menus.at(-1)
   async function click(action, version = last().version) {
@@ -125,7 +133,12 @@ test('only a Network Lab with an enabled source can use the updater or attest a 
   f.paint(); f.paint()
   f.update({ meta: { appVersion: '1.0.5' } })
   f.paint(); f.paint() // No rendered page.
-  f.document.querySelector = () => ({ textContent: '仪表盘' })
+  const mounted = {textContent: '仪表盘', isConnected: true, getClientRects: () => [{}]}
+  f.document.querySelector = () => mounted
+  f.api.macRendererReady('1.0.4', 1)
+  f.paint(); f.paint()
+  assert.deepEqual(calls, [])
+  f.api.macRendererReady('1.0.5', 1)
   f.update({ ready: true })
   f.paint()
   f.update({ coreDisconnected: true })
@@ -194,12 +207,13 @@ test('the actual Update page and store use Network Lab commands and enforce veri
   let prompt
   const { version } = require('../tauri.network.conf.json')
   const mocks = {
+    './radiumRelease': { currentVersion: version, currentRelease: readFileSync(join(__dirname, '../../docs/releases/v' + version + '.md'), 'utf8') },
     ['../../../../../docs/releases/v' + version + '.md?raw']: {
       default: readFileSync(join(__dirname, '../../docs/releases/v' + version + '.md'), 'utf8')
     },
     '@shared/types': types.exports, react: React, 'react/jsx-runtime': framework('react/jsx-runtime'),
     zustand: framework('zustand'),
-    '@/utils/identity': { appName, isMacDesktop: true, isRustNetworkLab: true, macEdition: 'release' },
+    '@/utils/identity': { appName, isMacDesktop: true, isRadium: true, macEdition: 'release', macFallbackVersion: version },
     '@/prism/PrismLayout': { PrismPageShell: ({ children, backdrop, title }) =>
       React.createElement('main', { title }, backdrop, children),
       PrismViewportProvider: ({ children }) => children, usePrismViewport: () => ({}) },
@@ -211,7 +225,7 @@ test('the actual Update page and store use Network Lab commands and enforce veri
   function load(file) {
     const exports = {}
     compile('../../desktop/src/renderer/src/' + file).runInNewContext({
-      exports, require: key => mocks[key] || ignored, window: { hacbox: f.api }, setTimeout: () => 0
+      exports, require: key => key === '@shared/rpc-errors' ? errors : ['./probes', './session', './logFeed', './navigation', './egressCache', './egress', './appInventory', './updates'].includes(key) ? load('store/' + key.slice(2) + '.ts') : mocks[key] || ignored, window: { hacbox: f.api }, setTimeout: () => 0
     })
     return exports
   }
@@ -258,7 +272,7 @@ test('the actual Update page and store use Network Lab commands and enforce veri
   set({ status, coreDisconnected: false })
   page()
   assert.equal(buttons.get('检查更新').glyph, 'Sync')
-  const previous = { ...release, latestVersion: '1.0.3', latestTag: 'v1.0.3',
+  const previous = { ...release, latestVersion: '1.0.4', latestTag: 'v1.0.4',
     releaseNotes: '## 简体中文\n\n- Old changelog' }
   const offline = page({ currentVersion: version, release: null, hasUpdate: false })
   assert.ok(offline.includes('>v' + version + '</span>'), 'show the installed patch version in the wordmark')
@@ -271,7 +285,18 @@ test('the actual Update page and store use Network Lab commands and enforce veri
   assert.equal(changelog(ahead), changelog(offline), 'keep the entire bundled changelog when the feed is older')
   const current = page({ release: { ...previous, latestVersion: version, latestTag: 'v' + version,
     releaseNotes: '## 简体中文\n\n- Current changelog' } })
-  assert.match(current, /Current changelog/)
+  assert.doesNotMatch(current, /Current changelog/)
+  assert.equal(changelog(current), changelog(offline), 'same public version keeps the notes from the installed revision')
+  for (const language of ['ZH_CN', 'ZH_TW', 'EN']) {
+    set({ settings: { language } })
+    const local = page({ release: null, hasUpdate: false })
+    const matching = page({ release: { ...previous, latestVersion: version, latestTag: 'v' + version,
+      releaseNotes: '## 简体中文\nOld CN\n## 繁體中文\nOld TW\n## English\nOld EN' } })
+    assert.match(changelog(matching), /<li>/)
+    assert.equal(changelog(matching), changelog(local))
+    assert.doesNotMatch(matching, /Old (CN|TW|EN)/)
+  }
+  set({ settings: { language: 'ZH_CN' } })
   const newer = page({ hasUpdate: true, release: { ...release, releaseNotes: '## 简体中文\n\n- Future changelog' } })
   assert.match(newer, /radium-notes-version">v1\.1\.0<.*Future changelog/)
   const same = page({ currentVersion: '1.0.5', release: { ...release, latestVersion: '1.0.5', latestTag: 'v1.0.5' },
@@ -369,6 +394,7 @@ test('stale renderer assets cannot start a different edition and local-only buil
 test('the network renderer matches the release protocol but identifies its own app, authorization and notice', async () => {
   const build = {}
   compile('network-build.ts').runInNewContext({ exports: build, require: id => {
+    if (id === '../tauri.network.conf.json') return { default: require(id) }
     assert.equal(id, '@shared/mac-release.json')
     return require('../../desktop/src/shared/mac-release.json')
   } })
@@ -380,7 +406,7 @@ test('the network renderer matches the release protocol but identifies its own a
       return build
     }
   })
-  assert.equal(identity.isRustNetworkLab, true)
+  assert.equal(identity.isRadium, true)
   assert.equal(identity.appName, 'Radium')
   assert.equal(identity.macEdition, 'release')
   assert.equal(identity.defaultMixedPort, 17891)
@@ -524,7 +550,7 @@ test('log subscription follows the current page across a core restart', async ()
   f.reconnect()
   await tick()
   assert.deepEqual(f.streams, [])
-  await assert.rejects(f.api.rpc('logs/setStream', { enabled: true }), /桌面操作失败/)
+  await assert.rejects(f.api.rpc('logs/setStream', { enabled: true }), /operation_failed/)
   f.reconnect()
   await tick()
   assert.deepEqual(f.streams, [true, true])
@@ -775,8 +801,12 @@ test('menu distinguishes local, unconfirmed and recovery, and cancels a pending 
 
 test('Mac backup uses the native picker and renderer methods have Rust routes', () => {
   const read = file => readFileSync(join(__dirname, file), 'utf8')
-  const core = read('../src/core.rs').split('fn allowed(')[1].split('fn safe_error(')[0]
-  const allowed = new Set(Array.from(core.matchAll(/"([a-zA-Z]+\/[a-zA-Z]+)"/g), x => x[1]))
+  const { entries } = require('../../scripts/rpc-fixture.cjs')
+  const allowed = new Set(entries.filter(m => m.gate !== 'Private').map(m => m.name))
+  for (const name of ['core/freezeWrites', 'core/thawWrites', 'auth', 'core/exitBackground']) {
+    assert.ok(entries.some(m => m.name === name && m.gate === 'Private'), name)
+    assert.equal(allowed.has(name), false)
+  }
   for (const method of ['core/start','core/stop','core/reload','urltest/batch','urltest/cancel',
     'privilege/install','privilege/uninstall','policy/testGroup','settings/update','connections/list',
     'connections/close','connections/closeAll','apps/running','traffic/stats','ruleset/save','egress/inspect']) {
@@ -839,6 +869,7 @@ test('menu language tracks settings and idle check never passes an editor, busy 
   f.update({ status: { ...f.snapshot().status, proxyRecoveryPending: false } }); confirm()
   assert.deepEqual(f.actions, [{ generation:42, core:true, version:f.last().version }])
   f.update({ status: { ...f.snapshot().status, state:'STOPPED' } }); confirm()
+  await tick()
   assert.equal(f.actions[1].core, false)
   assert.doesNotMatch(JSON.stringify(f.menus), /secret/)
 })
@@ -871,7 +902,7 @@ test('Radium ships matching app metadata, offline version, release notes and dow
     exports: identity, window: { hacbox: { macEdition: 'release', isMacLab: false, macHandoff() {} } },
     require: id => {
       assert.equal(id, '@shared/mac-lab.json')
-      return { edition: 'release', productName: config.productName }
+      return { edition: 'release', productName: config.productName, version }
     }
   })
   assert.equal(identity.macFallbackVersion, version)
@@ -879,12 +910,18 @@ test('Radium ships matching app metadata, offline version, release notes and dow
   assert.equal(notes.split(/\r?\n/, 1)[0], '# V' + version)
   assert.deepEqual([...notes.matchAll(/^## (.+)$/gm)].map(m => m[1]), ['简体中文', '繁體中文', 'English'])
   assert.doesNotMatch(notes, /\bbuild\b|构建号|組建編號/i)
-  for (const file of ['README.md', 'README.en.md', 'docs/index.html']) {
+  const path = 'https://github.com/AliceWang-human/Radium/releases/download/v' + version + '/'
+  const dmg = 'Radium-v' + version + '-macos-arm64.dmg'
+  for (const file of ['README.md', 'README.en.md', 'RADIUM.md', 'docs/index.html', 'docs/index.md', 'docs/en.md']) {
     const doc = text(file)
-    const path = 'https://github.com/AliceWang-human/Radium/releases/download/v' + version + '/'
-    assert.ok(doc.includes(path + 'Radium-v' + version + '-macos-arm64.dmg'), file)
-    assert.ok(doc.includes(path + 'SHA256SUMS'), file)
+    assert.ok(doc.includes(path + dmg), file)
+    const links = [...doc.matchAll(/https:\/\/github\.com\/AliceWang-human\/Radium\/releases\/download\/[^"')\s<]+/g)]
+    assert.ok(links.every(([url]) => url === path + dmg), file)
+    assert.doesNotMatch(doc, /SHA256SUMS|\bshasum\b/i, file)
   }
+  assert.doesNotMatch(notes, /SHA256SUMS|\bshasum\b/i)
+  const publishing = text('rust-desktop/UPDATES.md')
+  assert.ok(publishing.includes(dmg) && publishing.includes('SHA256SUMS'))
 })
 
 test('Radium renders exactly the selected translation, including system and offline modes', () => {
@@ -896,7 +933,7 @@ test('Radium renders exactly the selected translation, including system and offl
   })
   const api = {}
   compile('../../desktop/src/renderer/src/utils/radiumNotes.ts').runInNewContext({
-    exports: api, require: key => key.endsWith('/v' + version + '.md?raw') ? { default: notes } : access
+    exports: api, require: key => key === './radiumRelease' ? { currentRelease: notes, currentVersion: version } : access
   })
   const select = api.radiumNotes
   const headings = { EN: 'English', ZH_CN: '简体中文', ZH_TW: '繁體中文', SYSTEM: '繁體中文' }
@@ -928,4 +965,90 @@ test('the native Radium window reaches the existing compact bottom navigation', 
   assert.equal(win.minWidth, 540)
   assert(win.minWidth < limit && limit < win.width)
   assert.equal(win.minHeight, 560)
+})
+
+test('a late committed trial page retries a temporary veto, but a stale or permanent rejection is final', async () => {
+  for (const busy of [true, false]) {
+    const calls = []
+    const initial = {currentVersion:'1.0.5',macAutomatic:false,macRevision:1,phase:'IDLE'}
+    const update = async action => {
+      calls.push(action)
+      if (action === 'ready' && calls.length === 1) throw (busy ? 'mac_update_busy' : 'mac_update_mismatch')
+      return initial
+    }
+    update.trial = true
+    const f = await fixture(false,null,true,true,update)
+    const events = []
+    f.api.onCoreEvent(e=>events.push(e.method))
+    f.update({meta:{appVersion:'1.0.5'},updateState:initial})
+    f.api.macRendererReady('1.0.5',1)
+    for(let i=0;i<160;i++) f.paint()
+    assert.deepEqual(calls,[])
+    const visible = {textContent:'Dashboard',isConnected:true,getClientRects:()=>[{}]}
+    f.document.querySelector=()=>visible
+    f.update({connectionEpoch:2})
+    f.paint(); f.paint()
+    assert.deepEqual(calls,[])
+    f.api.macRendererReady('1.0.5',2)
+    f.paint(); f.paint()
+    await tick()
+    assert.deepEqual(calls,['ready'])
+    await new Promise(resolve => setTimeout(resolve,240))
+    f.paint(); f.paint()
+    await tick()
+    f.api.macRendererReady('1.0.5',2)
+    f.paint(); f.paint()
+    await tick()
+    assert.deepEqual(calls,busy?['ready','ready','get']:['ready'])
+    assert.equal(f.api.macTrialPending(), !busy)
+    assert.equal(events.filter(e=>e==='event/updateVerified').length,Number(busy))
+  }
+})
+
+test('native idle refusal resumes the current log subscriber exactly once, never a retired one', async () => {
+  for (const leave of [false,true]) {
+    const f = await fixture(false,null,true)
+    const gate = Promise.withResolvers()
+    const events=[]
+    f.api.onCoreEvent(e=>events.push(e.method))
+    f.update({ connected:true, idle:()=>gate.promise,
+      settings:{...f.snapshot().settings,autoLightweight:true,lightweightMode:'UI',lightweightDelaySec:8} })
+    await f.api.rpc('logs/setStream',{enabled:true})
+    const idle=()=>f.events['lab-idle']({payload:91})
+    for (const key of ['coreWritePending','refreshProgress','ruleSetUpdating','profileBatch']) {
+      f.update({[key]:true})
+      idle()
+      await tick()
+      assert.equal(f.actions.length,0)
+      f.update({[key]:null})
+    }
+    idle()
+    await tick()
+    assert.equal(f.actions.length,1)
+    const stopped = leave ? f.api.rpc('logs/setStream',{enabled:false}) : undefined
+    gate.reject('busy')
+    await stopped
+    await tick()
+    assert.deepEqual(f.streams, [true,!leave])
+    assert.deepEqual(events,leave?[]:['event/logResumed'])
+  }
+})
+
+test('core generations coalesce duplicate connection events and reject late replies', async () => {
+  const f = await fixture(false, null, true)
+  const gate = Promise.withResolvers()
+  const received=[]
+  f.api.onCoreEvent(e => received.push([e.method,e.sessionGeneration,e.params.mode]))
+  const emit = (method,sessionGeneration,mode) =>
+    f.events['lab-core']({payload:{method:'event/'+method,sessionGeneration,params:{mode}}})
+  f.update({refetch:()=>gate.promise})
+  const pending = f.api.rpc('state/get')
+  emit('coreReconnected',3,'background')
+  emit('coreReconnected',3,'background')
+  emit('coreDisconnected',2,'stdio')
+  emit('coreState',2,'stdio')
+  gate.resolve({old:true})
+  await assert.rejects(pending,/operation_outcome_unknown/)
+  emit('coreReconnected',4,'stdio')
+  assert.deepEqual(received,[['event/coreReconnected',3,'background'],['event/coreReconnected',4,'stdio']])
 })

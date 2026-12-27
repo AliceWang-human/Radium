@@ -118,30 +118,31 @@ func BuildPayload(
 		Rules:         append([]model.RoutingRule{}, rules...),
 		PolicyGroups:  pgs,
 		SharedSettings: SharedSettings{
-			OutboundMode:           settings.OutboundMode,
-			AllowLan:               settings.AllowLan,
-			StrictRoute:            settings.StrictRoute,
-			Ipv6Mode:               settings.Ipv6Mode,
-			TunMtu:                 settings.TunMtu,
-			TunStack:               settings.TunStack,
-			SniffEnabled:           settings.SniffEnabled,
-			ResolveDestination:     settings.ResolveDestination,
-			BypassLan:              settings.BypassLan,
-			BypassLanInCore:        settings.BypassLanInCore,
-			RuleSetSource:          settings.RuleSetSource,
-			RemoteDns:              settings.RemoteDns,
-			RemoteDnsStrategy:      settings.RemoteDnsStrategy,
-			DirectDns:              settings.DirectDns,
-			DirectDnsStrategy:      settings.DirectDnsStrategy,
-			ServerDomainStrategy:   settings.ServerDomainStrategy,
-			EnableDnsRouting:       settings.EnableDnsRouting,
-			EnableFakeDns:          settings.EnableFakeDns,
-			UrlTestUrl:             settings.UrlTestUrl,
-			UrlTestConcurrency:     settings.UrlTestConcurrency,
-			ThemeMode:              settings.ThemeMode,
-			PureBlackDark:          settings.PureBlackDark,
-			SeedColorIndex:         settings.SeedColorIndex,
-			Language:               settings.Language,
+			OutboundMode:         settings.OutboundMode,
+			AllowLan:             settings.AllowLan,
+			StrictRoute:          settings.StrictRoute,
+			Ipv6Mode:             settings.Ipv6Mode,
+			TunMtu:               settings.TunMtu,
+			TunStack:             settings.TunStack,
+			SniffEnabled:         settings.SniffEnabled,
+			ResolveDestination:   settings.ResolveDestination,
+			BypassLan:            settings.BypassLan,
+			BypassLanInCore:      settings.BypassLanInCore,
+			RuleSetSource:        settings.RuleSetSource,
+			RemoteDns:            settings.RemoteDns,
+			RemoteDnsStrategy:    settings.RemoteDnsStrategy,
+			DirectDns:            settings.DirectDns,
+			DirectDnsStrategy:    settings.DirectDnsStrategy,
+			ServerDomainStrategy: settings.ServerDomainStrategy,
+			EnableDnsRouting:     settings.EnableDnsRouting,
+			EnableFakeDns:        settings.EnableFakeDns,
+			UrlTestUrl:           settings.UrlTestUrl,
+			UrlTestConcurrency:   settings.UrlTestConcurrency,
+			ThemeMode:            settings.ThemeMode,
+			PureBlackDark:        settings.PureBlackDark,
+			SeedColorIndex:       settings.SeedColorIndex,
+			Language:             settings.Language,
+			ProxyViewMode:        settings.ProxyViewMode, ProxyViewModeChosen: settings.ProxyViewModeChosen,
 			ProxySortMode:          settings.ProxySortMode,
 			PolicyGroupsEnabled:    settings.PolicyGroupsEnabled,
 			StripGroupEmojis:       &stripEmojis,
@@ -210,6 +211,10 @@ func MergePayloadIntoSettings(local model.AppSettings, payload *SyncPayload) mod
 	merged.SeedColorIndex = s.SeedColorIndex
 	if s.Language != "" {
 		merged.Language = s.Language
+	}
+	if s.ProxyViewModeChosen && (s.ProxyViewMode == "NODES" || s.ProxyViewMode == "POLICY") {
+		merged.ProxyViewMode = s.ProxyViewMode
+		merged.ProxyViewModeChosen = true
 	}
 	if s.ProxySortMode != "" {
 		merged.ProxySortMode = s.ProxySortMode

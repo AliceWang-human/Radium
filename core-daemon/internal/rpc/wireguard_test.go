@@ -1,9 +1,11 @@
 package rpc
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -11,6 +13,20 @@ import (
 	"github.com/hacrubin/hacbox/core-daemon/internal/engine"
 	"github.com/hacrubin/hacbox/core-daemon/internal/model"
 )
+
+// Go's race detector cannot diagnose a stack that was constructed but never
+// registered for teardown. Count only netstack's TCP workers, not all goroutines.
+func netstackWorkers(t *testing.T) int {
+	t.Helper()
+	for size := 64 << 10; size <= 8<<20; size *= 2 {
+		buf := make([]byte, size)
+		if n := runtime.Stack(buf, true); n < len(buf) {
+			return bytes.Count(buf[:n], []byte("/gvisor/pkg/tcpip/transport/tcp.(*processor).start("))
+		}
+	}
+	t.Fatal("incomplete goroutine sample")
+	return -1
+}
 
 func TestWireGuardPeerBackupAndRefresh(t *testing.T) {
 	const raw = `{"endpoints":[{"type":"wireguard","tag":"office","address":["10.0.0.2/32"],"private_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","peers":[
@@ -40,8 +56,25 @@ func TestWireGuardPeerBackupAndRefresh(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			workers := netstackWorkers(t)
 			if err := s.engine.CheckConfig(probe); err != nil {
 				t.Fatalf("sing-box rejected compiled WireGuard peers: %v", err)
+			}
+			if after := netstackWorkers(t); after > workers {
+				t.Fatalf("validation kept %d TCP workers", after-workers)
+			}
+			var invalid map[string]any
+			if json.Unmarshal([]byte(probe), &invalid) != nil {
+				t.Fatal("invalid test fixture")
+			}
+			endpoints := invalid["endpoints"].([]any)
+			invalid["endpoints"] = append(endpoints, endpoints[0]) // fail after creating the first endpoint
+			broken, _ := json.Marshal(invalid)
+			if s.engine.CheckConfig(string(broken)) == nil {
+				t.Fatal("accepted duplicate endpoint")
+			}
+			if after := netstackWorkers(t); after > workers {
+				t.Fatalf("failed construction kept %d TCP workers", after-workers)
 			}
 			snapshot := s.groupProfiles(grp.ID)[0].Config
 			snapshot.WgAllowedIPs[0] = "0.0.0.0/0"

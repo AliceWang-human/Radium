@@ -155,7 +155,7 @@ export const DashboardPage: React.FC = () => {
     }
   }, [isRunning, isStopping, status?.connectedSinceMs])
 
-  const selectedProfile = profiles.find((p) => p.id === settings?.selectedProfileId) || null
+  const selectedProfile = status?.selectionRecoveryPending ? null : profiles.find((p) => p.id === settings?.selectedProfileId) || null
   const activeGroupId = resolveActiveGroupId(groups, profiles, settings)
   const isEnglish = (settings?.language || 'ZH_CN').toUpperCase().startsWith('EN')
   const isPolicyMode = Boolean(settings?.policyGroupsEnabled)
@@ -177,9 +177,9 @@ export const DashboardPage: React.FC = () => {
       settings?.stripGroupEmojis ?? true,
       isEnglish,
       activeGroupId,
-      { summaryOnly: true }
+      { summaryOnly: true, selectionPending: status?.selectionRecoveryPending }
     )
-  }, [isPolicyMode, settings?.stripGroupEmojis, scopedPolicyGroups, runtimeGroups, profiles, isEnglish, activeGroupId])
+  }, [isPolicyMode, settings?.stripGroupEmojis, scopedPolicyGroups, runtimeGroups, profiles, isEnglish, activeGroupId, status?.selectionRecoveryPending])
   const primaryPolicy = policyModels[0] || null
   const activeEgressGroup = useMemo(() => {
     if (!isPolicyMode || !isRunning || isDirectMode || policyModels.length === 0) return null
@@ -433,8 +433,10 @@ export const DashboardPage: React.FC = () => {
       ? activeIntakeLabels.join(' + ')
       : t('仅本地', '僅本機', 'Local') + ' ' + localPortText
 
-  const qMeta = qualityMeta(egressIp?.quality)
-  const typeLabel = ipTypeText(egressIp?.ipType)
+  const qMeta = qualityMeta(egressIp?.quality) ?? (egressIp?.quality === 'UNKNOWN'
+    ? {text: t('风险未知','風險未知','Unknown risk'), color: 'var(--hb-text-muted)'} : null)
+  const typeLabel = ipTypeText(egressIp?.ipType) ||
+    (egressIp?.ipType === 'UNKNOWN' ? t('类型未知','類型未知','Unknown type') : '')
   const orgSummary = egressIp ? (egressIp.org || egressIp.asn || '') : ''
   const locationText = egressIp
     ? [egressIp.country || egressIp.countryCode, egressIp.city]
@@ -769,7 +771,9 @@ export const DashboardPage: React.FC = () => {
 
                       {egressIp && (
                         <TinyTagPill
-                          text={egressIp.isDirect ? strings.egressDirect : strings.egressProxy}
+                          text={egressLoading || egressError
+                            ? t('上次结果', '上次結果', 'Previous result')
+                            : egressIp.isDirect ? strings.egressDirect : strings.egressProxy}
                           accentColor={egressIp.isDirect ? undefined : 'var(--hb-primary)'}
                         />
                       )}
@@ -1325,8 +1329,8 @@ const IntakeSwitchTile: React.FC<{
         >
           <HacIcon glyph={glyph} size={16} />
         </span>
-        <span className={action ? 'flex flex-col items-start gap-1' : 'contents'}>
-          <span className="text-[13.5px] font-semibold truncate">{title}</span>
+        <span className={action ? 'flex flex-col items-start gap-1 min-w-0' : 'flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0'}>
+          <span className="text-[13.5px] font-semibold leading-snug break-words">{title}</span>
           {badge && <TinyTagPill text={badge} accentColor={badgeColor} />}
         </span>
         {onLabelClick && <HacIcon glyph="ChevronRight" size={12} color="var(--hb-text-faint)" className="shrink-0" />}
@@ -1342,7 +1346,7 @@ const IntakeSwitchTile: React.FC<{
     )
   }
   return (
-    <PrismCard padding="px-4 py-3" radius={22}>
+    <PrismCard className="grid items-center" padding="px-4 py-3" radius={22}>
       {inner}
     </PrismCard>
   )

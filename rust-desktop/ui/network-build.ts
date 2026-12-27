@@ -1,6 +1,6 @@
-// The network Lab speaks the release driver's protocol. Its application
-// directory, service and data root are independently selected by native code.
+// Use the release compatibility keys for existing settings and sync data.
 import * as release from '@shared/mac-release.json'
+import product from '../tauri.network.conf.json'
 
 export const { edition, defaultMixedPort, syncFolder, syncFileName } = release
-export const productName = 'Radium'
+export const { productName, version } = product

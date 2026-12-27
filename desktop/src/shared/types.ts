@@ -218,6 +218,7 @@ export function manualDestination(groups: ProxyGroup[], profiles: ProxyProfile[]
 export type GroupType = 'MANUAL' | 'SUBSCRIPTION'
 
 export interface ProxyGroup {
+  sourcePending?: boolean
   editRevision?: string
   id: number
   name: string
@@ -256,6 +257,7 @@ export interface ProxyProfile {
 }
 
 export interface RoutingRule {
+  userManaged?: boolean
   id: number
   name: string
   enabled: boolean
@@ -279,6 +281,20 @@ export interface RoutingRule {
   profileId?: string
 }
 
+// Scope, identity and ordering belong to the daemon, never to an edit.
+const editableRuleFields = [
+  'name', 'enabled', 'domains', 'domainSuffixes', 'domainKeywords', 'ipCidrs', 'ruleSets', 'ports',
+  'packages', 'network', 'processNames', 'processPaths', 'processPathRegexes', 'invert',
+  'allowDrop', 'rejectMethod', 'outbound'
+] as const satisfies readonly (keyof RoutingRule)[]
+
+export function ruleDelta(base: RoutingRule, draft: RoutingRule, latest?: RoutingRule) {
+  const dirty = editableRuleFields.filter(key => draft[key] !== base[key])
+  const changes: Partial<RoutingRule> = Object.fromEntries(dirty.map(key => [key, draft[key]]))
+  const conflicts = latest ? dirty.filter(key => latest[key] !== base[key] && latest[key] !== draft[key]) : []
+  return { changes, conflicts }
+}
+
 // An explicit MATCH/final owns the routing scope even without individual
 // rules. An empty array means the policy is complete. Null means inherit.
 export function subscriptionRules(group: ProxyGroup | undefined | null, rules: RoutingRule[]): RoutingRule[] | null {
@@ -293,6 +309,48 @@ export interface RoutingProfile {
   defaultOutbound: 'proxy' | 'direct' | string
   orderIndex: number
   originGroupId?: number
+}
+
+export function resolveActiveGroupId(
+  groups: ProxyGroup[],
+  profiles: ProxyProfile[],
+  settings: AppSettings | null
+): number {
+  const selectedProfile = profiles.find((p) => p.id === settings?.selectedProfileId) || null
+  if (selectedProfile && groups.some((g) => g.id === selectedProfile.groupId)) {
+    return selectedProfile.groupId
+  }
+  if (settings?.selectedGroupId && groups.some((g) => g.id === settings.selectedGroupId)) {
+    return settings.selectedGroupId
+  }
+  return groups[0]?.id ?? -1
+}
+
+// An explicit final action can own an empty subscription scope. Never
+// substitute the global rules for that empty list.
+export function routingScope(
+  settings: AppSettings | null, groups: ProxyGroup[] = [], profiles: ProxyProfile[] = [],
+  routingProfiles: RoutingProfile[] = [], allRules: RoutingRule[] = [], viewedId?: string | null
+) {
+  const activeGroupId = resolveActiveGroupId(groups, profiles, settings)
+  const activeGroup = groups.find(g => g.id === activeGroupId) ?? null
+  const policyMode = Boolean(settings?.policyGroupsEnabled)
+  const isFullSub = policyMode && activeGroup?.importMode?.toUpperCase() === 'FULL_CONFIG'
+  const effectiveProfiles = routingProfiles.length ? routingProfiles :
+    [{ id: 'default', name: '', defaultOutbound: 'proxy', orderIndex: 0 }]
+  const activeRoutingProfileId = settings?.activeRoutingProfileId?.trim() || 'default'
+  const boundId = activeGroup?.routingProfileId?.trim()
+  const boundRoutingProfile = effectiveProfiles.find(p => p.id === boundId) ?? null
+  const target = viewedId || boundRoutingProfile?.id || activeRoutingProfileId
+  const currentProfile = effectiveProfiles.find(p => p.id === target) ??
+    effectiveProfiles.find(p => p.id === 'default') ?? effectiveProfiles[0]
+  const owned = policyMode ? subscriptionRules(activeGroup, allRules) : null
+  const rules = owned ?? allRules.filter(r => !r.originGroupId && (r.profileId || 'default') === currentProfile.id)
+  return {
+    activeGroupId, activeGroup, policyMode, isFullSub, effectiveProfiles, activeRoutingProfileId,
+    boundRoutingProfile, currentProfile, isFullSubOwned: owned !== null, rules,
+    activeRuleOriginId: owned !== null ? activeGroupId : 0
+  }
 }
 
 export interface GroupNodeAppend {
@@ -389,6 +447,8 @@ export interface AppSettings {
   activeRoutingProfileId?: string
   lastProfileByGroup?: Record<string, number>
   proxyGridColumns: number
+  proxyViewMode?: 'NODES' | 'POLICY'
+  proxyViewModeChosen?: boolean
   proxySortMode: 'DEFAULT' | 'LATENCY_ASC' | 'NAME_ASC'
   policyGroupsEnabled?: boolean
   stripGroupEmojis?: boolean
@@ -466,6 +526,7 @@ export interface TailscalePingResult {
 }
 
 export interface CloudRemoteMeta {
+  ruleSetChanges?: { added?: string[]; replaced?: string[]; removed?: string[]; retained?: string[] }
   ruleDependencies?: import('./mac-backup').RuleDependency[]
   token?: string
   exists: boolean
@@ -580,6 +641,7 @@ export interface CoreStatus {
   state: CoreState
   statusRevision?: number
   serverInstanceId?: string
+  selectionRecoveryPending?: boolean
   activeProfileId: number
   activeProfileName: string
   connectedSinceMs: number
@@ -605,7 +667,7 @@ export interface CoreStatus {
 // A policy selector can resolve to the same node through an automatic group.
 // Clicking that node still means "pin it", so let the core inspect the selector.
 export function canSelectMacProfile(settings: AppSettings | null, status: CoreStatus | null, profileId: number): boolean {
-  if (!settings || settings.outboundMode === 'DIRECT' ||
+  if (!settings || status?.selectionRecoveryPending || settings.outboundMode === 'DIRECT' ||
       (status?.state !== 'RUNNING' && status?.state !== 'STOPPED')) return false
   return settings.policyGroupsEnabled || settings.selectedProfileId !== profileId ||
     (status.state === 'RUNNING' && status.activeProfileId !== profileId)
@@ -854,6 +916,8 @@ export interface DomainTrafficRankItem {
 }
 
 export interface TrafficStatsResponse {
+  persistencePending?: boolean
+  nodeAttributionSinceMs?: number
   range: TrafficRange
   totalBytes: number
   proxyUp: number
@@ -987,6 +1051,9 @@ export function macGrantNeeded(edition: string | undefined, settings: AppSetting
 }
 
 export interface StateSnapshot {
+  runtimePending?: boolean
+  runtimeGeneration?: number
+  operationProtocol?: number
   configRevision?: number
   undoToken?: string
   undoKind?: string

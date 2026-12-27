@@ -1,8 +1,8 @@
-import { appName, isMacDesktop, isRustNetworkLab, macEdition, macFallbackVersion } from '@/utils/identity'
+import { appName, isMacDesktop, isRadium, macCommands, macEdition, macFallbackVersion } from '@/utils/identity'
 import { macText } from '@/utils/macAccess'
-import React, { useEffect } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { resolveStrings } from '@/i18n/strings'
-import { desktopNetwork, resolveWinBridgeRuntimeState } from '@shared/types'
+import { desktopNetwork, resolveWinBridgeRuntimeState, routingScope } from '@shared/types'
 import { AppProxyPage } from '@/pages/AppProxyPage'
 import { developerToolsTitle, LocalDeveloperTools } from '@/components/LocalDeveloperTools'
 import { CloudSyncPage } from '@/pages/CloudSyncPage'
@@ -20,7 +20,48 @@ import { WinBridgePage } from '@/pages/WinBridgePage'
 import { PrismPageShell, PrismSplitWorkspace } from '@/prism/PrismLayout'
 import { PrismGroupedCard, PrismHairlineDivider, PrismSettingRow } from '@/prism/PrismKit'
 import type { HacGlyph } from '@/prism/HacIcon'
-import { useAppStore, type ToolDetailKey } from '@/store/useAppStore'
+import { useAppStore } from '@/store/useAppStore'
+
+// One source for split and compact routes. Host support controls visibility,
+// whereas transient core readiness is evaluated inside the detail page.
+type Section = 'monitoring' | 'routing' | 'services' | 'system' | 'updates'
+type Entry = { section: Section; page: React.ComponentType<{ embedded?: boolean }>; supported?: () => boolean }
+const registry = {
+  traffic_stats: { section: 'monitoring', page: TrafficStatsPage },
+  connections: { section: 'monitoring', page: ConnectionsPage },
+  logs: { section: 'monitoring', page: LogsPage },
+  singbox_dashboard: { section: 'monitoring', page: SingBoxDashboardPage, supported: () => !isRadium },
+  routing: { section: 'routing', page: RoutingPage },
+  rule_sets: { section: 'routing', page: RuleSetsPage, supported: () => isRadium && macCommands?.ruleSets !== false },
+  win_bridge: { section: 'routing', page: WinBridgePage, supported: () => !isMacDesktop },
+  app_proxy: { section: 'routing', page: AppProxyPage, supported: () => !isMacDesktop ||
+    (macEdition === 'release' && macCommands?.perApp !== false) },
+  tailscale: { section: 'services', page: TailscalePage },
+  mcp: { section: 'services', page: McpPage, supported: () => isRadium && macCommands?.mcp !== false },
+  developer_tools: { section: 'services', page: LocalDeveloperTools, supported: () => isMacDesktop },
+  settings: { section: 'system', page: SettingsPage },
+  cloud_sync: { section: 'system', page: CloudSyncPage },
+  updates: { section: 'updates', page: UpdatePage }
+} satisfies Record<string, Entry>
+
+export type ToolDetailKey = keyof typeof registry
+
+function available(key: ToolDetailKey) {
+  const entry: Entry = registry[key]
+  return entry && (!entry.supported || entry.supported())
+}
+
+export const ToolContent: React.FC<{
+  route: ToolDetailKey
+  embedded?: boolean
+  onRuleCount?: (count: number | null) => void
+}> = ({ route, embedded = false, onRuleCount }) => {
+  const key = route === 'win_bridge' && isMacDesktop ? 'app_proxy' : route
+  if (key !== 'app_proxy' && !available(key)) return embedded ? null : <ToolsPage />
+  if (key === 'routing') return <RoutingPage embedded={embedded} onRuleCount={onRuleCount} />
+  const Page = registry[key].page
+  return <Page embedded={embedded} />
+}
 
 export const ToolsPage: React.FC = () => {
   const settings = useAppStore((s) => s.settings)
@@ -34,6 +75,7 @@ export const ToolsPage: React.FC = () => {
   const coreDisconnected = useAppStore((s) => s.coreDisconnected)
   const meta = useAppStore((s) => s.meta)
   const updateState = useAppStore((s) => s.updateState)
+  const trial = useAppStore(s => s.macTrialPending)
   const toolsDetail = useAppStore((s) => s.toolsDetail)
   const updateTab = useAppStore((s) => s.updateTab)
   const setToolsDetail = useAppStore((s) => s.setToolsDetail)
@@ -41,16 +83,22 @@ export const ToolsPage: React.FC = () => {
   const openUpdateCenter = useAppStore((s) => s.openUpdateCenter)
 
   useEffect(() => {
-    if (isRustNetworkLab && window.hacbox.macMcp && !coreDisconnected) void mcpAction('status')
-  }, [coreDisconnected, mcpAction])
+    if (available('mcp') && window.hacbox.macMcp && !coreDisconnected && !trial) void mcpAction('status')
+  }, [coreDisconnected, mcpAction, trial])
 
   const t = macText(settings?.language)
   const strings = resolveStrings(settings?.language || 'ZH_CN')
   const isWindows = !isMacDesktop && meta?.platform !== 'darwin'
-  const canEditPerApp = !isMacDesktop || (macEdition === 'release' && !coreDisconnected &&
+  const canEditPerApp = !isMacDesktop || (available('app_proxy') && !coreDisconnected && !trial &&
     desktopNetwork(macEdition, status?.macNetwork).perApp)
   const localPort = (status?.state === 'RUNNING' && status.mixedPort) || settings?.mixedPort
-  const enabledRules = rules.filter((r) => r.enabled).length
+  const profiles = useAppStore(s => s.profiles)
+  const groups = useAppStore(s => s.groups)
+  const routingProfiles = useAppStore(s => s.routingProfiles)
+  const [detailCount, setDetailCount] = useState<number | null>(null)
+  const enabledRules = useMemo(() =>
+    routingScope(settings, groups, profiles, routingProfiles, rules).rules.filter(r => r.enabled).length,
+    [settings, groups, profiles, routingProfiles, rules])
   const winBridgeCount =
     (settings?.winBridgeBundles || []).length +
     (settings?.winBridgeEntries || []).filter((e) => e.enabled).length
@@ -100,54 +148,20 @@ export const ToolsPage: React.FC = () => {
     if (!isSplit) openSubPage(key)
   }
 
-  const activeTool = toolsDetail === 'updates' ? 'update_' + updateTab
-    : toolsDetail === 'app_proxy' && !canEditPerApp ? 'developer_tools' : toolsDetail
-
-  const renderDetail = () => {
-    switch (toolsDetail) {
-      case 'traffic_stats':
-        return <TrafficStatsPage embedded />
-      case 'logs':
-        return <LogsPage embedded />
-      case 'singbox_dashboard':
-        return isRustNetworkLab ? null : <SingBoxDashboardPage embedded />
-      case 'routing':
-        return <RoutingPage embedded />
-      case 'rule_sets':
-        return <RuleSetsPage embedded />
-      case 'mcp':
-        return isRustNetworkLab ? <McpPage embedded /> : null
-      case 'tailscale':
-        return <TailscalePage embedded />
-      case 'win_bridge':
-        return isMacDesktop ? <AppProxyPage embedded /> : <WinBridgePage embedded />
-      case 'app_proxy':
-        return <AppProxyPage embedded />
-      case 'developer_tools':
-        return isMacDesktop ? <LocalDeveloperTools embedded /> : null
-      case 'cloud_sync':
-        return <CloudSyncPage embedded />
-      case 'updates':
-        return <UpdatePage embedded />
-      case 'settings':
-        return <SettingsPage embedded />
-      default:
-        return <ConnectionsPage embedded />
-    }
-  }
+  const activeTool = toolsDetail === 'updates' ? 'update_' + updateTab : toolsDetail
 
   return (
     <PrismPageShell title={strings.navTools} scroll={false}>
       <PrismSplitWorkspace
-        activeKey={isRustNetworkLab ? activeTool : undefined}
+        activeKey={isRadium ? activeTool : undefined}
         detail={
           <div key={toolsDetail} className="flex-1 min-h-0 min-w-0 w-full flex flex-col hb-page-enter">
-            {renderDetail()}
+            <ToolContent route={toolsDetail} embedded onRuleCount={setDetailCount} />
           </div>
         }
         master={(isSplit) => {
           type RailRow = {
-            id: string
+            id: ToolDetailKey | 'data_dir' | 'update_app' | 'update_core'
             glyph: HacGlyph
             title: string
             subtitle?: string
@@ -157,7 +171,7 @@ export const ToolsPage: React.FC = () => {
             onClick?: () => void
           }
 
-          const nativeDashboardEnabled = !isRustNetworkLab && Boolean(
+          const nativeDashboardEnabled = available('singbox_dashboard') && Boolean(
             settings?.externalController?.native?.enabled && settings?.externalController?.native?.dashboard
           )
           const nativePort = settings?.externalController?.native?.port || 9091
@@ -175,7 +189,7 @@ export const ToolsPage: React.FC = () => {
           const monitoring = [
             page('traffic_stats', 'BarChart', strings.trafficStatsTitle),
             page('connections', 'Connections', strings.navConnections, String(activeConnections)),
-            page('logs', 'Logs', isRustNetworkLab ? t('日志', '日誌', 'Logs') : strings.navLogs, String(logCount))
+            page('logs', 'Logs', isRadium ? t('日志', '日誌', 'Logs') : strings.navLogs, String(logCount))
           ]
           if (nativeDashboardEnabled) {
             monitoring.push(page('singbox_dashboard', 'Monitor', strings.navSingBoxDashboard,
@@ -183,20 +197,21 @@ export const ToolsPage: React.FC = () => {
                 nativeLive ? strings.sbDashRunningTag : strings.sbDashDegradedTag))
           }
 
-          const routing = page('routing', 'Route', strings.navRouting, String(enabledRules))
+          const routing = page('routing', 'Route', strings.navRouting, String(detailCount ?? enabledRules))
           const perApp: RailRow[] = []
           if (isWindows) perApp.push(page('win_bridge', 'Bolt', strings.navWinBridge, winBridgeSummary))
-          if (canEditPerApp) {
+          if (available('app_proxy') && (isRadium || canEditPerApp)) {
             perApp.push(page('app_proxy', 'Apps',
-              isRustNetworkLab ? t('分应用代理', '分應用程式代理', 'Per-App Proxy') : strings.tunAppProxyTitle,
-              tunPerAppSummary))
+              isRadium ? t('分应用代理', '分應用程式代理', 'Per-App Proxy') : strings.tunAppProxyTitle,
+              canEditPerApp ? tunPerAppSummary : coreDisconnected
+                ? t('内核离线', '核心離線', 'Offline') : t('暂不可用', '暫時無法使用', 'Unavailable')))
           }
           const tailscale = page('tailscale', 'Tailscale', strings.tailscaleTitle, tailscaleSummary)
           const developer: RailRow[] = []
           if (isMacDesktop) {
             const row = page('developer_tools', 'Code', developerToolsTitle(settings?.language || 'ZH_CN'))
             const port = !coreDisconnected && localPort ? localPort : undefined
-            if (isRustNetworkLab) {
+            if (isRadium) {
               row.valueText = port ? ':' + port : undefined
             } else {
               row.subtitle = [
@@ -204,11 +219,10 @@ export const ToolsPage: React.FC = () => {
                 port && '127.0.0.1:' + port
               ].filter(Boolean).join(' · ') || undefined
             }
-            row.selected ||= isSplit && toolsDetail === 'app_proxy' && !canEditPerApp
             developer.push(row)
           }
           const preferences = page('settings', 'Settings', strings.navSettings)
-          const sync = page('cloud_sync', 'Cloud', isRustNetworkLab ? t('云同步', '雲端同步', 'Cloud Sync') : strings.navCloudSync,
+          const sync = page('cloud_sync', 'Cloud', isRadium ? t('云同步', '雲端同步', 'Cloud Sync') : strings.navCloudSync,
             settings?.webdavUrl?.trim() ? 'WebDAV' : strings.offLabel)
           const dataDir: RailRow = {
             id: 'data_dir', glyph: 'Folder', title: strings.openDataDir, selected: false, showChevron: true,
@@ -218,7 +232,7 @@ export const ToolsPage: React.FC = () => {
             {
               id: 'update_app',
               glyph: 'Update',
-              title: isRustNetworkLab && updateState?.macAutomatic !== undefined
+              title: isRadium && updateState?.macAutomatic !== undefined
                 ? macText(settings?.language)('软件更新', '軟體更新', 'Software Update')
                 : isMacDesktop ? appName : 'HacBox Desktop',
               valueText:
@@ -239,7 +253,7 @@ export const ToolsPage: React.FC = () => {
           ]
           const renderGroup = (rows: RailRow[]) => (
             <PrismGroupedCard padded={isSplit}
-              className={isSplit && isRustNetworkLab ? 'flex flex-col gap-[2px]' : undefined}>
+              className={isSplit && isRadium ? 'flex flex-col gap-[2px]' : undefined}>
               {rows.map((row, idx) => {
                 const prevSelected = idx > 0 && rows[idx - 1].selected
                 return (
@@ -267,7 +281,7 @@ export const ToolsPage: React.FC = () => {
             </PrismGroupedCard>
           )
 
-          if (!isRustNetworkLab) {
+          if (!isRadium) {
             return (
               <div className="space-y-4">
                 {renderGroup(monitoring)}
@@ -281,13 +295,20 @@ export const ToolsPage: React.FC = () => {
           const mcp = page('mcp', 'Link', t('MCP 服务', 'MCP 服務', 'MCP Service'),
             coreDisconnected || mcpEndpoint === null ? '—' :
               mcpEndpoint ? t('运行中', '執行中', 'Running') : strings.offLabel)
-          const groups: [string, RailRow[]][] = [
-            [t('运行监控', '執行監控', 'Monitoring'), monitoring],
-            [t('路由与分流', '路由與分流', 'Routing & Rules'), [routing, ruleSets, ...perApp]],
-            [t('网络服务', '網路服務', 'Network Services'), [tailscale, mcp, ...developer]],
-            [t('系统与数据', '系統與資料', 'System & Data'), [preferences, sync, dataDir]],
-            [t('版本与更新', '版本與更新', 'Versions & Updates'), updates]
-          ]
+          const sections: Record<Section, [string, RailRow[]]> = {
+            monitoring: [t('运行监控', '執行監控', 'Monitoring'), []],
+            routing: [t('路由与分流', '路由與分流', 'Routing & Rules'), []],
+            services: [t('网络服务', '網路服務', 'Network Services'), []],
+            system: [t('系统与数据', '系統與資料', 'System & Data'), []],
+            updates: [t('版本与更新', '版本與更新', 'Versions & Updates'), []]
+          }
+          for (const row of [...monitoring, routing, ruleSets, ...perApp, tailscale, mcp, ...developer, preferences, sync, dataDir, ...updates]) {
+            const { id } = row
+            if (id === 'data_dir') sections.system[1].push(row)
+            else if (id === 'update_app' || id === 'update_core') sections.updates[1].push(row)
+            else if (available(id)) sections[registry[id].section][1].push(row)
+          }
+          const groups = Object.values(sections).filter(([, rows]) => rows.length > 0)
           return (
             <div className="space-y-4">
               {groups.map(([label, rows], index) => (

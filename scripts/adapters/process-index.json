@@ -1,0 +1,47 @@
+{
+  "id": "process-index",
+  "module": "github.com/sagernet/sing-box",
+  "version": "v1.14.6",
+  "file": "common/process/searcher_darwin_shared.go",
+  "darwinOnly": true,
+  "purpose": "按端口索引连接并合并并发快照",
+  "regression": "TestMacSnapshotMatching",
+  "removeWhen": "上游提供等价的进程定位、重用和失效管理",
+  "edits": [
+    {
+      "before": "type darwinSnapshot struct {",
+      "after": "type darwinSnapshot struct {\n ports *bariumPortIndex",
+      "count": 1
+    },
+    {
+      "before": "type darwinConnectionFinder struct {",
+      "after": "type darwinConnectionFinder struct {\n loads map[string]*bariumSnapshotLoad",
+      "count": 1
+    },
+    {
+      "before": "clear(f.snapshots)",
+      "after": "clear(f.snapshots);clear(f.loads)",
+      "count": 1
+    },
+    {
+      "before": "for attempt := range 2 {",
+      "after": "var rejected *bariumPortIndex; for range 2 {",
+      "count": 1
+    },
+    {
+      "before": "f.loadSnapshot(networkName, attempt > 0)",
+      "after": "f.loadSnapshot(networkName, rejected)",
+      "count": 1
+    },
+    {
+      "before": "entry, matchKind, err := matchDarwinConnectionEntry(snapshot.entries,",
+      "after": "rejected=snapshot.ports; entry, matchKind, err := matchDarwinConnectionEntry((*snapshot.ports)[source.Port()],",
+      "count": 1
+    },
+    {
+      "before": "func (f *darwinConnectionFinder) loadSnapshot(network string, forceRefresh bool) (darwinSnapshot, bool, error) {\n\tf.access.Lock()\n\tdefer f.access.Unlock()\n\tif !forceRefresh {\n\t\tif snapshot, loaded := f.snapshots[network]; loaded && time.Since(snapshot.createdAt) < f.ttl {\n\t\t\treturn snapshot, true, nil\n\t\t}\n\t}\n\tsnapshot, err := f.builder(network)\n\tif err != nil {\n\t\treturn darwinSnapshot{}, false, err\n\t}\n\tf.snapshots[network] = snapshot\n\treturn snapshot, false, nil\n}",
+      "after": "",
+      "count": 1
+    }
+  ]
+}

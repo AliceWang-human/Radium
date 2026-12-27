@@ -1,0 +1,32 @@
+{
+  "id": "tun-stop-pipe",
+  "module": "github.com/sagernet/sing-tun",
+  "version": "v0.9.7-0.20261126024553-adc31e26d330",
+  "file": "internal/fdbased_darwin/packet_dispatchers.go",
+  "darwinOnly": true,
+  "purpose": "Darwin 网络接管结束后释放额外的停止管道",
+  "regression": "TestMacTunDispatcherReleasesStopPipe",
+  "removeWhen": "上游在所有退出路径关闭该管道且停止与释放不再竞争",
+  "edits": [
+    {
+      "before": "import (",
+      "after": "// Barium modification: release the dispatcher stop pipe on Darwin.\nimport (\n\t\"sync\"\n",
+      "count": 1
+    },
+    {
+      "before": "\tstopfd.StopFD\n",
+      "after": "\tstopfd.StopFD\n\tstopOnce sync.Once\n",
+      "count": 1
+    },
+    {
+      "before": "func (d *recvMMsgDispatcher) release() {",
+      "after": "func (d *recvMMsgDispatcher) Stop() {\n\td.stopOnce.Do(d.StopFD.Stop)\n}\n\nfunc (d *recvMMsgDispatcher) release() {",
+      "count": 1
+    },
+    {
+      "before": "_ = d.poller.Close()\n\td.mgr.close()",
+      "after": "_ = d.poller.Close()\n\t// An I/O error can end dispatch before the NIC calls Stop. Wait for\n\t// a concurrent signal or suppress a late write to a recycled FD.\n\td.stopOnce.Do(func() {})\n\t_ = d.StopFD.Close()\n\td.mgr.close()",
+      "count": 1
+    }
+  ]
+}

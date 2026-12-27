@@ -1,4 +1,5 @@
-import { defaultSyncFile, isMacDesktop, isMacLab, syncFolder, isRustNetworkLab } from '@/utils/identity'
+import { cloudResult } from '@shared/operations'
+import { defaultSyncFile, isMacDesktop, isMacLab, syncFolder, isRadium } from '@/utils/identity'
 import { macStateError, macText } from '@/utils/macAccess'
 import React, { useEffect, useRef, useState } from 'react'
 import { resolveStrings } from '@/i18n/strings'
@@ -52,7 +53,7 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
   const [busy, setBusy] = useState<CloudAction | null>(null)
   const pending = useRef(false)
   const [remoteMeta, setRemoteMeta] = useState<CloudRemoteMeta | null>(null)
-  type PushPreview = { conflict: true; token: string; profileCount: number; ruleCount: number; groupCount: number; localGroups: number; localProfiles: number; localRules: number }
+  type PushPreview = { conflict: true; missing?: boolean; token: string; profileCount: number; ruleCount: number; groupCount: number; localGroups: number; localProfiles: number; localRules: number }
   const [pushPreview, setPushPreview] = useState<PushPreview | null>(null)
   const [confirmPullOpen, setConfirmPullOpen] = useState(false)
   const [passDialogOpen, setPassDialogOpen] = useState(false)
@@ -131,6 +132,14 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
   }
   const syncError = (error: unknown) => {
     const message = typeof (error as Error)?.message === 'string' ? (error as Error).message : String(error)
+    if (message.includes('operation_outcome_unknown')) {
+      setPushPreview(null)
+      return toast(t('云端写入结果待核对。请先检查云端快照。','雲端寫入結果待核對。請先檢查雲端快照。','Upload not yet confirmed. Inspect the remote snapshot first.'),'error')
+    }
+    if (message.includes('sync_remote_written_local_pending')) {
+      setPushPreview(null)
+      return toast(t('云端已写入，本机记录待核对。再次点上传会先读取云端并核对。','雲端已寫入，本機記錄待核對。再次點上傳會先讀取雲端並核對。','Cloud copy saved. Choose Upload again to verify the remote copy and reconcile the local record.'),'error')
+    }
     if (message.includes('sync_no_etag')) return toast(t('服务器未提供可靠版本标识，请更换云端文件名另存。', '伺服器未提供可靠版本識別，請更換雲端檔名另存。', 'No strong version tag. Save under a new backup filename.'), 'error')
     if (message.includes('sync_remote_conflict') || message.includes('backup_stale')) {
       setPushPreview(null)
@@ -234,6 +243,7 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
       await ensureWebDavSaved()
       const res = await window.hacbox.rpc<{
         ok: boolean
+        reconciled?: boolean
         updatedAtMs: number
         groupCount: number
         profileCount: number
@@ -260,7 +270,7 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
         ruleCount: res.ruleCount,
         sizeBytes: 0
       })
-      toast(isEn ? 'Synced to cloud' : '已上传到云端', 'success')
+      toast(cloudResult(res, t), res.reconciled ? 'info' : 'success')
     } catch (err) {
       if (sameTarget()) syncError(err)
     } finally {
@@ -310,7 +320,7 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
 
   return (
     <PrismPageShell
-      title={isRustNetworkLab ? macText(settings?.language)('云同步', '雲端同步', 'Cloud Sync') : strings.navCloudSync}
+      title={isRadium ? macText(settings?.language)('云同步', '雲端同步', 'Cloud Sync') : strings.navCloudSync}
       showBack={!embedded}
       onBack={goBack}
       embedded={embedded}
@@ -325,6 +335,7 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
         />
       }
     >
+      {(busy || pushPreview || confirmPullOpen || passDialogOpen || fileDialogOpen || webdavDialogOpen) && <span hidden data-lightweight-draft="" />}
       <div className="max-w-[560px] mx-auto w-full space-y-4">
         {/* Card 1: WebDAV Server + Primary Sync Actions */}
         <PrismCard padding="p-4" radius={24} className="space-y-4">
@@ -452,14 +463,16 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
         </PrismGroupedCard>
       </div>
 
-      {pushPreview && <PrismDialog open title={t('确认替换云端快照？','確認取代雲端快照？','Replace cloud backup?')} onClose={() => setPushPreview(null)}>
-        <p>{t('云端快照尚未同步到本机。取消可保留两份并改名另存。','雲端快照尚未同步到本機。取消可保留兩份並改名另存。','This remote version is new to this Mac. Cancel to keep both and choose another filename.')}</p>
+      {pushPreview && <PrismDialog open title={pushPreview.missing ? t('重新创建云端快照？','重新建立雲端快照？','Recreate the cloud backup?') : t('确认替换云端快照？','確認取代雲端快照？','Replace cloud backup?')} onClose={() => setPushPreview(null)}>
+        <p>{pushPreview.missing
+          ? t('上次上传尚未核对，云端文件已不存在。确认后将使用当前配置重新创建。','上次上傳尚未核對，雲端檔案已不存在。確認後會使用目前設定重新建立。','The previous upload is unconfirmed and the remote file is missing. Recreate it using the current settings?')
+          : t('云端快照尚未同步到本机。取消可保留两份并改名另存。','雲端快照尚未同步到本機。取消可保留兩份並改名另存。','This remote version is new to this Mac. Cancel to keep both and choose another filename.')}</p>
         <p className="my-3">{t('分组 / 节点 / 规则','群組 / 節點 / 規則','Groups / nodes / rules')}</p>
         <p>{t('云端','雲端','Cloud')}　{pushPreview.groupCount} / {pushPreview.profileCount} / {pushPreview.ruleCount}</p>
         <p>{t('本机','本機','Local')}　{pushPreview.localGroups} / {pushPreview.localProfiles} / {pushPreview.localRules}</p>
         <div className="mt-4 flex justify-end gap-2">
           <PrismPillButton variant="ghost" onClick={() => setPushPreview(null)}>{strings.cancel}</PrismPillButton>
-          <PrismPillButton disabled={!!busy || !canPush} onClick={() => void handlePush(pushPreview.token)}>{t('替换云端','取代雲端','Replace remote')}</PrismPillButton>
+          <PrismPillButton disabled={!!busy || !canPush} onClick={() => void handlePush(pushPreview.token)}>{pushPreview.missing ? t('重新创建','重新建立','Recreate') : t('替换云端','取代雲端','Replace remote')}</PrismPillButton>
         </div>
       </PrismDialog>}
 
@@ -488,6 +501,21 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
                 : remoteMeta.deviceName || remoteMeta.platform} ({remoteMeta.groupCount}{' '}
               {t('分组，', '分組，', 'groups, ')}{remoteMeta.profileCount} {t('节点，', '節點，', 'nodes, ')}
               {remoteMeta.ruleCount} {t('规则', '規則', 'rules')})
+            </div>
+          )}
+          {remoteMeta?.ruleSetChanges && (
+            <div className="text-xs max-h-32 overflow-auto space-y-1 break-words">
+              {([
+                ['added', t('新增规则集', '新增規則集', 'Add rule sets')],
+                ['replaced', t('替换规则集', '替換規則集', 'Replace rule sets')],
+                ['removed', t('移除规则集及本地文件', '移除規則集及本機檔案', 'Remove rule sets and local files')],
+                ['retained', t('保留本地规则集', '保留本機規則集', 'Keep local rule sets')]
+              ] as const).map(([key, label]) => {
+                const tags = remoteMeta.ruleSetChanges?.[key]
+                return tags?.length ? <p key={key} className={key === 'removed' ? 'font-semibold' : undefined}>
+                  {label} ({tags.length}) · {tags.join(', ')}
+                </p> : null
+              })}
             </div>
           )}
           {!!remoteMeta?.ruleDependencies?.length && <p className="text-xs max-h-40 overflow-auto whitespace-pre-wrap break-words">

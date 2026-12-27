@@ -217,7 +217,7 @@ func TestMacContinuityNodeAndLastRemoval(t *testing.T) {
 			method string
 			args   json.RawMessage
 		}{
-			{"profile/delete", params}, {"group/delete", json.RawMessage(fmt.Sprintf(`{"groupId":%d}`, g.ID))},
+			{"profile/delete", params}, {"group/delete", json.RawMessage(fmt.Sprintf(`{"groupId":%d,"confirmed":true,"revision":%d,"baseRevision":%q}`, g.ID, s.stateSnapshot().ConfigRevision, editRevisionFor(t, s, g.ID)))},
 		} {
 			if _, err := s.dispatch(op.method, op.args); err == nil {
 				t.Fatal("unrestored deletion committed")

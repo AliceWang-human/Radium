@@ -60,8 +60,9 @@ function screen(edition = 'release', network = release) {
   const symbols = new Proxy({}, { get: (_, key) => key })
   const viewport = { stageTier: 'large', railCollapsed: false }
   mocks['@/prism/PrismLayout'] = { ...symbols, PrismPageShell: 'PrismPageShell', PrismSplitWorkspace: 'PrismSplitWorkspace',
-    PrismToolbar: 'PrismToolbar', PrismFluidGrid: 'PrismFluidGrid', usePrismViewport: () => viewport }
-  const globals = { window: { hacbox: {} }, navigator: { language: 'en' }, require: k => mocks[k] || symbols }
+    usePrismDetailDraft: active => { viewport.draftHeld = active }, PrismToolbar: 'PrismToolbar', PrismFluidGrid: 'PrismFluidGrid', usePrismViewport: () => viewport }
+  mocks.react.useLayoutEffect = fn => fn()
+  const globals = { window: { hacbox: {} }, navigator: { language: 'en' }, require: k => k==='@shared/rpc-errors' ? require('./test-support/rpc-errors.cjs') : ['./probes', './session', './logFeed', './navigation', './egressCache', './egress', './appInventory', './updates'].includes(k) ? load('renderer/src/store/' + k.slice(2) + '.ts') : mocks[k] || symbols }
   function load(file) {
     if (!compiled.has(file)) {
       const code = fs.readFileSync(path.join(__dirname, '../src', file), 'utf8')
@@ -73,6 +74,7 @@ function screen(edition = 'release', network = release) {
     compiled.get(file).runInNewContext({ ...globals, exports })
     return exports
   }
+  mocks['@shared/operations'] = load('shared/operations.ts')
   mocks['@shared/types'] = load('shared/types.ts')
   mocks['@/utils/macAccess'] = load('renderer/src/utils/macAccess.ts')
   mocks['@/i18n/strings'] = load('renderer/src/i18n/strings.ts')
@@ -126,9 +128,10 @@ test('Tools exposes per-app and Developer Tools separately in both layouts only 
         if (!split) assert.equal(f.state.page, 'app_proxy')
       }
     }
-    const route = f.render('AppProxyPage')[0]
-    assert.equal(route.tag, supported ? 'PerAppScopeView' : 'Developer')
-    if (supported) assert.equal(route.scope, 'tun')
+    const route = f.render('AppProxyPage')
+    assert.ok(!route.some(row => row.tag === 'Developer'))
+    if (supported) assert.equal(route.find(r => r.tag === 'PerAppScopeView').scope, 'tun')
+    else assert.ok(route.some(r => r.role === 'status'))
     assert.deepEqual(f.calls, [])
   }
 })
@@ -489,7 +492,12 @@ test('routing editor keeps final-only subscriptions scoped and preserves importe
   f.state.ruleSetEntries = []
   f.state.loadRuleSets = () => {}
   const saved = []
-  f.state.saveRule = async rule => saved.push(structuredClone(rule))
+  const originals = []
+  f.state.saveRule = async (rule, base) => {
+    saved.push(structuredClone(rule))
+    originals.push(base)
+    return true
+  }
   const page = f.render('RoutingPage')
   assert.equal(page.some(n => n.glyph === 'Reset' || n.children === 'Global'), false)
   page.find(n => n.glyph === 'Add').onClick()
@@ -509,6 +517,23 @@ test('routing editor keeps final-only subscriptions scoped and preserves importe
   assert.equal(f.byTab('tcp,udp').value, 'tcp,udp')
   await f.find('form').onSubmit({ preventDefault() {} })
   assert.deepEqual(saved[1], scoped)
+  assert.equal(originals[1], scoped)
+  f.render()
+  assert.equal(f.viewport.draftHeld, false)
+  f.render().find(n => n.tag === 'button' && n['aria-label'] === '编辑').onClick()
+  f.render().find(n => n.tag === 'PrismTextField' && n.value === 'Editor').onChange('Draft')
+  f.state.rules = f.state.rules.map(r => r.id === scoped.id ? { ...r, name: 'Changed', enabled: false } : r)
+  const conflict = f.render()
+  assert.equal(f.viewport.draftHeld, true)
+  assert.ok(conflict.some(n => n.role === 'alert'))
+  await f.find('form').onSubmit({ preventDefault() {} })
+  assert.equal(saved.length, 2)
+  conflict.find(n => n.tag === 'PrismPillButton' && n.children === '保留草稿').onClick()
+  f.render()
+  await f.find('form').onSubmit({ preventDefault() {} })
+  assert.equal(saved[2].name, 'Draft')
+  assert.equal(saved[2].enabled, false)
+  assert.equal(originals[2].name, 'Changed')
 })
 
 test('Proxies toolbar cancels only its batch, keeping streamed results and overlapping single and policy tests', async () => {
@@ -575,7 +600,11 @@ test('Proxies toolbar cancels only its batch, keeping streamed results and overl
 test('cancel overtaking batch submission retries only its ID, stale actions and transport loss leave no busy state', async () => {
   const { f, get, api } = await storeFixture()
   const batches = [], cancels = []
-  f.globals.window.setTimeout = resolve => { queueMicrotask(resolve); return 1 }
+  f.globals.window.setTimeout = (resolve,ms) => {
+    // Advance cancellation backoff without expiring a freshly displayed toast.
+    if (ms < 3000) queueMicrotask(resolve)
+    return 1
+  }
   api.reply = (method, params) => {
     if (method === 'urltest/batch') return new Promise(resolve => batches.push({ ...params, resolve }))
     assert.equal(method, 'urltest/cancel')
@@ -609,7 +638,7 @@ test('cancel overtaking batch submission retries only its ID, stale actions and 
 test('Radium tools group all 14 actions, preserve direct navigation and update tabs at both widths', () => {
   for (const split of [true, false]) {
     const f = screen()
-    f.mocks['@/utils/identity'].isRustNetworkLab = true
+    f.mocks['@/utils/identity'].isRadium = true
     f.state.updateState = { macAutomatic: false, currentVersion: require('../../rust-desktop/tauri.network.conf.json').version }
     f.state.mcpEndpoint = ''
     f.state.openUpdateCenter = (tab, wide) => f.calls.push([tab, wide])
@@ -636,14 +665,23 @@ test('Radium tools group all 14 actions, preserve direct navigation and update t
     assert.equal(f.rows(split)[7].valueText, '运行中')
     f.state.coreDisconnected = true
     const offline = f.rows(split)
-    assert.ok(!offline.some(n => n.title === '分应用代理'))
+    const perApp = offline.find(n => n.title === '分应用代理')
+    assert.equal(perApp.valueText, '内核离线')
+    perApp.onClick()
+    assert.equal(f.state.toolsDetail, 'app_proxy')
+    assert.equal(f.rows(split).find(n => n.title === '分应用代理').selected, split)
+    assert.match(f.render('AppProxyPage').find(n => n.role === 'status').children, /重新连接/)
+    f.state.coreDisconnected = false
+    assert.ok(f.render('AppProxyPage').some(n => n.tag === 'PerAppScopeView'))
+    assert.equal(f.state.toolsDetail, 'app_proxy')
+    assert.deepEqual(f.writes, [])
     assert.equal(offline.find(n => n.title === 'MCP 服务').valueText, '—')
   }
 })
 
 async function radiumFixture(preference) {
   const f = screen()
-  f.mocks['@/utils/identity'].isRustNetworkLab = true
+  f.mocks['@/utils/identity'].isRadium = true
   f.mocks.zustand = require('zustand')
   const polls = []
   const timers = new Map()

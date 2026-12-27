@@ -1,0 +1,17 @@
+{
+  "id": "hysteria-half-close",
+  "module": "github.com/sagernet/sing-quic",
+  "version": "v0.7.2-0.20261126024618-6fa4bb84d0bd",
+  "file": "hysteria2/client.go",
+  "darwinOnly": true,
+  "purpose": "单向写入结束后继续接收 Hysteria2 响应",
+  "regression": "TestMacHysteria2HalfClose",
+  "removeWhen": "上游的 CloseWrite 保留读方向和会话配额",
+  "edits": [
+    {
+      "before": "func (c *clientConn) Close() error {\n\tc.Stream.CancelRead(0)",
+      "after": "func (c *clientConn) CloseWrite() error {\n\treturn c.Stream.Close()\n}\n\nfunc (c *clientConn) Close() error {\n\tc.Stream.CancelRead(0)",
+      "count": 1
+    }
+  ]
+}

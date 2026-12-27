@@ -1,8 +1,17 @@
 //! One desktop owner per private home. The default Lab is strictly stdio-only.
+mod commands;
+pub use commands::{allowed, during_trial};
+mod issues;
 #[cfg(feature = "network")]
 mod mcp;
+#[cfg(test)]
+use issues::safe_error;
+pub use issues::{CommandFailure, DetailedReply};
+mod idle_ip;
+pub use idle_ip::IdleChecks;
 #[cfg(feature = "network")]
 mod network;
+mod transport;
 #[cfg(feature = "network")]
 use std::os::unix::process::CommandExt;
 const DATA_NAME: &str = if cfg!(feature = "network") {
@@ -37,162 +46,6 @@ const INVALID: &str = "实验核心响应无效";
 const MAX: usize = 65 << 20;
 const LIMIT: usize = 48;
 const SEED: &[u8] = include_bytes!("../../rust-lab/fixtures/seed.json");
-
-pub fn allowed(method: &str, test: bool) -> bool {
-    match method {
-        #[cfg(feature = "network")]
-        "privilege/install" | "privilege/uninstall" => !test,
-        "state/get"
-        | "profile/select"
-        | "profile/save"
-        | "profile/delete"
-        | "profile/exportLink"
-        | "profiles/clearLatencies"
-        | "profiles/deleteTimedOut"
-        | "profiles/deduplicate"
-        | "profiles/exportLinks"
-        | "profiles/resetTraffic"
-        | "group/activate"
-        | "group/save"
-        | "group/edit"
-        | "group/delete"
-        | "policy/list"
-        | "policy/runtimeGroups"
-        | "policy/save"
-        | "policy/delete"
-        | "policy/reorder"
-        | "policy/applyTemplate"
-        | "policy/select"
-        | "rule/save"
-        | "rule/delete"
-        | "rule/resetDefaults"
-        | "config/undo"
-        | "routingProfile/save"
-        | "routingProfile/duplicate"
-        | "routingProfile/delete"
-        | "routingProfile/select"
-        | "ruleset/list"
-        | "traffic/stats"
-        | "traffic/reset"
-        | "logs/recent"
-        | "logs/clear"
-        | "logs/setStream"
-        | "urltest/cancel"
-        | "localPort/tools"
-        | "privilege/status"
-        | "core/checkConfig"
-        | "core/previewConfig"
-        | "connections/list"
-        | "tailscale/status" => true,
-        "import/text"
-        | "subscription/importRaw"
-        | "settings/update"
-        | "subscription/add"
-        | "subscription/refresh"
-        | "subscription/refreshAll"
-        | "policy/testGroup"
-        | "urltest/batch"
-        | "ruleset/save"
-        | "ruleset/delete"
-        | "ruleset/updateAll"
-        | "ruleset/update"
-        | "sync/test"
-        | "sync/push"
-        | "sync/pull"
-        | "sync/inspect"
-        | "localPort/check"
-        | "localPort/suggest"
-        | "localPort/forgetTool"
-        | "apps/syncLocalTool"
-        | "apps/installed"
-        | "apps/running"
-        | "apps/bundles"
-        | "connections/close"
-        | "connections/closeAll"
-        | "egress/inspect"
-        | "core/start"
-        | "core/stop"
-        | "core/reload"
-        | "tailscale/setExitNode"
-        | "tailscale/ping"
-        | "tailscale/logout" => !test,
-        _ => false,
-    }
-}
-
-fn safe_error(message: &str) -> String {
-    if let Some((code, _)) = message.split_once(':')
-        && matches!(
-            code,
-            "mac_tun_authorization_required"
-                | "mac_proxy_recovery_pending"
-                | "mac_proxy_listener_required"
-                | "mac_proxy_restore_failed"
-                | "mac_network_disconnected"
-                | "mac_network_service_required"
-                | "mac_proxy_conflict"
-                | "mac_proxy_apply_failed"
-                | "mac_tun_start_failed"
-                | "mac_per_app_invalid_match"
-                | "mac_network_busy"
-                | "mac_network_recovery_pending"
-                | "mac_start_cancelled"
-        )
-    {
-        return code.into();
-    }
-    let port = |s: &str| s.parse::<u16>().ok().filter(|p| *p > 0);
-    let mut parts = message.split(':');
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some("local_port_busy"), Some(p), _) if port(p).is_some() => {
-            return format!("local_port_busy:{p}");
-        }
-        (Some("controller_port_busy"), Some(kind @ ("native" | "clash")), Some(p))
-            if port(p).is_some() =>
-        {
-            return format!("controller_port_busy:{kind}:{p}");
-        }
-        (Some("controller_host_unavailable"), Some(kind @ ("native" | "clash")), Some(_)) => {
-            // The UI already has the configured address. Never echo daemon error text.
-            return format!("controller_host_unavailable:{kind}:unavailable");
-        }
-        _ => (),
-    }
-    if message == "tailscale_exit_restore_failed" {
-        return "切换出口后写入与恢复均失败，请核对当前出口。".into();
-    }
-    if message == "this node cannot be exported as a portable share link" {
-        return "profile_not_portable".into();
-    }
-    if message == "group changed; reopen the editor" || message == "group no longer exists" {
-        return "订阅已变更，请重新打开编辑窗口。".into();
-    }
-
-    if message.len() <= 120
-        && message
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c == b'_' || c.is_ascii_digit())
-        && [
-            "backup_",
-            "mac_",
-            "local_",
-            "subscription_",
-            "sync_",
-            "group_",
-            "webdav_",
-            "profile_",
-            "dns_",
-            "custom_",
-            "rule_",
-            "policy_",
-        ]
-        .iter()
-        .any(|p| message.starts_with(p))
-    {
-        return message.into();
-    }
-    "操作未完成，请检查配置及核心状态。".into()
-}
 
 fn lab(status: &Value) -> bool {
     let net = &status["macNetwork"];
@@ -299,10 +152,13 @@ impl Origin {
 
 struct Waiting {
     method: String,
-    response: mpsc::Sender<Reply>,
+    response: mpsc::Sender<DetailedReply>,
 }
 #[derive(Default)]
 struct State {
+    disconnect: Mutex<Option<Events>>,
+    #[cfg(feature = "network")]
+    shutdown_stream: Option<std::net::TcpStream>,
     #[cfg(feature = "network")]
     mcp: mcp::Service,
     pending: Mutex<HashMap<u64, Waiting>>,
@@ -310,6 +166,9 @@ struct State {
     draining: AtomicBool,
     unlocking: AtomicBool,
     next: AtomicU64,
+    idle_checks: Arc<IdleChecks>,
+    work_version: AtomicU64,
+    operation_protocol: AtomicBool,
     close_to_tray: AtomicBool,
     startup_error: Mutex<Option<String>>,
 }
@@ -317,6 +176,9 @@ impl State {
     fn preferences(&self, snap: &Value) {
         #[cfg(feature = "network")]
         self.mcp.status(&snap["status"]);
+        self.idle_checks.observe(&snap["status"]);
+        self.operation_protocol
+            .store(snap["operationProtocol"] == 1, Ordering::Release);
         if let Some(close) = snap["settings"]["closeToTray"].as_bool() {
             self.close_to_tray.store(close, Ordering::Release);
         }
@@ -337,14 +199,6 @@ impl State {
         }
     }
 
-    fn close(&self) {
-        self.closed.store(true, Ordering::Release);
-        #[cfg(feature = "network")]
-        self.mcp.stop();
-        for (_, w) in self.pending.lock().unwrap().drain() {
-            let _ = w.response.send(Err(CLOSED.into()));
-        }
-    }
     fn receive(&self, mut frame: Value, origin: &mut Origin, emit: &Events) -> Result<(), String> {
         if frame["jsonrpc"] != "2.0" {
             return Err(INVALID.into());
@@ -357,6 +211,9 @@ impl State {
             if origin.accepts(name, &frame["params"])? {
                 if name == "event/stateSync" {
                     self.preferences(&frame["params"])
+                }
+                if name == "event/coreState" {
+                    self.idle_checks.observe(&frame["params"]);
                 }
                 #[cfg(feature = "network")]
                 match name {
@@ -373,9 +230,7 @@ impl State {
             return Ok(());
         };
         if let Some(error) = frame.get("error").filter(|e| !e.is_null()) {
-            let _ = w
-                .response
-                .send(Err(safe_error(error["message"].as_str().unwrap_or(""))));
+            let _ = w.response.send(Err(CommandFailure::read(error)));
             return Ok(());
         }
         let result = &frame["result"];
@@ -394,7 +249,8 @@ impl State {
             if origin.snapshot(snap, first)? {
                 self.preferences(snap);
             } else if snap["serverInstanceId"] != origin.id {
-                let _ = w.response.send(Err("已忽略过期状态".into()));
+                let reason = commands::lookup(&w.method).lost_reply("已忽略过期状态");
+                let _ = w.response.send(Err(reason.into()));
                 return Ok(());
             }
         }
@@ -409,6 +265,10 @@ pub struct Client {
     send: mpsc::SyncSender<Vec<u8>>,
 }
 impl Client {
+    #[cfg(feature = "network")]
+    pub fn work_version(&self) -> u64 {
+        self.shared.work_version.load(Ordering::Acquire)
+    }
     pub fn close_to_tray(&self) -> bool {
         !self.closed() && self.shared.close_to_tray.load(Ordering::Acquire)
     }
@@ -419,6 +279,13 @@ impl Client {
         self.send_request(method, params, false)
     }
     fn send_request(&self, method: &str, params: Value, lifecycle: bool) -> Reply {
+        self.send_detailed(method, params, lifecycle)
+            .map_err(CommandFailure::legacy)
+    }
+    pub fn desktop_request(&self, method: &str, params: Value) -> DetailedReply {
+        self.send_detailed(method, params, false)
+    }
+    fn send_detailed(&self, method: &str, params: Value, lifecycle: bool) -> DetailedReply {
         let id = self.shared.next.fetch_add(1, Ordering::Relaxed) + 1;
         #[derive(serde::Serialize)]
         struct Request<'a> {
@@ -427,6 +294,8 @@ impl Client {
             params: Value,
             id: u64,
         }
+        let policy = commands::lookup(method);
+        let idle_once = method == "egress/inspect" && params["idleOnce"] == true;
         let mut bytes = serde_json::to_vec(&Request {
             jsonrpc: "2.0",
             method,
@@ -450,6 +319,11 @@ impl Client {
             if p.len() >= LIMIT - usize::from(method != "urltest/cancel") {
                 return Err("请等待进行中的操作完成".into());
             }
+            let permit = if idle_once {
+                Some(self.shared.idle_checks.reserve()?)
+            } else {
+                None
+            };
             p.insert(
                 id,
                 Waiting {
@@ -457,38 +331,33 @@ impl Client {
                     response,
                 },
             );
-            if self.send.try_send(bytes).is_err() {
+            if let Err(e) = self.send.try_send(bytes) {
+                drop(permit);
                 p.remove(&id);
-                return Err("实验核心繁忙".into());
+                drop(p);
+                return match e {
+                    mpsc::TrySendError::Full(_) => Err("core_queue_full".into()),
+                    mpsc::TrySendError::Disconnected(_) => {
+                        self.shared.transport_lost();
+                        Err(CLOSED.into())
+                    }
+                };
+            }
+            if policy.changes_state() {
+                self.shared.work_version.fetch_add(1, Ordering::AcqRel);
+            }
+            if let Some(permit) = permit {
+                permit.submitted();
             }
         }
-        let deadline = match method {
-            "ping" => Duration::from_secs(10),
-            "auth" | "core/prepareBackground" | "core/cancelBackground" => Duration::from_secs(6),
-            "privilege/install" | "privilege/uninstall" => Duration::from_secs(150),
-            "core/stop" | "core/exitBackground" if cfg!(feature = "network") => {
-                Duration::from_secs(65)
-            }
-            "subscription/add"
-            | "subscription/refresh"
-            | "subscription/refreshAll"
-            | "policy/testGroup"
-            | "urltest/batch"
-            | "ruleset/updateAll"
-            | "ruleset/update"
-            | "ruleset/save"
-            | "sync/pull"
-            | "sync/push"
-            | "sync/inspect"
-            | "sync/test" => Duration::from_secs(100),
-            _ => Duration::from_secs(35),
-        };
-        let mut remaining = deadline;
+        let mut remaining = policy.deadline;
         loop {
             let before = Instant::now();
             match rx.recv_timeout(remaining.min(Duration::from_millis(200))) {
                 Ok(reply) => return reply,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(CLOSED.into()),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(policy.lost_reply(CLOSED).into());
+                }
                 Err(_) if method == "ping" && self.shared.unlocking.load(Ordering::Acquire) => {
                     continue;
                 }
@@ -496,7 +365,7 @@ impl Client {
             }
             if remaining.is_zero() {
                 self.shared.pending.lock().unwrap().remove(&id);
-                return Err("操作超时，请刷新状态后重试".into());
+                return Err(policy.lost_reply("操作超时，请刷新状态后重试").into());
             }
         }
     }
@@ -591,7 +460,17 @@ fn launch_request(initial: &Value, test: bool, background: bool) -> Option<Value
 }
 
 impl Session {
+    #[cfg(test)]
     pub fn start(resources: &Path, home: &Path, test: bool, emit: Events) -> Result<Self, String> {
+        Self::start_scoped(resources, home, test, emit, Arc::default())
+    }
+    pub fn start_scoped(
+        resources: &Path,
+        home: &Path,
+        test: bool,
+        emit: Events,
+        idle_checks: Arc<IdleChecks>,
+    ) -> Result<Self, String> {
         let lock = File::open(home).map_err(|_| INVALID)?;
         lock.try_lock().map_err(|_| "该实验目录已在使用")?;
         let lib = private_dir(home, "Library")?;
@@ -667,9 +546,18 @@ impl Session {
         };
         let background = peer.is_some();
         let mut out = BufReader::new(output);
-        let mut input = input;
         let (send, rx) = mpsc::sync_channel::<Vec<u8>>(LIMIT);
-        let shared = Arc::new(State::default());
+        let shared = Arc::new(State {
+            idle_checks,
+            disconnect: Mutex::new(Some(emit.clone())),
+            #[cfg(feature = "network")]
+            shutdown_stream: peer
+                .as_ref()
+                .map(|(stream, _)| stream.try_clone())
+                .transpose()
+                .map_err(|_| CLOSED)?,
+            ..Default::default()
+        });
         let client = Client {
             send,
             shared: shared.clone(),
@@ -693,19 +581,9 @@ impl Session {
             _lock: lock,
         };
         let writer = shared.clone();
-        session.workers.push(thread::spawn(move || {
-            while !writer.closed.load(Ordering::Acquire) {
-                match rx.recv_timeout(Duration::from_millis(25)) {
-                    Ok(bytes) => {
-                        if input.write_all(&bytes).is_err() {
-                            break;
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(_) => break,
-                }
-            }
-        }));
+        session
+            .workers
+            .push(thread::spawn(move || writer.write_loop(input, rx)));
         if let Some(errors) = errors {
             let mut errors = BufReader::new(errors);
             let watcher = shared.clone();
@@ -726,16 +604,14 @@ impl Session {
                 let Ok(frame) = serde_json::from_slice(&bytes) else {
                     break;
                 };
-                if shared.receive(frame, &mut origin, &emit).is_err() {
+                if shared.closed.load(Ordering::Acquire)
+                    || shared.receive(frame, &mut origin, &emit).is_err()
+                {
                     break;
                 }
             }
             origin.set_running(false);
-            let notify = !shared.closed.load(Ordering::Acquire);
-            shared.close();
-            if notify {
-                emit("event/coreDisconnected", json!({"message":CLOSED}));
-            }
+            shared.transport_lost();
         }));
         #[cfg(feature = "network")]
         if let Some(ep) = &session.endpoint {
@@ -932,7 +808,7 @@ mod tests {
         s["status"]["macNetwork"]["edition"] = json!("unknown");
         assert!(o.snapshot(&s, false).is_err());
     }
-    fn wait(state: &State, id: u64, method: &str) -> mpsc::Receiver<Reply> {
+    fn wait(state: &State, id: u64, method: &str) -> mpsc::Receiver<DetailedReply> {
         let (response, rx) = mpsc::channel();
         state.pending.lock().unwrap().insert(
             id,

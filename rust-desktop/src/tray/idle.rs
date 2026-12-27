@@ -271,6 +271,7 @@ pub async fn idle_ready(window: WebviewWindow, generation: u64, version: u64, co
         };
         let result = (|| {
             let client = d.client()?;
+            let work = client.work_version();
             let snap = client.request("state/get", json!({}))?;
             let settings = &snap["settings"];
             let status = &snap["status"];
@@ -290,6 +291,11 @@ pub async fn idle_ready(window: WebviewWindow, generation: u64, version: u64, co
             if core {
                 return lifecycle::handoff_if(app, current);
             }
+            if snap["operationProtocol"] == 1
+                && client.request("operation/list", json!({}))?["busy"] != false
+            {
+                return Err("busy".into());
+            }
             client.request("logs/setStream", json!({"enabled":false}))?;
             if !current() || !away(&window) || d.closing.load(Ordering::Acquire) {
                 return Err("busy".into());
@@ -299,10 +305,18 @@ pub async fn idle_ready(window: WebviewWindow, generation: u64, version: u64, co
             let w = window.clone();
             app.run_on_main_thread(move || {
                 let c = w.state::<Control>();
-                let valid = away(&w)
+                let valid = !client.closed()
+                    && client.work_version() == work
+                    && away(&w)
                     && package_idle(w.app_handle())
                     && c.change(|s| {
-                        if s.generation != generation || s.hidden.is_none() || s.parked {
+                        if s.generation != generation
+                            || s.current.version != version
+                            || s.hidden.is_none()
+                            || s.parked
+                            || s.suspended
+                            || s.tracking
+                        {
                             return false;
                         }
                         s.parked = true;

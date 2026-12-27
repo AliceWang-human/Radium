@@ -197,6 +197,7 @@ export const PrismHairlineDivider: React.FC<{ startIndent?: number; endIndent?: 
 export const PrismSettingRow: React.FC<{
   title: string
   subtitle?: string
+  wrapSubtitle?: boolean
   glyph?: HacGlyph
   valueText?: string
   showChevron?: boolean
@@ -209,6 +210,7 @@ export const PrismSettingRow: React.FC<{
 }> = ({
   title,
   subtitle,
+  wrapSubtitle = false,
   glyph,
   valueText,
   showChevron = true,
@@ -267,7 +269,7 @@ export const PrismSettingRow: React.FC<{
           {title}
         </div>
         {subtitle && (
-          <div className="text-[11.5px] mt-0.5 leading-snug truncate" style={{ color: 'var(--hb-text-muted)' }}>
+          <div className={wrapSubtitle ? "text-[11.5px] mt-0.5 leading-snug break-words" : "text-[11.5px] mt-0.5 leading-snug truncate"} style={{ color: 'var(--hb-text-muted)' }}>
             {subtitle}
           </div>
         )}

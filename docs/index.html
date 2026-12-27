@@ -150,11 +150,11 @@ footer a{margin-right:16px}
 <h1>Radium</h1>
 <strong>让网站和应用<br>各走合适的线路。</strong>
 <p>视频直连，Git 走代理，访达照常访问家里的 NAS。把这些选择存成一套路由方案，切换节点时仍能沿用。</p>
-<a class="pill" href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.4/Radium-v1.0.4-macos-arm64.dmg">下载 Mac 版　↓</a><span class="meta">v1.0.4 正式版　·　已在 macOS 14 验证</span></div>
+<a class="pill" href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.5/Radium-v1.0.5-macos-arm64.dmg">下载 Mac 版　↓</a><span class="meta">v1.0.5 正式版　·　已在 macOS 14 验证</span><p class="meta">本地签名，未经 Apple 公证。请自备节点或订阅。</p></div>
 <figure><img class="shot" id="gallery" src="images/tools-zh.png" alt="工具与速率">
 <div class="bar" data-for="gallery" aria-label="切换界面截图">
 <button aria-pressed="true" data-src="tools-zh">工具与速率</button><button data-src="groups-zh">策略组</button><button data-src="servers-zh">节点列表</button><button data-src="routing">路由</button><button data-src="home">仪表盘</button><button data-src="dev">开发工具</button></div>
-<figcaption>工具页取自 v1.0.4。其余截图来自早期版本，所有节点和流量均为演示数据。</figcaption>
+<figcaption>工具页取自 v1.0.5。其余截图来自早期版本，所有节点和流量均为演示数据。</figcaption>
 </figure>
 </section>
 <section id="daily">
@@ -175,38 +175,39 @@ footer a{margin-right:16px}
 <figure><img class="shot" id="sharing" src="images/qr.png" alt="逐个扫码"><div class="bar" data-for="sharing"><button data-src="share">选择范围</button><button data-src="qr" aria-pressed="true">逐个扫码</button><button data-src="profiles">订阅配置</button></div></figure>
 </section>
 <section class="row" id="updates"><div>
-<small>03　/　软件更新</small><h2>Radium v1.0.4</h2>
+<small>03　/　软件更新</small><h2>Radium v1.0.5 正式版</h2>
 
-<p>切换页面仍能在左下角看到速率。「工具」分成五组，可直接管理规则集，也可以启用仅供本机客户端读取状态和流量的 MCP 服务。</p>
-<p>从 v1.0.3 升级时，建议先导出加密备份。旧版更新器仍需手动断开。使用 DMG 时请完全退出旧版，再把 Radium 拖到「应用程序」并选择「替换」。</p>
+<p>在「仅节点」和「完整配置」之间切换时，Radium 会保留你写的规则和策略组。误删分组后，可以在 5 分钟内撤销。再次修改配置或退出应用后，撤销失效。</p>
+<p>首次安装时，打开 DMG，把 Radium 拖入「应用程序」。</p>
+<p>如果你在使用 v1.0.4，打开「软件更新」并点「下载更新」。Radium 会自动校验安装包，显示「更新已验证」后，点「更新并重启」，在弹窗中确认。</p>
 <p>未连接时启动或断开后，Radium 会向 IPQuery 查询一次直连 IP 与组织。服务会看到直连 IP，可在设置中关闭自动查询。</p>
-<p><a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.4">完整更新日志</a>　·　<a href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.4/SHA256SUMS">SHA-256</a></p>
+<p><a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.5">完整更新日志</a></p>
 </div>
 <figure class="notes">
 <div id="mark" aria-hidden="true"><span class="radium-icon-wrapper"><span class="radium-halo"></span><span class="radium-logo"><img class="radium-artwork" src="images/Radium_512x512.png" alt=""><span class="radium-ink"><span class="radium-wave"></span></span></span></span></div>
 <div class="bar" aria-label="更新日志语言" role="group"><button data-lang="zh-CN" aria-pressed="true">简体中文</button><button data-lang="zh-TW" aria-pressed="false">繁體中文</button><button data-lang="en" aria-pressed="false">English</button></div>
 <div aria-live="polite">
 <div data-notes="zh-CN" lang="zh-CN"><ul>
-<li><strong>实时速率</strong>　切到代理节点、订阅配置或工具页时，仍能在左下角看到下载和上传速率。两项数值与仪表盘同步，断开后归零。</li>
-<li><strong>工具页</strong>　14 个入口分成 5 组。「规则集」和「分应用代理」放在「路由与分流」下。加大了分组间距，双栏布局下可以分别滚动列表和详情。</li>
-<li><strong>更新并重启</strong>　从本版起，确认安装新版本后，Radium 会关闭自己的连接，恢复系统代理、TUN 和 DNS 设置，再安装并重启。取消确认会保留当前连接。网络未恢复时会暂停安装。</li>
+<li><strong>自建分流</strong>　把订阅从「完整配置」切到「仅节点」时，自建规则和策略组会暂时停用。切回「完整配置」就能继续用。只有勾选「同时删除自建分流」并确认，才会清除它们。</li>
+<li><strong>分组撤销</strong>　删除分组前可以查看受影响的节点、规则和策略组。误删分组、清除自建分流或更换订阅地址后，5 分钟内可点「撤销分组更改」。再次修改配置或退出应用后，撤销失效。</li>
+<li><strong>订阅更新</strong>　更换地址后，旧节点会保留到新订阅刷新成功，旧配额和到期时间会清空。新配置未通过校验时，原有配置不变。</li>
 </ul></div>
 <div data-notes="zh-TW" lang="zh-TW" hidden><ul>
-<li><strong>即時速率</strong>　切換到代理節點、訂閱設定或工具頁時，仍能在左下角查看下載與上傳速率。兩項數值與儀表板同步，中斷連線後歸零。</li>
-<li><strong>工具頁</strong>　14 個入口分成 5 組。「規則集」和「分應用程式代理」移到「路由與分流」下方。加大了清單間距，使用雙欄時可分別捲動清單與詳細內容。</li>
-<li><strong>更新並重新啟動</strong>　從此版本起，確認安裝新版後，Radium 會關閉自己的連線，還原系統代理、TUN 和 DNS 設定，再安裝並重新啟動。取消確認會保留目前的連線。網路尚未還原時會暫停安裝。</li>
+<li><strong>自訂分流</strong>　將訂閱從「完整設定」切換為「僅節點」時，自訂規則和策略群組會暫時停用。切回「完整設定」就能繼續使用。只有勾選「同時刪除自訂分流」並確認，才會清除這些項目。</li>
+<li><strong>復原分組變更</strong>　刪除分組前可以查看受影響的節點、規則和策略群組。誤刪分組、清除自訂分流或更換訂閱網址後，5 分鐘內可按「復原分組變更」。再次修改設定或結束應用程式後，就無法復原。</li>
+<li><strong>訂閱更新</strong>　更換網址後，原有節點會保留到新訂閱更新成功，舊額度和到期日則會清空。新設定未通過驗證時，原有設定維持不變。</li>
 </ul></div>
 <div data-notes="en" lang="en" hidden><ul>
-<li><strong>Live speeds</strong> stay visible at the bottom of the sidebar while you browse servers, subscriptions or tools. Download and upload rates match the dashboard and return to zero when you disconnect.</li>
-<li><strong>Tools</strong> now groups 14 entries into five sections. Find Rule Sets and Per-App Proxy together under Routing &amp; Rules. The list has more space between groups, and the two columns scroll independently.</li>
-<li><strong>Update and Restart</strong> now closes Radium’s connections and restores your system proxy, TUN and DNS settings before installing the next version. Cancelling the prompt keeps your connection active. Installation pauses if network recovery is incomplete.</li>
+<li><strong>Custom routing</strong>　Switching a subscription from Full Configuration to Nodes Only pauses your rules and policy groups. Switch back to use them again. Removing them requires selecting “Also delete custom routing” and confirming.</li>
+<li><strong>Undo group changes</strong>　Review the affected servers, rules and policy groups before deleting a group. After deleting a group, clearing custom routing or changing a subscription URL, choose “Undo group change” within five minutes. Another configuration change or quitting Radium ends that window.</li>
+<li><strong>Subscriptions</strong>　Changing the URL clears the old quota and expiry date. Existing servers stay available until the new subscription refreshes successfully. If validation fails, Radium keeps the last working configuration.</li>
 </ul></div>
-</div><figcaption>v1.0.4 更新摘要 · 点击切换语言</figcaption>
+</div><figcaption>v1.0.5 更新摘要 · 点击切换语言</figcaption>
 </figure></section>
 <section id="about"><small>04　/　项目与许可</small>
 <h2>为 Apple 芯片 Mac 开发。</h2>
 <p>Radium 用 Rust 和 Tauri 管理桌面与后台，React 界面运行在系统 WebKit 上，Go 核心使用 sing-box 处理网络连接。项目在 Barium 和 HacBox 的基础上独立维护。感谢上游作者与贡献者。</p>
-<p class="note"><a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.4">v1.0.4 正式版</a> 为本地签名，未经 Apple 公证。使用时需自备节点或订阅。版本号更高的测试版需手动迁移。检查更新会访问 GitHub，可在设置中关闭自动检查。</p>
+<p class="note"><a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.5">v1.0.5 正式版</a> 为本地签名，未经 Apple 公证。使用时需自备节点或订阅。检查更新会访问 GitHub，可在设置中关闭自动检查。</p>
 </section>
 <footer><div>Radium　·　项目采用 GPL-3.0-or-later。图标来源另列，品牌权利保留。</div><div>
 <a href="https://github.com/AliceWang-human/Radium/blob/main/LICENSE">许可证</a><a href="https://github.com/AliceWang-human/Radium/blob/main/NOTICE">上游声明</a><a href="https://github.com/AliceWang-human/Radium/blob/main/rust-desktop/icons/SOURCE.md">图稿</a><a href="https://github.com/AliceWang-human/Radium/blob/main/THIRD_PARTY_NOTICES.txt">第三方许可</a></div></footer>

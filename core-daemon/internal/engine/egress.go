@@ -26,11 +26,10 @@ type egressEndpoint struct {
 
 var (
 	leadingAsnRe  = regexp.MustCompile(`(?i)^AS\d+\s+`)
-	scoreNumberRe = regexp.MustCompile(`(\d+(?:\.\d+)?)`)
+	scoreNumberRe = regexp.MustCompile(`^(\d+(?:\.\d+)?)(?:\s*\([^()]*\))?$`)
 
 	ipQueryEndpoint        = egressEndpoint{id: "ipquery.io", url: "https://api.ipquery.io/?format=json", parser: parseIpQuery}
 	primaryEgressEndpoints = []egressEndpoint{
-		{id: "ip-api.com", url: "http://ip-api.com/json/?fields=status,countryCode,country,city,isp,org,as,asname,mobile,proxy,hosting,query", parser: parseIpApiCom},
 		ipQueryEndpoint,
 		{id: "iplocate.io", url: "https://iplocate.io/api/lookup", parser: parseIpLocate},
 		{id: "ipapi.is", url: "https://api.ipapi.is/", parser: parseIpApiIs},
@@ -71,7 +70,7 @@ func inspectIdleEgressIP(parent context.Context, transport http.RoundTripper) (*
 		return nil, fmt.Errorf("mac_egress_timeout")
 	case code == http.StatusTooManyRequests:
 		return nil, fmt.Errorf("mac_egress_limited")
-	case info == nil || net.ParseIP(info.IP) == nil:
+	case info == nil:
 		return nil, fmt.Errorf("mac_egress_unavailable")
 	}
 	return info, nil
@@ -94,8 +93,9 @@ func InspectEgressIP(ctx context.Context, proxyPort int, proxyDialer N.Dialer) (
 		}
 	}
 	client := &http.Client{
-		Transport: tr,
-		Timeout:   6 * time.Second,
+		Transport:     tr,
+		Timeout:       6 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	defer tr.CloseIdleConnections()
 
@@ -134,9 +134,10 @@ func queryEgressEndpoint(ctx context.Context, client *http.Client, ep egressEndp
 		return nil, resp.StatusCode
 	}
 	info := ep.parser(raw, direct, time.Now().UnixMilli())
-	if info != nil && info.IP != "" {
-		info.Source = ep.id
+	if info == nil || net.ParseIP(info.IP) == nil {
+		return nil, resp.StatusCode
 	}
+	info.Source = ep.id
 	return info, resp.StatusCode
 }
 
@@ -155,7 +156,7 @@ func raceEgressEndpoints(ctx context.Context, client *http.Client, endpoints []e
 	for i := 0; i < len(endpoints); i++ {
 		select {
 		case res := <-ch:
-			if res != nil && res.IP != "" {
+			if res != nil {
 				cancel()
 				return res
 			}
@@ -166,48 +167,16 @@ func raceEgressEndpoints(ctx context.Context, client *http.Client, endpoints []e
 	return nil
 }
 
-func parseIpApiCom(raw []byte, isDirect bool, ts int64) *model.EgressIpInfo {
-	var m map[string]any
-	if json.Unmarshal(raw, &m) != nil || fmtStr(m["status"]) != "success" {
-		return nil
+// Only explicit false values qualify as negative signals. A missing
+// or malformed flag is not evidence of a residential or clean address.
+func negativeFlags(flags map[string]any, keys ...string) bool {
+	for _, key := range keys {
+		value, ok := flags[key].(bool)
+		if !ok || value {
+			return false
+		}
 	}
-	ip := fmtStr(m["query"])
-	if ip == "" {
-		return nil
-	}
-	hosting := fmtBool(m["hosting"])
-	mobile := fmtBool(m["mobile"])
-	proxy := fmtBool(m["proxy"])
-	org := cleanOrgName(firstStr(fmtStr(m["org"]), fmtStr(m["asname"]), fmtStr(m["isp"])))
-	asn := extractASN(fmtStr(m["as"]))
-	ipType := "RESIDENTIAL"
-	orgLower := strings.ToLower(org + " " + fmtStr(m["isp"]))
-	if mobile {
-		ipType = "MOBILE"
-	} else if hosting {
-		ipType = "DATACENTER"
-	} else if strings.Contains(orgLower, "university") || strings.Contains(orgLower, "college") || strings.Contains(orgLower, "cernet") || strings.Contains(orgLower, "education") || strings.Contains(orgLower, "academic") {
-		ipType = "EDUCATION"
-	}
-	quality := "CLEAN"
-	if proxy {
-		quality = "MODERATE"
-	} else if hosting {
-		quality = "GOOD"
-	}
-	return &model.EgressIpInfo{
-		IP:           ip,
-		CountryCode:  strings.ToUpper(fmtStr(m["countryCode"])),
-		Country:      fmtStr(m["country"]),
-		City:         fmtStr(m["city"]),
-		Org:          org,
-		ASN:          asn,
-		IpType:       ipType,
-		Quality:      quality,
-		IsProxyOrVpn: proxy,
-		IsDirect:     isDirect,
-		CheckedAtMs:  ts,
-	}
+	return true
 }
 
 func parseIpQuery(raw []byte, isDirect bool, ts int64) *model.EgressIpInfo {
@@ -225,16 +194,18 @@ func parseIpQuery(raw []byte, isDirect bool, ts int64) *model.EgressIpInfo {
 	isMobile := fmtBool(risk["is_mobile"])
 	isDC := fmtBool(risk["is_datacenter"])
 	isProxy := fmtBool(risk["is_proxy"]) || fmtBool(risk["is_vpn"]) || fmtBool(risk["is_tor"])
-	ipType := "RESIDENTIAL"
+	ipType := "UNKNOWN"
 	if isMobile {
 		ipType = "MOBILE"
 	} else if isDC {
 		ipType = "DATACENTER"
+	} else if negativeFlags(risk, "is_mobile", "is_datacenter", "is_proxy", "is_vpn", "is_tor") {
+		ipType = "RESIDENTIAL"
 	}
 	var scorePtr *float64
-	quality := "CLEAN"
+	quality := "UNKNOWN"
 	if s := fmtStr(risk["risk_score"]); s != "" {
-		if f, err := strconv.ParseFloat(s, 64); err == nil {
+		if f, err := strconv.ParseFloat(s, 64); err == nil && f >= 0 && f <= 100 {
 			scorePtr = &f
 			switch {
 			case f <= 15:
@@ -247,7 +218,8 @@ func parseIpQuery(raw []byte, isDirect bool, ts int64) *model.EgressIpInfo {
 				quality = "RISKY"
 			}
 		}
-	} else if isProxy {
+	}
+	if isProxy && (quality == "UNKNOWN" || quality == "CLEAN" || quality == "GOOD") {
 		quality = "MODERATE"
 	}
 	return &model.EgressIpInfo{
@@ -280,13 +252,16 @@ func parseIpLocate(raw []byte, isDirect bool, ts int64) *model.EgressIpInfo {
 	privObj, _ := m["privacy"].(map[string]any)
 	ipType := mapIpType(firstStr(fmtStr(compObj["type"]), fmtStr(asnObj["type"])))
 	isProxy := fmtBool(privObj["is_vpn"]) || fmtBool(privObj["is_proxy"]) || fmtBool(privObj["is_tor"])
-	quality := "CLEAN"
+	quality := "UNKNOWN"
 	if fmtBool(privObj["is_abuser"]) {
 		quality = "RISKY"
 	} else if isProxy {
 		quality = "MODERATE"
-	} else if ipType == "DATACENTER" {
-		quality = "GOOD"
+	} else if negativeFlags(privObj, "is_abuser", "is_vpn", "is_proxy", "is_tor") {
+		quality = "CLEAN"
+		if ipType == "DATACENTER" {
+			quality = "GOOD"
+		}
 	}
 	return &model.EgressIpInfo{
 		IP:           ip,
@@ -323,10 +298,10 @@ func parseIpApiIs(raw []byte, isDirect bool, ts int64) *model.EgressIpInfo {
 	}
 	isProxy := fmtBool(m["is_vpn"]) || fmtBool(m["is_proxy"]) || fmtBool(m["is_tor"])
 	var scorePtr *float64
-	quality := "CLEAN"
+	quality := "UNKNOWN"
 	if s := firstStr(fmtStr(compObj["abuser_score"]), fmtStr(asnObj["abuser_score"])); s != "" {
 		if match := scoreNumberRe.FindStringSubmatch(s); len(match) == 2 {
-			if f, err := strconv.ParseFloat(match[1], 64); err == nil {
+			if f, err := strconv.ParseFloat(match[1], 64); err == nil && f >= 0 && f <= 100 {
 				pct := f
 				if pct <= 1.0 {
 					pct *= 100
@@ -344,9 +319,10 @@ func parseIpApiIs(raw []byte, isDirect bool, ts int64) *model.EgressIpInfo {
 				}
 			}
 		}
-	} else if fmtBool(m["is_abuser"]) {
+	}
+	if fmtBool(m["is_abuser"]) {
 		quality = "RISKY"
-	} else if isProxy {
+	} else if isProxy && quality != "RISKY" {
 		quality = "MODERATE"
 	}
 	asnStr := fmtStr(asnObj["asn"])

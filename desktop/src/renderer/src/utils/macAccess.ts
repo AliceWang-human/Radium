@@ -1,5 +1,5 @@
 import { desktopNetwork, macNetworkAuthorized, type AppSettings, type CoreStatus, type DesktopUpdateState, type PrivilegeStatus } from '@shared/types'
-import { appName, isMacDesktop, isRustNetworkLab, macEdition } from '@/utils/identity'
+import { appName, isMacDesktop, isRadium, macEdition } from '@/utils/identity'
 
 export function macText(language = 'ZH_CN') {
   // Older profiles can have an empty language before the first settings save.
@@ -74,7 +74,7 @@ export function macInstallError(message: string, language?: string): string {
     '目前帳號不屬於 Mac 管理員群組。請使用管理員帳號授權。',
     'Sign in with a Mac administrator account to grant access.'
   )
-  if (isRustNetworkLab && message.includes('mac_network_install_location')) return t(
+  if (isRadium && message.includes('mac_network_install_location')) return t(
     `请从 /Applications/${appName}.app 打开应用后再授权。`,
     `請從 /Applications/${appName}.app 開啟應用程式後再授權。`,
     `Open /Applications/${appName}.app before granting network access.`
@@ -96,8 +96,36 @@ export function macInstallError(message: string, language?: string): string {
   )
 }
 
-export function macNetworkError(message: string, language?: string): string {
+export function problemText(code: string, language?: string): string | null {
   const t = macText(language)
+  switch (code.replace(/^Error:\s*/, '')) {
+    case 'import_empty': return t('没有可导入的内容。', '沒有可匯入的內容。', 'There is no content to import.')
+    case 'import_json_invalid': return t('JSON 格式有误，请检查括号和引号。', 'JSON 格式有誤，請檢查括號和引號。', 'Invalid JSON. Check the brackets and quotation marks.')
+    case 'import_wireguard_incomplete': return t('WireGuard 配置不完整，请检查接口和对端参数。', 'WireGuard 設定不完整，請檢查介面和對端參數。', 'Incomplete WireGuard configuration. Check the interface and peer settings.')
+    case 'import_config_invalid': return t('无法解析配置，请检查格式和必填参数。', '無法解析設定，請檢查格式和必填參數。', 'Could not parse the configuration. Check the format and required fields.')
+    case 'import_full_required': return t('请提供完整的 Clash 或 sing-box 配置，或改用仅导入节点。', '請提供完整的 Clash 或 sing-box 設定，或改用僅匯入節點。', 'Provide a complete Clash or sing-box configuration or choose nodes only.')
+    case 'import_skipped_lines': return t('已略过无法识别的行。', '已略過無法辨識的行。', 'Unrecognized lines were skipped.')
+    case 'subscription_empty': return t('未找到有效节点，请检查订阅内容。', '未找到有效節點，請檢查訂閱內容。', 'No valid nodes found. Check the subscription.')
+    case 'group_changed': return t('订阅已变更，请重新打开编辑窗口。', '訂閱已變更，請重新開啟編輯視窗。', 'The subscription changed. Reopen the editor.')
+    case 'rule_set_stale': return t('规则集或配置已变更，请刷新后重试。', '規則集或設定已變更，請重新整理後重試。', 'The configuration or rule sets changed. Refresh before retrying.')
+    case 'tailscale_exit_restore_failed': return t('出口切换后保存和恢复均失败，请核对当前出口。', '出口切換後儲存和還原均失敗，請核對目前出口。', 'Could not save or restore the exit node. Verify the active exit.')
+    case 'operation_outcome_unknown': return t('操作结果尚未确认，请先刷新状态，避免重复提交。', '操作結果尚未確認，請先重新整理狀態，避免重複提交。', 'Outcome unknown. Refresh the state before trying again.')
+    case 'operation_cancelled': return t('操作已取消。', '操作已取消。', 'Operation cancelled.')
+    case 'core_queue_full':
+    case 'operation_busy': return t('已有任务正在进行，请稍后再试。', '已有工作正在進行，請稍後再試。', 'Another task is running. Try again later.')
+    case 'operation_failed': return t('操作未完成，请检查配置及核心状态。', '操作未完成，請檢查設定及核心狀態。', 'The operation did not finish. Check the configuration and core status.')
+    default: return null
+  }
+}
+
+export function macNetworkError(message: string, language?: string): string {
+  const known = problemText(message, language)
+  if (known) return known
+  const t = macText(language)
+  if (message.includes('policy_selection_reconcile_required')) return t(
+    '切换与恢复均未完成，请断开连接并核对节点后重新连接。','切換與還原均未完成，請中斷連線並核對節點後重新連線。',
+    'Could not restore the previous selection. Disconnect, check the selected node and reconnect.'
+  )
   if (isMacDesktop && /core_(?:stop_timeout|restart_required|cleanup_pending)/.test(message)) return t(
     '核心仍在清理网络资源。请等待清理完成后再连接或更新。',
     '核心仍在清理網路資源。請等待清理完成後再連線或更新。',
@@ -218,13 +246,13 @@ export function macUpdateResult(result: DesktopUpdateState['macResult'], languag
 export function macUpdateActions(state: DesktopUpdateState | null) {
   const enabled = macEdition === 'release' && state?.macAutomatic !== undefined
   const available = enabled && state.hasUpdate && !!state.release?.installerAsset
-  const paused = enabled && isRustNetworkLab && state.phase === 'PAUSED'
+  const paused = enabled && isRadium && state.phase === 'PAUSED'
   return {
     download: available && (state.phase === 'IDLE' || paused || (state.phase === 'FAILED' &&
       state.error !== 'mac_update_unavailable' && state.error !== 'mac_update_no_asset')),
     ready: available && state.phase === 'READY' && state.sha256Verified === true &&
       !!state.targetVersion && state.targetVersion === state.release?.latestVersion,
-    pause: available && isRustNetworkLab && state.phase === 'DOWNLOADING',
+    pause: available && isRadium && state.phase === 'DOWNLOADING',
     cancel: enabled && (state.phase === 'DOWNLOADING' || state.phase === 'READY' || paused)
   }
 }
@@ -236,7 +264,7 @@ export function canPrepareMacUpdate({ status, coreDisconnected, macNetworkAction
   macServiceAction: string | null
 }) {
   if (coreDisconnected || macNetworkAction || macServiceAction || !status || status.coreCleanupPending) return false
-  if (isRustNetworkLab) {
+  if (isRadium) {
     if (!status.serverInstanceId || status.macNetwork?.edition !== 'release' ||
         status.runningAsService || status.lastError?.includes('core_restart_required')) return false
     // Radium verifies the package first, then drains the live session natively.

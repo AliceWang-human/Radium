@@ -48,12 +48,13 @@ func (c trafficCounters) total() int64 {
 }
 
 type persistedTrafficData struct {
-	PendingRestore *trafficRestore                             `json:"pendingRestore,omitempty"`
-	Version        int                                         `json:"version"`
-	DailyApps      map[string]map[string]*trafficCounters      `json:"dailyApps"`
-	DailyNodes     map[string]map[int64]model.NodeTrafficTotal `json:"dailyNodes,omitempty"`
-	DailyDomains   map[string]map[string]*trafficCounters      `json:"dailyDomains,omitempty"`
-	Hourly         map[string][24]trafficCounters              `json:"hourly"`
+	NodeAttributionSinceMs int64                                       `json:"nodeAttributionSinceMs,omitempty"`
+	PendingRestore         *trafficRestore                             `json:"pendingRestore,omitempty"`
+	Version                int                                         `json:"version"`
+	DailyApps              map[string]map[string]*trafficCounters      `json:"dailyApps"`
+	DailyNodes             map[string]map[int64]model.NodeTrafficTotal `json:"dailyNodes,omitempty"`
+	DailyDomains           map[string]map[string]*trafficCounters      `json:"dailyDomains,omitempty"`
+	Hourly                 map[string][24]trafficCounters              `json:"hourly"`
 }
 
 // TrafficStore persists 90-day daily per-app traffic and 7-day hourly buckets in
@@ -221,6 +222,9 @@ func (s *TrafficStore) Record(now time.Time, deltas []model.AppTrafficDelta) {
 		rec.add(d.ProxyUp, d.ProxyDown, d.DirectUp, d.DirectDown)
 		hours[hour].add(d.ProxyUp, d.ProxyDown, d.DirectUp, d.DirectDown)
 		if d.ProfileID > 0 && (d.ProxyUp > 0 || d.ProxyDown > 0) {
+			if s.data.NodeAttributionSinceMs == 0 {
+				s.data.NodeAttributionSinceMs = now.UnixMilli()
+			}
 			id := d.ProfileID
 			if current := s.redirects[id]; current > 0 {
 				id = current
@@ -614,15 +618,16 @@ func (s *TrafficStore) Query(rangeKey string, now time.Time) model.TrafficStatsR
 		}
 	}
 	return model.TrafficStatsResponse{
-		Nodes:      nodes,
-		Range:      normalized,
-		TotalBytes: totalPU + totalPD + totalDU + totalDD,
-		ProxyUp:    totalPU,
-		ProxyDown:  totalPD,
-		DirectUp:   totalDU,
-		DirectDown: totalDD,
-		Buckets:    buckets,
-		Apps:       apps,
-		Domains:    domains,
+		NodeAttributionSinceMs: s.data.NodeAttributionSinceMs,
+		Nodes:                  nodes,
+		Range:                  normalized,
+		TotalBytes:             totalPU + totalPD + totalDU + totalDD,
+		ProxyUp:                totalPU,
+		ProxyDown:              totalPD,
+		DirectUp:               totalDU,
+		DirectDown:             totalDD,
+		Buckets:                buckets,
+		Apps:                   apps,
+		Domains:                domains,
 	}
 }

@@ -1,0 +1,12 @@
+{
+  "bundleId": "io.github.beargrandfather.boreallab.rust.network",
+  "executable": "barium-rust-desktop",
+  "dataRoot": "Boreal",
+  "syncFolder": "Boreal",
+  "syncFile": "boreal-sync-v1.json",
+  "core": "boreal-core",
+  "networkHelper": "boreal-network",
+  "swapHelper": "BariumSwap",
+  "releaseRepository": "AliceWang-human/Radium",
+  "qaOrigin": "http://127.0.0.1:18766"
+}

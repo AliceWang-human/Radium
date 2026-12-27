@@ -471,6 +471,19 @@ export const PrismMasonryColumns: React.FC<{
  * Wide (>= splitThreshold): Side-by-side Master Rail + Live Detail Stage (0 void!)
  * Narrow (< splitThreshold): Centered single-column Master Hub with push-in detail
  * -------------------------------------------------------------------------- */
+// A dialog is rendered into document.body. Keep its owning detail instance
+// alive across compact layout changes until the editor has actually closed.
+const DetailDraft = createContext<((active: boolean) => void) | null>(null)
+
+export function usePrismDetailDraft(active: boolean) {
+  const hold = useContext(DetailDraft)
+  useLayoutEffect(() => {
+    if (!active || !hold) return
+    hold(true)
+    return () => hold(false)
+  }, [hold, active])
+}
+
 export const PrismSplitWorkspace: React.FC<{
   master: (isSplit: boolean) => React.ReactNode
   detail: React.ReactNode
@@ -489,6 +502,7 @@ export const PrismSplitWorkspace: React.FC<{
     canSplit ? 900 : 0
   )
 
+  const [editing, holdDetail] = useState(false)
   const split = !(isMacDesktop && railCollapsed) && layout.isSplit
   // Opening a tool from another tab, or returning from a narrow detail page,
   // should reveal its group without moving the detail pane or stealing focus.
@@ -504,7 +518,7 @@ export const PrismSplitWorkspace: React.FC<{
 
   // Never mount an offscreen details page (or trigger its loads) while the
   // first compact measurement is still pending.
-  if (!split) {
+  if (!split && !editing) {
     return (
       <div
         ref={ref}
@@ -521,17 +535,17 @@ export const PrismSplitWorkspace: React.FC<{
       <div
         className="shrink-0 overflow-y-auto pb-6 pr-1.5"
         style={{
-          width: layout.wideMaster ? masterWidth + 24 : masterWidth,
+          width: !split ? '100%' : layout.wideMaster ? masterWidth + 24 : masterWidth,
           ...masterLayout
         }}
       >
-        {master(true)}
+        {master(split)}
       </div>
       <div
         className="flex-1 min-h-0 min-w-0 h-full flex flex-col overflow-hidden pb-5"
-        style={{ paddingTop: topOffset }}
+        style={{ paddingTop: topOffset, display: split ? undefined : 'none' }}
       >
-        {detail}
+        <DetailDraft.Provider value={holdDetail}>{detail}</DetailDraft.Provider>
       </div>
     </div>
   )

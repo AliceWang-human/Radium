@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -237,15 +236,14 @@ func (e *Engine) CheckConfigWithNetworkMode(configJson string, external controll
 	if err := effective.Apply(&opts); err != nil {
 		return err
 	}
-	instance, err := box.New(box.Options{
+	instance, pendingEndpoints, err := construct(box.Options{
 		Context: ctx,
 		Options: opts,
 	})
 	if err != nil {
 		return err
 	}
-	_ = closeBox(cancel, instance)
-	return nil
+	return errors.Join(pendingEndpoints.discard(), closeBox(cancel, instance))
 }
 
 func (e *Engine) Start(configJson string) error {
@@ -521,7 +519,7 @@ func (e *Engine) startWithModes(configJson string, external controller.Settings,
 	if tunEnabled {
 		ctx = withManagedTun(ctx, tunLive)
 	}
-	instance, err := box.New(box.Options{
+	instance, pendingEndpoints, err := construct(box.Options{
 		Context: ctx,
 		Options: opts,
 	})
@@ -534,7 +532,7 @@ func (e *Engine) startWithModes(configJson string, external controller.Settings,
 		lf.AttachPlatformWriter(e.logHub)
 	}
 	if err := coreruntime.AttachClashModeIfNeeded(ctx, opts, lf); err != nil {
-		return errors.Join(E.Cause(err, "attach clash mode manager"), e.closeBoxBounded(cancel, instance, nil))
+		return errors.Join(E.Cause(err, "attach clash mode manager"), pendingEndpoints.discard(), e.closeBoxBounded(cancel, instance, nil))
 	}
 
 	tracker := NewTrafficTracker()
@@ -607,7 +605,7 @@ func (e *Engine) startWithModes(configJson string, external controller.Settings,
 	e.startTailscaleWatcherLocked(ctx)
 	e.trimTimer = time.AfterFunc(10*time.Second, func() {
 		if ctx.Err() == nil {
-			debug.FreeOSMemory()
+			requestMemoryTrim()
 		}
 	})
 	e.mu.Unlock()
@@ -733,9 +731,7 @@ func closeDetached(d detachedState) error {
 	}
 	var firstErr error
 	if d.inst != nil {
-		firstErr = closeBox(d.cancel, d.inst)
-	} else if d.cancel != nil {
-		d.cancel()
+		firstErr = closeBox(nil, d.inst)
 	}
 	if d.trimTimer != nil {
 		d.trimTimer.Stop()
@@ -747,15 +743,16 @@ func closeDetached(d detachedState) error {
 			Peers:          []model.TailscalePeerStatus{},
 		})
 	}
-	runtime.GC()
-	debug.FreeOSMemory()
+	if !d.empty() {
+		requestMemoryTrim()
+	}
 	return firstErr
 }
 
 func (e *Engine) closeDetachedWithTimeout(d detachedState, timeout time.Duration) error {
 	if d.empty() {
 		// Nothing can wedge; keep the synchronous cleanup (trim timer,
-		// tailscale callback, GC) without spawning a goroutine.
+		// tailscale callback) without spawning a goroutine.
 		return closeDetached(d)
 	}
 	err, timedOut, done := callWithTimeoutDone(func() error { return closeDetached(d) }, timeout)
@@ -925,7 +922,7 @@ func (e *Engine) DevicePause() {
 	if pm != nil {
 		pm.DevicePause()
 	}
-	debug.FreeOSMemory()
+	requestMemoryTrim()
 }
 
 func (e *Engine) DeviceWake() {
@@ -978,6 +975,10 @@ func (e *Engine) ResetNetwork() {
 	inst.CloseIdleConnections()
 }
 
+// TrafficSource lets the stop owner settle the exact tracker that was
+// detached. The tracker owns its counters independently of the boxed core.
+func (e *Engine) TrafficSource() *TrafficTracker { return e.tracker.Load() }
+
 func (e *Engine) Stats() model.CoreStatsSnapshot {
 	// Atomic reads only: the 1s monitor loop must not block on mu behind
 	// a wedged start/stop. TotalsSplit itself is O(active) under the
@@ -994,6 +995,7 @@ func (e *Engine) Stats() model.CoreStatsSnapshot {
 		LogCount:    e.logHub.Count(),
 	}
 	if tracker != nil {
+		stats.TrackerID = tracker.generation
 		pu, pd, du, dd := tracker.TotalsSplit()
 		stats.ProxyUplinkTotal = pu
 		stats.ProxyDownlinkTotal = pd

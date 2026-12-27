@@ -3,7 +3,7 @@ import { resolveStrings } from '@/i18n/strings'
 import { HacIcon } from '@/prism/HacIcon'
 import { OverridesDialog } from '@/components/OverridesDialog'
 import { RuleSetsDialog } from '@/components/RuleSetsDialog'
-import { PrismFluidGrid, PrismPageShell } from '@/prism/PrismLayout'
+import { PrismFluidGrid, PrismPageShell, usePrismDetailDraft } from '@/prism/PrismLayout'
 import {
   PrismCard,
   PrismConfirmDialog,
@@ -20,7 +20,8 @@ import {
   TinyTagPill
 } from '@/prism/PrismKit'
 import { useAppStore } from '@/store/useAppStore'
-import { subscriptionRules, type RoutingProfile, type RoutingRule } from '@shared/types'
+import { macText } from '@/utils/macAccess'
+import { routingScope, ruleDelta, type RoutingProfile, type RoutingRule } from '@shared/types'
 
 function emptyRule(orderIndex: number, profileId = 'default'): RoutingRule {
   return {
@@ -43,7 +44,10 @@ function emptyRule(orderIndex: number, profileId = 'default'): RoutingRule {
   }
 }
 
-export const RoutingPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
+export const RoutingPage: React.FC<{
+  embedded?: boolean
+  onRuleCount?: (count: number | null) => void
+}> = ({ embedded = false, onRuleCount }) => {
   const settings = useAppStore((s) => s.settings)
   const groups = useAppStore((s) => s.groups)
   const allRules = useAppStore((s) => s.rules)
@@ -72,47 +76,15 @@ export const RoutingPage: React.FC<{ embedded?: boolean }> = ({ embedded = false
   const updateRuleSets = useAppStore((s) => s.updateRuleSets)
   const goBack = useAppStore((s) => s.goBack)
 
-  const activeGroupId = useMemo(() => {
-    const sel = profiles.find((p) => p.id === settings?.selectedProfileId)
-    if (sel && groups.some((g) => g.id === sel.groupId)) return sel.groupId
-    if (settings?.selectedGroupId && groups.some((g) => g.id === settings.selectedGroupId)) return settings.selectedGroupId
-    return groups[0]?.id ?? 0
-  }, [groups, profiles, settings?.selectedProfileId, settings?.selectedGroupId])
-
-  const policyMode = Boolean(settings?.policyGroupsEnabled)
-  const activeGroup = groups.find((g) => g.id === activeGroupId) || null
-  const isFullSub = policyMode && activeGroup?.importMode === 'FULL_CONFIG'
-  const effectiveProfiles = useMemo<RoutingProfile[]>(
-    () =>
-      routingProfiles.length > 0
-        ? routingProfiles
-        : [{ id: 'default', name: '', defaultOutbound: 'proxy', orderIndex: 0 }],
-    [routingProfiles]
-  )
-  const activeRoutingProfileId = settings?.activeRoutingProfileId || 'default'
-  const boundRoutingProfile = useMemo(() => {
-    const bid = (activeGroup?.routingProfileId || '').trim()
-    if (!bid) return null
-    return effectiveProfiles.find((p) => p.id === bid) || null
-  }, [activeGroup?.routingProfileId, effectiveProfiles])
   const [viewedProfileId, setViewedProfileId] = useState<string | null>(null)
+  const {
+    activeGroupId, activeGroup, policyMode, isFullSub, effectiveProfiles, activeRoutingProfileId,
+    boundRoutingProfile, currentProfile, isFullSubOwned, rules, activeRuleOriginId
+  } = useMemo(() => routingScope(settings, groups, profiles, routingProfiles, allRules, viewedProfileId),
+    [settings, groups, profiles, routingProfiles, allRules, viewedProfileId])
   useEffect(() => {
     setViewedProfileId(null)
   }, [activeGroupId, boundRoutingProfile?.id])
-  const effectiveDefaultProfileId = boundRoutingProfile ? boundRoutingProfile.id : activeRoutingProfileId
-  const currentProfile = useMemo(() => {
-    const targetId = viewedProfileId || effectiveDefaultProfileId
-    return effectiveProfiles.find((p) => p.id === targetId) || effectiveProfiles[0]
-  }, [effectiveProfiles, viewedProfileId, effectiveDefaultProfileId])
-  const ownedRules = useMemo(
-    () => policyMode ? subscriptionRules(activeGroup, allRules) : null,
-    [policyMode, activeGroup, allRules]
-  )
-  const isFullSubOwned = ownedRules !== null
-  const rules = useMemo(() => {
-    if (ownedRules) return ownedRules
-    return allRules.filter((r) => (r.originGroupId || 0) === 0 && (r.profileId || 'default') === currentProfile.id)
-  }, [allRules, ownedRules, currentProfile.id])
   const ruleCountByProfile = useMemo(() => {
     const counts: Record<string, number> = {}
     for (const r of allRules) {
@@ -122,7 +94,6 @@ export const RoutingPage: React.FC<{ embedded?: boolean }> = ({ embedded = false
     }
     return counts
   }, [allRules])
-  const activeRuleOriginId = isFullSubOwned && activeGroup ? activeGroup.id : 0
   const policyGroups = useMemo(() => {
     if (!policyMode) return []
     if (isFullSub && activeGroup) {
@@ -136,10 +107,51 @@ export const RoutingPage: React.FC<{ embedded?: boolean }> = ({ embedded = false
   const strings = resolveStrings(settings?.language || 'ZH_CN')
   const stripEmojis = settings?.stripGroupEmojis !== false
   const [editing, setEditing] = useState<RoutingRule | null>(null)
+  const t = macText(settings?.language)
+  const instance = useAppStore(s => s.status?.serverInstanceId)
+  const disconnected = useAppStore(s => s.coreDisconnected)
+  const [base, setBase] = useState<RoutingRule | null>(null)
+  const [editorInstance, setEditorInstance] = useState<string>()
+  const [saving, setSaving] = useState(false)
+  const beginEdit = (rule: RoutingRule) => {
+    setEditorInstance(instance)
+    setBase(rule.id ? rule : null)
+    setEditing({ ...rule })
+  }
+  const endEdit = () => {
+    setEditing(null)
+    setBase(null)
+    setEditorInstance(undefined)
+  }
+  useEffect(() => {
+    if (editorInstance && instance && editorInstance !== instance) endEdit()
+  }, [editorInstance, instance])
+  const latest = base && allRules.find(r => r.id === base.id)
+  const delta = base && editing ? ruleDelta(base, editing, latest ?? undefined) : null
+  const conflict = Boolean(delta?.conflicts.length)
+  const removed = base && (!latest || latest.originGroupId !== base.originGroupId ||
+    latest.profileId !== base.profileId || latest.userManaged !== base.userManaged)
+  const expiredScope = editing && (editing.originGroupId
+    ? !groups.some(g => g.id === editing.originGroupId && g.importMode === 'FULL_CONFIG')
+    : !effectiveProfiles.some(p => p.id === (editing.profileId || 'default')))
+  const cannotSave = Boolean(removed || expiredScope || conflict || saving || disconnected || editorInstance !== instance)
+  const rebase = (keepMine: boolean) => {
+    if (!latest || !delta || removed || expiredScope) return
+    const changes = { ...delta.changes }
+    if (!keepMine) for (const key of delta.conflicts) delete changes[key]
+    setEditing({ ...latest, ...changes })
+    setBase(latest)
+  }
+  usePrismDetailDraft(Boolean(editing))
   const [pendingDelete, setPendingDelete] = useState<RoutingRule | null>(null)
   const updatingSrs = useAppStore(s => s.ruleSetUpdating)
 
   const enabledCount = rules.filter((r) => r.enabled).length
+  // A bound subscription can temporarily preview another profile.
+  React.useLayoutEffect(() => {
+    onRuleCount?.(enabledCount)
+    return () => onRuleCount?.(null)
+  }, [enabledCount, onRuleCount])
   const stripLabel = (raw: string) =>
     stripEmojis
       ? raw.replace(/^[\p{Emoji_Presentation}\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\uFE0F\uFE0E\u200D\s|｜\-–—•·]+/gu, '').trim() || raw
@@ -329,7 +341,7 @@ export const RoutingPage: React.FC<{ embedded?: boolean }> = ({ embedded = false
             variant="primary"
             glyph="Add"
             onClick={() =>
-              setEditing({
+              beginEdit({
                 ...emptyRule(0, isFullSubOwned ? 'default' : currentProfile.id),
                 originGroupId: activeRuleOriginId
               })
@@ -455,13 +467,13 @@ export const RoutingPage: React.FC<{ embedded?: boolean }> = ({ embedded = false
                 <div className="flex items-center gap-2 shrink-0">
                   <PrismSwitch
                     checked={r.enabled}
-                    onChange={(enabled) => void saveRule({ ...r, enabled })}
+                    onChange={(enabled) => void saveRule({ ...r, enabled }, r)}
                   />
                   <PrismTooltip content={strings.edit}>
                     <button
                       type="button"
                       aria-label={strings.edit}
-                      onClick={() => setEditing(structuredClone(r))}
+                      onClick={() => beginEdit(r)}
                       className="h-8 w-8 rounded-full flex items-center justify-center cursor-pointer hb-interactive hover:opacity-85 active:scale-90"
                       style={{ backgroundColor: 'var(--hb-block)', color: 'var(--hb-text-muted)' }}
                     >
@@ -489,7 +501,7 @@ export const RoutingPage: React.FC<{ embedded?: boolean }> = ({ embedded = false
       <PrismDialog
         open={Boolean(editing)}
         title={editing?.id ? strings.editRule : strings.addRule}
-        onClose={() => setEditing(null)}
+        onClose={() => { if (!saving) endEdit() }}
         widthClass="max-w-xl"
       >
         {editing && (
@@ -497,10 +509,33 @@ export const RoutingPage: React.FC<{ embedded?: boolean }> = ({ embedded = false
             className="space-y-3.5"
             onSubmit={async (e) => {
               e.preventDefault()
-              await saveRule(editing)
-              setEditing(null)
+              if (cannotSave) return
+              setSaving(true)
+              try {
+                if (await saveRule(editing, base, editorInstance)) endEdit()
+              } finally {
+                setSaving(false)
+              }
             }}
           >
+            {(removed || expiredScope) ? (
+              <p role="alert" className="text-[13px]" style={{ color: 'var(--hb-red)' }}>
+                {t('原规则或所属方案已移除，无法保存。', '原規則或所屬方案已移除，無法儲存。', 'The rule or its scope is no longer available.')}
+              </p>
+            ) : conflict && latest && delta && (
+              <div role="alert" className="rounded-2xl px-4 py-3 text-[13px] space-y-2" style={{ background: 'var(--hb-block)' }}>
+                <p>{t('以下内容已在其他地方修改，请选择保留的值。', '以下內容已在其他地方修改，請選擇保留的值。', 'These fields changed elsewhere. Choose which values to keep.')}</p>
+                {delta.conflicts.map(key => <div key={key} className="break-all">
+                  <strong>{key}</strong>
+                  <div>{t('最新值', '最新值', 'Current')} · {String(latest[key] ?? '')}</div>
+                  <div>{t('草稿', '草稿', 'Draft')} · {String(editing[key] ?? '')}</div>
+                </div>)}
+                <div className="flex gap-2 flex-wrap">
+                  <PrismPillButton size="sm" onClick={() => rebase(false)}>{t('使用最新值', '使用最新值', 'Use current')}</PrismPillButton>
+                  <PrismPillButton size="sm" onClick={() => rebase(true)}>{t('保留草稿', '保留草稿', 'Keep draft')}</PrismPillButton>
+                </div>
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
               <PrismTextField
                 label={strings.ruleNameLabel}
@@ -756,10 +791,10 @@ export const RoutingPage: React.FC<{ embedded?: boolean }> = ({ embedded = false
             />
 
             <div className="flex justify-end gap-2 pt-2">
-              <PrismPillButton variant="ghost" onClick={() => setEditing(null)}>
+              <PrismPillButton variant="ghost" disabled={saving} onClick={endEdit}>
                 {strings.cancel}
               </PrismPillButton>
-              <PrismPillButton type="submit" variant="primary">
+              <PrismPillButton type="submit" disabled={cannotSave} variant="primary">
                 {strings.save}
               </PrismPillButton>
             </div>

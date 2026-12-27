@@ -1,7 +1,7 @@
 import bariumIcon from '@/assets/barium.png'
 import labIcon from '@/assets/barium-lab.png'
 import radiumIcon from '@/assets/radium.png'
-import { appName, isMacDesktop, isMacLab, isRustNetworkLab, macEdition } from '@/utils/identity'
+import { appName, isMacDesktop, isMacLab, isRadium, macEdition } from '@/utils/identity'
 import { macActiveModes, macPowerState, macProxyWarning, macText } from '@/utils/macAccess'
 import React from 'react'
 import { resolveStrings } from '@/i18n/strings'
@@ -176,8 +176,8 @@ export const Sidebar: React.FC = () => {
           <div className="flex items-center gap-2.5 min-w-0">
             {isMacDesktop ? (
               <img
-                src={isRustNetworkLab ? radiumIcon : isMacLab ? labIcon : bariumIcon}
-                className={isRustNetworkLab ? 'radium-artwork' : undefined}
+                src={isRadium ? radiumIcon : isMacLab ? labIcon : bariumIcon}
+                className={isRadium ? 'radium-artwork' : undefined}
                 width="32" height="32" alt="" draggable={false}
               />
             ) : <HacBoxAppIcon size={28} />}
@@ -316,13 +316,13 @@ export const Sidebar: React.FC = () => {
               </div>
 
               {/* WebKit can retain the previous native title under a stationary pointer after a click. */}
-              <PrismTooltip content={isRustNetworkLab ? (isBusy ? macStatus : action) : undefined} className="shrink-0">
+              <PrismTooltip content={isRadium ? (isBusy ? macStatus : action) : undefined} className="shrink-0">
                 <button
                   type="button"
                   disabled={isBusy}
                   onClick={toggle}
                   aria-label={action}
-                  title={isRustNetworkLab ? undefined : action}
+                  title={isRadium ? undefined : action}
                   className="h-7 w-7 rounded-full flex items-center justify-center shrink-0 hb-interactive hover:opacity-88 active:scale-90 cursor-pointer disabled:opacity-50"
                   style={powerStyle}
                 >
@@ -336,7 +336,7 @@ export const Sidebar: React.FC = () => {
               </PrismTooltip>
             </div>
 
-            {!isHidden && (!isMacDesktop || isRustNetworkLab) && (
+            {!isHidden && (!isMacDesktop || isRadium) && (
               <SidebarRates running={isRunning && !isBusy} language={settings?.language} />
             )}
           </div>
@@ -349,12 +349,12 @@ export const Sidebar: React.FC = () => {
   return (
     <>
       {sidebar}
-      <div data-tauri-drag-region={isRustNetworkLab ? 'deep' : undefined} className="hb-drag fixed top-0 left-0 z-40 flex h-[52px] items-center"
+      <div data-tauri-drag-region={isRadium ? 'deep' : undefined} className="hb-drag fixed top-0 left-0 z-40 flex h-[52px] items-center"
         style={{ paddingLeft: 'var(--hb-mac-toggle-left)', width: isHidden ? 'var(--hb-mac-toggle-end)' : 206 }}>
         <PrismTooltip content={`${toggleLabel} (⌘B)`} placement="bottom">
           <button
             type="button"
-            data-tauri-drag-region={isRustNetworkLab ? 'false' : undefined}
+            data-tauri-drag-region={isRadium ? 'false' : undefined}
             aria-controls="app-sidebar"
             aria-expanded={!isHidden}
             aria-keyshortcuts="Meta+B"

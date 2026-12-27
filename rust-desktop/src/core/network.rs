@@ -168,14 +168,58 @@ pub(super) fn connect(dir: &Path, core: &Path) -> Result<Option<(TcpStream, Endp
     Ok(Some((sock, ep)))
 }
 
+#[derive(Clone, Copy)]
+enum Transition {
+    Handoff,
+    Stop,
+}
+
+impl Transition {
+    // Only discard polling replies that neither publish configuration nor
+    // participate in recovery. Keep this list aligned with scheduleRequest.
+    // The Stop path still verifies the daemon write fence and network state.
+    fn poll(method: &str) -> bool {
+        matches!(
+            method,
+            "connections/list"
+                | "traffic/stats"
+                | "state/get"
+                | "logs/recent"
+                | "policy/list"
+                | "policy/runtimeGroups"
+                | "tailscale/status"
+                | "privilege/status"
+                | "ruleset/list"
+        )
+    }
+
+    fn blocked_by(self, request: &Waiting) -> bool {
+        !matches!(self, Self::Stop)
+            || (request.method != "egress/inspect" && !Self::poll(&request.method))
+    }
+}
+
 impl State {
-    fn freeze(&self) -> Result<(), String> {
-        let p = self.pending.lock().unwrap();
+    fn freeze(&self, transition: Transition) -> Result<(), String> {
+        let mut p = self.pending.lock().unwrap();
         if self.closed.load(Ordering::Acquire)
-            || !p.is_empty()
+            || p.values().any(|request| transition.blocked_by(request))
             || self.draining.swap(true, Ordering::AcqRel)
         {
             return Err(BUSY.into());
+        }
+        // Admission and cancellation use the same mutex as send_detailed.
+        // A delayed poll reply no longer has a waiter. Egress is cancelled
+        // separately by core/stop. Never disturb a rejected handoff or write.
+        if matches!(transition, Transition::Stop) {
+            p.retain(|_, request| {
+                if Transition::poll(&request.method) {
+                    let _ = request.response.send(Err(BUSY.into()));
+                    false
+                } else {
+                    true
+                }
+            });
         }
         Ok(())
     }
@@ -225,7 +269,16 @@ impl Session {
         // Staging already verified the package and blocked new UI commands.
         // Let outstanding requests drain, without racing a start or privilege change.
         let end = Instant::now() + Duration::from_secs(5);
-        while !self.client.shared.pending.lock().unwrap().is_empty() && Instant::now() < end {
+        while self
+            .client
+            .shared
+            .pending
+            .lock()
+            .unwrap()
+            .values()
+            .any(|request| Transition::Stop.blocked_by(request))
+            && Instant::now() < end
+        {
             thread::sleep(Duration::from_millis(25));
         }
         self.shutdown_inner(true).map_err(|reason| {
@@ -248,10 +301,45 @@ impl Session {
         }
         ep.verify(&self.data, &self.core_path)
     }
+    // Local queue admission has already closed. Also fence accepted writes
+    // after a lost reply, across WebViews and in the core's own schedulers.
+    fn freeze_core(&self) -> Result<(), String> {
+        if self
+            .client
+            .shared
+            .operation_protocol
+            .load(Ordering::Acquire)
+            && self
+                .client
+                .send_request("core/freezeWrites", json!({}), true)?
+                != true
+        {
+            return Err(BUSY.into());
+        }
+        Ok(())
+    }
+    fn resume_core(&self) {
+        if self
+            .client
+            .shared
+            .operation_protocol
+            .load(Ordering::Acquire)
+            && !self.client.closed()
+            && !matches!(
+                self.client.send_request("core/thawWrites", json!({}), true),
+                Ok(Value::Bool(true))
+            )
+        {
+            // Losing the acknowledgement must not strand a write fence.
+            self.client.shared.transport_lost();
+        }
+        self.client.shared.resume_after_failure();
+    }
     pub fn handoff_if(&mut self, current: impl Fn() -> bool) -> Result<(), String> {
-        self.client.shared.freeze()?;
+        self.client.shared.freeze(Transition::Handoff)?;
         let mut prepared = false;
         let step = (|| {
+            self.freeze_core()?;
             let snap = self.client.send_request("state/get", json!({}), true)?;
             if !handoff_ready(&snap) || !current() {
                 return Err("请先连接代理，等待网络操作结束".into());
@@ -282,11 +370,11 @@ impl Session {
                     .client
                     .send_request("core/cancelBackground", json!({}), true);
                 if !matches!(cancel, Ok(Value::Bool(true))) {
-                    self.client.shared.draining.store(false, Ordering::Release);
+                    self.resume_core();
                     return Err(RESTORE.into());
                 }
             }
-            self.client.shared.draining.store(false, Ordering::Release);
+            self.resume_core();
         }
         step
     }
@@ -297,8 +385,9 @@ impl Session {
         if self.detached {
             return if updating { Err(BUSY.into()) } else { Ok(()) };
         }
-        self.client.shared.freeze()?;
+        self.client.shared.freeze(Transition::Stop)?;
         let result = (|| {
+            self.freeze_core()?;
             if updating {
                 let before = self.client.send_request("state/get", json!({}), true)?;
                 if !can_stop_for_update(&before) {
@@ -340,7 +429,7 @@ impl Session {
             Ok(())
         })();
         if result.is_err() {
-            self.client.shared.draining.store(false, Ordering::Release);
+            self.resume_core();
         }
         result
     }
@@ -550,10 +639,10 @@ mod tests {
                     response,
                 },
             );
-            assert!(state.freeze().is_err());
+            assert!(state.freeze(Transition::Handoff).is_err());
             state.pending.lock().unwrap().clear();
-            state.freeze().unwrap();
-            assert!(state.freeze().is_err());
+            state.freeze(Transition::Handoff).unwrap();
+            assert!(state.freeze(Transition::Handoff).is_err());
             assert!(c.request("settings/update", json!({})).is_err());
             assert!(c.request("core/start", json!({})).is_err());
             assert!(rx.try_recv().is_err());
@@ -602,6 +691,122 @@ mod tests {
         (s, shared, rx)
     }
 
+    #[test]
+    fn quit_retires_only_safe_polls_after_admission_closes() {
+        for method in [
+            "connections/list",
+            "traffic/stats",
+            "state/get",
+            "logs/recent",
+            "tailscale/status",
+            "policy/runtimeGroups",
+            "ruleset/list",
+            "policy/list",
+            "privilege/status",
+        ] {
+            let state = State::default();
+            let (response, rx) = mpsc::channel();
+            state.pending.lock().unwrap().insert(
+                41,
+                Waiting {
+                    method: method.into(),
+                    response,
+                },
+            );
+            assert!(!commands::lookup(method).changes_state());
+            assert!(state.freeze(Transition::Handoff).is_err());
+            assert!(rx.try_recv().is_err());
+            let (response, _) = mpsc::channel();
+            state.pending.lock().unwrap().insert(
+                42,
+                Waiting {
+                    method: "settings/update".into(),
+                    response,
+                },
+            );
+            assert!(state.freeze(Transition::Stop).is_err());
+            assert_eq!(state.pending.lock().unwrap().len(), 2);
+            assert!(!state.draining.load(Ordering::Acquire));
+            state.pending.lock().unwrap().remove(&42);
+            state.freeze(Transition::Stop).unwrap();
+            assert!(state.draining.load(Ordering::Acquire));
+            assert!(state.pending.lock().unwrap().is_empty());
+            assert!(rx.recv_timeout(Duration::from_secs(1)).unwrap().is_err());
+        }
+        for method in [
+            "core/start",
+            "core/stop",
+            "sync/push",
+            "traffic/reset",
+            "backup/import",
+            "operation/ack",
+            "unknown",
+        ] {
+            let (response, _) = mpsc::channel();
+            assert!(Transition::Stop.blocked_by(&Waiting {
+                method: method.into(),
+                response
+            }));
+        }
+    }
+
+    #[test]
+    fn quit_cancels_pending_ip_without_skipping_write_or_recovery_checks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut session, state, requests) = session_for_test(tmp.path());
+        state.operation_protocol.store(true, Ordering::Release);
+        state.idle_checks.observe(&frame(false)["status"]);
+        let probe = session.client.clone();
+        let lookup =
+            thread::spawn(move || probe.request("egress/inspect", json!({"idleOnce":true})));
+        let recv = || requests.recv_timeout(Duration::from_secs(2)).unwrap();
+        let req: Value = serde_json::from_slice(&recv()).unwrap();
+        assert_eq!(req["method"], "egress/inspect");
+        assert!(session.handoff_if(|| true).is_err());
+        let (response, _answer) = mpsc::channel();
+        state.pending.lock().unwrap().insert(
+            0,
+            Waiting {
+                method: "settings/update".into(),
+                response,
+            },
+        );
+        assert!(session.shutdown().is_err());
+        assert!(!state.draining.load(Ordering::Acquire));
+        assert!(requests.try_recv().is_err());
+        state.pending.lock().unwrap().remove(&0);
+        let late = session.client.clone();
+        let worker = thread::spawn(move || {
+            let mut unsafe_stop = frame(false);
+            unsafe_stop["status"]["proxyRecoveryPending"] = json!(true);
+            for (expected, result) in [
+                ("core/freezeWrites", json!(true)),
+                ("core/stop", unsafe_stop),
+                ("core/thawWrites", json!(true)),
+                ("core/freezeWrites", json!(true)),
+                ("core/stop", frame(false)),
+            ] {
+                let raw = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+                let msg: Value = serde_json::from_slice(&raw).unwrap();
+                assert_eq!(msg["method"], expected);
+                assert!(late.request("core/start", json!({})).is_err());
+                let response = state
+                    .pending
+                    .lock()
+                    .unwrap()
+                    .remove(&msg["id"].as_u64().unwrap())
+                    .unwrap();
+                response.response.send(Ok(result)).unwrap();
+            }
+        });
+        assert!(session.shutdown().is_err());
+        assert!(!session.client.closed());
+        session.shutdown().unwrap();
+        assert!(session.client.closed());
+        assert!(lookup.join().unwrap().is_err());
+        worker.join().unwrap();
+    }
+
     #[cfg(feature = "updater")]
     fn update_session(replies: Vec<(&'static str, Reply)>, expect: Result<(), &str>) {
         let tmp = tempfile::tempdir().unwrap();
@@ -622,7 +827,7 @@ mod tests {
                     .unwrap()
                     .remove(&request["id"].as_u64().unwrap())
                     .unwrap();
-                pending.response.send(reply).unwrap();
+                pending.response.send(reply.map_err(Into::into)).unwrap();
             }
             assert!(rx.try_recv().is_err());
         });

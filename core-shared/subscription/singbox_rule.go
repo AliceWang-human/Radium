@@ -45,6 +45,18 @@ func isDefaultDNSHijack(rule map[string]any) bool {
 	return single(rule["protocol"]) == "dns" || single(rule["port"]) == float64(53)
 }
 
+// RouteRuleError identifies the 1-based rule without requiring callers to
+// copy parser messages (which can contain user-provided configuration).
+type RouteRuleError struct {
+	Number int
+	cause  error
+}
+
+func (e *RouteRuleError) Error() string {
+	return fmt.Sprintf("sing-box route rule #%d: %v", e.Number, e.cause)
+}
+func (e *RouteRuleError) Unwrap() error { return e.cause }
+
 func parseSingBoxRules(bundle *ParsedBundle, raw any) error {
 	if raw == nil {
 		return nil
@@ -65,7 +77,7 @@ func parseSingBoxRules(bundle *ParsedBundle, raw any) error {
 		}
 		rule, err := parseSingBoxRule(m)
 		if err != nil {
-			return fmt.Errorf("sing-box route rule #%d: %w", i+1, err)
+			return &RouteRuleError{Number: i + 1, cause: err}
 		}
 		rule.Name = fmt.Sprintf("%s #%d", rule.Outbound, i+1)
 		bundle.Rules = append(bundle.Rules, rule)

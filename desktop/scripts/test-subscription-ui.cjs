@@ -55,7 +55,7 @@ function fixture(...replies) {
     }
     const exports = {}
     compiled.get(file).runInNewContext({
-      exports, window: { hacbox, matchMedia: () => ({ matches: false }) }, require: id => deps[id],
+      exports, window: { hacbox, matchMedia: () => ({ matches: false }) }, require: id => id === '@shared/rpc-errors' ? require('./test-support/rpc-errors.cjs') : ['./probes', './session', './logFeed', './navigation', './egressCache', './egress', './appInventory', './updates'].includes(id) ? load('store/' + id.slice(2) + '.ts') : deps[id],
       setTimeout: () => 0, URL
     })
     return exports
@@ -68,7 +68,8 @@ function fixture(...replies) {
     applySnapshot: s => snapshots.push(s), settings: { language: 'EN', policyGroupsEnabled: true },
     groups: [{ id: 7, name: 'Example', type: 'SUBSCRIPTION', subscriptionUrl: secret, editRevision: 'rev7' }]
   })
-  deps['@/store/useAppStore'] = { ...store, useAppStore: select => select(get()) }
+  deps['@/store/useAppStore'] = { ...store, useAppStore: Object.assign(select => select(get()), { getState: get }) }
+  deps['@/components/GroupChangeDialog'] = load('components/GroupChangeDialog.tsx')
   const feedback = deps['@/components/SubscriptionFeedback'] = load('components/SubscriptionFeedback.tsx')
   const { ProfilesPage } = load('pages/ProfilesPage.tsx')
   const render = () => { index = nodes.length = 0; ProfilesPage() }
@@ -87,7 +88,7 @@ function fixture(...replies) {
   }
   render()
   return {
-    calls, snapshots, get, find, button, dialog, settle, input, feedback,
+    calls, snapshots, get, set, find, button, dialog, settle, input, feedback,
     submit: () => find('form').onSubmit({ preventDefault() {} }),
     save: () => nodes.filter(n => n.tag === 'form').at(-1).onSubmit({ preventDefault() {} }),
     refresh: () => find('button', n => n['aria-label']).onClick(),
@@ -358,3 +359,58 @@ test('a conflicting save keeps the editor open without echoing the backend error
   assert.equal(f.calls.length, 1)
   assert.doesNotMatch(JSON.stringify(f.get().toasts), /token=/)
 })
+
+for (const [language, keep, remove, submit] of [
+  ['ZH_CN', '切回完整配置后恢复', '切回完整配置无法恢复', '清除并切换'],
+  ['ZH_TW', '切回完整設定後復原', '切回完整設定無法復原', '清除並切換'],
+  ['EN', 'stay inactive until', 'will not restore them', 'Delete and switch']
+]) {
+  test('A01 only an explicit choice can remove local rules, with matching copy in ' + language, async () => {
+    const f = fixture(state)
+    f.set({
+      settings: { ...f.get().settings, language, selectedGroupId: 7 },
+      status: {state: 'STOPPED'}, configRevision: 41,
+      groups: [{ ...f.get().groups[0], importMode: 'FULL_CONFIG' }],
+      profiles: [{ id: 2, groupId: 7 }],
+      rules: [{ id: 10, originGroupId: 7, profileId: '__user__' }],
+      policyGroups: [{ id: 3, originGroupId: 7, userManaged: true }]
+    })
+    await f.settle()
+    f.find('PrismPopoverMenu').actions.find(item => item.glyph === 'Edit').onClick()
+    await f.settle()
+    f.find('PrismSelect', n => n.value === 'FULL_CONFIG').onChange('NODES_ONLY')
+    await f.settle()
+    await f.save()
+    await f.settle()
+    const explanation = () => f.find('p', n => n['aria-live'] === 'polite').children
+    const toggle = () => f.find('PrismSwitch', n => n.label && /自建|自訂|custom routing/.test(n.label))
+    assert.equal(toggle().checked, false)
+    assert.ok(explanation().includes(keep))
+    assert.ok(!explanation().includes(remove))
+    assert.doesNotMatch(JSON.stringify(f.dialog()), /private-fixture/)
+    assert.deepEqual(f.calls, [])
+    toggle().onChange(true)
+    await f.settle()
+    assert.ok(explanation().includes(remove))
+    assert.ok(!explanation().includes(keep))
+    assert.equal(f.button(submit).variant, 'danger')
+    assert.deepEqual(f.calls, [])
+    if (language === 'EN') {
+      f.set({status:{ state:'RUNNING' }})
+      await f.settle()
+      assert.match(JSON.stringify(f.dialog()), /active connection/)
+      f.set({configRevision:42})
+      await f.settle()
+      assert.equal(f.button(submit).disabled, true)
+      assert.equal(toggle().disabled, true)
+      assert.deepEqual(f.calls, [])
+      return
+    }
+    f.button(submit).onClick()
+    await f.settle()
+    assert.deepEqual(f.calls, [{method:'group/edit', params:{
+      id:7, baseRevision:'rev7', changes:{importMode:'NODES_ONLY'}, revision:41, discardCustom:true
+    }}])
+    assert.deepEqual(f.snapshots, [state])
+  })
+}

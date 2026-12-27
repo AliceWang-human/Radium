@@ -181,18 +181,22 @@ func TestReviewRulesSerialized(t *testing.T) {
 		close(release)
 		t.Fatal("download did not start")
 	}
-	go func() { _, err := s.dispatch("ruleset/delete", json.RawMessage(`{"tag":"work-rule"}`)); done <- err }()
+	// A slow staged save must not freeze deletion. The deletion wins even
+	// if the tag did not yet have a committed file or catalog entry.
+	deleted := make(chan error, 1)
+	go func() { _, err := s.dispatch("ruleset/delete", json.RawMessage(`{"tag":"work-rule"}`)); deleted <- err }()
 	select {
-	case err := <-done:
+	case err := <-deleted:
 		close(release)
-		t.Fatal("interleaved", err)
-	case <-time.After(30 * time.Millisecond):
-	}
-	close(release)
-	for range 2 {
-		if err := <-done; err != nil {
+		if err != nil {
 			t.Fatal(err)
 		}
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("rule deletion blocked on a download")
+	}
+	if err := <-done; !errors.Is(err, store.ErrStagedRevisionConflict) {
+		t.Fatal("a superseded save must be reported as stale", err)
 	}
 	if len(s.store.CustomRuleSets()) > 0 || s.rules.BackupLocalFiles("work-rule").HasJson {
 		t.Fatal("resurrected deletion")

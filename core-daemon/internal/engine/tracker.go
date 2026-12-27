@@ -18,6 +18,7 @@ import (
 	tun "github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/bufio"
 	N "github.com/sagernet/sing/common/network"
+	"golang.org/x/net/publicsuffix"
 )
 
 var _ adapter.ConnectionTracker = (*TrafficTracker)(nil)
@@ -43,7 +44,10 @@ type trackedConnection struct {
 	closer      io.Closer
 }
 
+var trackerGeneration atomic.Uint64
+
 type TrafficTracker struct {
+	generation         uint64
 	activeProfileID    int64
 	mu                 sync.RWMutex
 	stopping           bool
@@ -58,6 +62,7 @@ type TrafficTracker struct {
 
 func NewTrafficTracker() *TrafficTracker {
 	return &TrafficTracker{
+		generation:    trackerGeneration.Add(1),
 		active:        make(map[string]*trackedConnection),
 		pendingApp:    make(map[coreruntime.AppTrafficKey]*model.AppTrafficDelta),
 		pendingDomain: make(map[string]*model.DomainTrafficDelta),
@@ -72,26 +77,13 @@ func normalizeRootDomain(raw string) string {
 	if net.ParseIP(host) != nil {
 		return ""
 	}
-	parts := strings.Split(host, ".")
-	if len(parts) < 2 {
+	// The bundled suffix table includes private hosting suffixes. Distinct
+	// tenants stay separate and the tracker never needs a network lookup.
+	root, err := publicsuffix.EffectiveTLDPlusOne(host)
+	if err != nil {
 		return ""
 	}
-	for _, p := range parts {
-		if p == "" {
-			return ""
-		}
-	}
-	if len(parts) >= 3 {
-		last2 := parts[len(parts)-2] + "." + parts[len(parts)-1]
-		switch last2 {
-		case "co.uk", "org.uk", "ac.uk", "gov.uk",
-			"co.jp", "ne.jp", "or.jp", "ac.jp",
-			"com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
-			"com.hk", "com.tw", "com.au", "co.kr", "com.sg", "com.br", "co.in":
-			return parts[len(parts)-3] + "." + last2
-		}
-	}
-	return parts[len(parts)-2] + "." + parts[len(parts)-1]
+	return root
 }
 
 func (t *TrafficTracker) buildEntry(
@@ -300,15 +292,13 @@ func (t *TrafficTracker) DrainAppTrafficDeltas() []model.AppTrafficDelta {
 
 func (t *TrafficTracker) removeEntry(entry *trackedConnection) {
 	t.mu.Lock()
-	_, existed := t.active[entry.id]
-	if existed {
+	defer t.mu.Unlock()
+	if t.active[entry.id] == entry {
+		// Publish the final pair and remove the active record under one lock.
+		// A reader must see exactly one representation of these counters.
 		t.recordEntryDeltaLocked(entry)
 		delete(t.active, entry.id)
-	}
-	t.mu.Unlock()
-	if existed {
-		up := entry.upload.Load()
-		down := entry.download.Load()
+		up, down := entry.drainedUp.Load(), entry.drainedDown.Load()
 		if entry.directRoute() {
 			t.closedDirectUpload.Add(up)
 			t.closedDirectDown.Add(down)
@@ -352,11 +342,11 @@ func (t *TrafficTracker) RoutedFlow(ctx context.Context, metadata adapter.Inboun
 }
 
 func (t *TrafficTracker) TotalsSplit() (proxyUp, proxyDown, directUp, directDown int64) {
+	t.mu.RLock()
 	proxyUp = t.closedProxyUpload.Load()
 	proxyDown = t.closedProxyDown.Load()
 	directUp = t.closedDirectUpload.Load()
 	directDown = t.closedDirectDown.Load()
-	t.mu.RLock()
 	for _, entry := range t.active {
 		if entry.directRoute() {
 			directUp += entry.upload.Load()

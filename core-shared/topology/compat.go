@@ -155,6 +155,11 @@ func CompatibilityError(c ProxyConfig) error {
 			return errors.New("TUIC v5 requires a valid UUID; token-only TUIC v4 is unsupported")
 		}
 	case "VLESS", "VMESS", "TROJAN":
+		// Match the VLESS client's accepted flow values. Link aliases have
+		// already been normalized before this shared compatibility check.
+		if strings.EqualFold(string(c.Protocol), "VLESS") && c.Flow != "" && c.Flow != "xtls-rprx-vision" {
+			return errors.New("unsupported VLESS flow")
+		}
 		if c.RealityEnabled {
 			key, err := base64.RawURLEncoding.DecodeString(c.RealityPublicKey)
 			if err != nil || len(key) != 32 {

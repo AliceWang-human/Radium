@@ -4,7 +4,7 @@
   <p><strong>An open-source macOS proxy client with routing by app and website</strong></p>
   <p>
     <a href="docs/en.md"><img src="docs/badges/website.svg" alt="Website · Radium" height="20"></a>
-    <a href="https://github.com/AliceWang-human/Radium/releases/latest"><img src="docs/badges/release.svg" alt="Radium · v1.0.4" height="20"></a>
+    <a href="https://github.com/AliceWang-human/Radium/releases/latest"><img src="docs/badges/release.svg" alt="Radium · v1.0.5" height="20"></a>
     <a href="#getting-started"><img src="docs/badges/platform.svg" alt="Platform · macOS 14" height="20"></a>
     <a href="https://github.com/SagerNet/sing-box"><img src="docs/badges/core.svg" alt="Core · sing-box" height="20"></a>
     <a href="#cloud-sync"><img src="docs/badges/cloud.svg" alt="Cloud · WebDAV" height="20"></a>
@@ -12,43 +12,44 @@
   </p>
   <p><a href="README.md">简体中文</a> &nbsp;|&nbsp; <strong>English</strong> &nbsp;|&nbsp; <a href="docs/en.md">Project website</a></p>
   <p>
-    <a href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.4/Radium-v1.0.4-macos-arm64.dmg"><img src="docs/badges/download-en.svg" width="330" alt="Download Radium for Apple Silicon (DMG)"></a>
+    <a href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.5/Radium-v1.0.5-macos-arm64.dmg"><img src="docs/badges/download-en.svg" width="330" alt="Download Radium for Apple Silicon (DMG)"></a>
   </p>
   <p>
-    <a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.4">v1.0.4 release</a> &nbsp;|&nbsp;
-    <a href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.4/SHA256SUMS">SHA-256</a> &nbsp;|&nbsp;
-    <a href="docs/releases/v1.0.4.md#english">Release notes</a>
+    <a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.5">v1.0.5 release</a> &nbsp;|&nbsp;
+    <a href="docs/releases/v1.0.5.md#english">Release notes</a>
   </p>
 </div>
 
-> **I recommend downloading and installing [Radium v1.0.4](https://github.com/AliceWang-human/Radium/releases/tag/v1.0.4) directly.** If you’re using an older version, please read the [upgrade guide](#upgrading) first.
+> **We recommend Radium v1.0.5.** For a first installation, all you need is the DMG above. If you use v1.0.4, you can [update in the app](#upgrading).
 >
-> Other commitments will leave me less time for regular updates for a while. I’ll still prioritize critical bugs and release fixes as soon as possible. Thank you for your patience and support!
+> Other commitments will slow down routine releases for a while. I’ll prioritize serious issues affecting connections or saved data and ship fixes as soon as possible. Thank you for your patience and support.
 
-Tested on macOS 14 on Apple Silicon. The app is ad hoc signed and has not been notarized by Apple. Bring your own servers or subscription.
+Radium runs on Apple Silicon Macs and has been tested on macOS 14. The app is ad hoc signed and has not been notarized by Apple. Bring your own servers or subscription.
 
 Keep intranet traffic local while Git uses a proxy. Save those choices as a routing plan and keep them when you switch servers. Open **Connections** to see which app made a request, where it went and which rule matched.
 
-## What’s new in v1.0.4
+## What’s new in v1.0.5
 
-- **Watch live speeds from the sidebar.** Download and upload rates stay visible while you switch servers or read logs. They match the dashboard and return to zero when you disconnect.
-- **Find tools by task.** There are 14 entries in five groups. Open Rule Sets directly and scroll the list and detail panes independently. Network Services now includes an optional read-only MCP service for local clients.
-- **Check your address after disconnecting.** The dashboard refreshes your direct IP and organization once when you open Radium disconnected or finish restoring the network. [Control automatic lookups](#language-updates-and-privacy)
-- **Stay connected until you confirm an update.** Starting with this version, **Update and Restart** closes Radium’s connections, restores the network, installs the update and reopens the app. Cancelling keeps your connection active.
+Want to use just the servers in a subscription and keep your own routing rules? Choose **Nodes Only**. Radium pauses your custom rules and policy groups until you switch back to **Full Configuration**.
 
-[Full release notes](docs/releases/v1.0.4.md#english) · [Upgrading from v1.0.3](#upgrading) · [Compiling Radium](rust-desktop/UPDATES.md)
+- **Change a subscription URL without losing your servers.** Radium keeps the previous servers until the first successful refresh and clears the old quota and expiry date. Renaming a group keeps its usage history.
+- **Undo a group change.** After deleting a group, explicitly clearing custom routing or changing a URL, open **Profiles** and choose **Undo group change**. You have five minutes. Editing the configuration again or quitting Radium ends that window.
+- **Keep editing as you resize.** Your rule draft survives a switch between wide and narrow layouts. If the same field changed elsewhere, Radium flags the conflict and keeps your draft.
+- **See the current exit IP.** Switching policies refreshes the exit information. Late replies cannot overwrite a newer result or bring back a cleared latency test. Merging duplicate servers includes their most recent traffic.
+- **Keep updates running in the background.** Subscriptions refresh while the window is hidden. Reopen it to see the results of cloud sync and rule set updates.
+- **Avoid duplicate uploads.** If a WebDAV upload succeeded but the local record is missing, Radium checks the remote copy before uploading again.
 
-![Radium v1.0.4 with live speeds at the bottom of the sidebar and the Rule Sets pane open](docs/images/tools-en.png)
+[Full release notes](docs/releases/v1.0.5.md#english) · [Upgrade instructions](#upgrading) · [Compiling Radium](rust-desktop/UPDATES.md)
 
-_This v1.0.4 screenshot uses sample data. All server names, groups and latencies below are examples. Some images show earlier releases._
+![Radium v1.0.5 with live speeds in the sidebar and Rule Sets open](docs/images/tools-en.png)
+
+_The Tools screenshot shows v1.0.5 with sample data. Server names, groups and latency values are examples. Some screenshots below show earlier versions._
 
 ## Getting started
 
-**Verify a manual download.** Save the DMG and the `SHA256SUMS` file linked as **SHA-256** in the same folder. In Terminal, run `shasum -a 256 -c SHA256SUMS` from that folder. Look for `OK` next to the DMG. If the check fails, verify the version and source of both files before installing.
-
-1. Open the DMG, drag **Radium** to Applications and launch `/Applications/Radium.app`. Check that another proxy is not using the same port or managing the system network.
+1. [Download the Mac installer](https://github.com/AliceWang-human/Radium/releases/download/v1.0.5/Radium-v1.0.5-macos-arm64.dmg), open the DMG and drag **Radium** to Applications. Quit any other proxy apps to avoid conflicts, then open Radium from Applications.
 2. Add a subscription under **Profiles** or import a server link under **Proxies**. Run a latency test and choose a server.
-3. If needed, grant access under **Tools → System & Data → Settings → Network permissions**. Choose Rule mode on the dashboard and connect. This enables System Proxy by default. Disconnect turns off both System Proxy and TUN.
+3. Choose **Rule** on the dashboard and connect. If prompted, grant access under **Tools → System & Data → Settings → Network permissions**. Connecting enables System Proxy by default. Disconnecting turns off both System Proxy and TUN.
 
 ### Tools and live speeds
 
@@ -66,19 +67,11 @@ The local MCP service is off by default. Token holders can read status and traff
 
 ### Upgrading
 
-Before upgrading, export an encrypted backup under **Profiles → Full configuration** and keep the password somewhere safe.
+**Using v1.0.4?** Open **Tools → Versions & Updates → Software Update**. Click **Check for Updates**, then **Download Update**. Radium verifies the installer automatically. When you see **Update verified**, choose **Update and Restart** and confirm. Radium disconnects, restores network settings, installs the update and reopens.
 
-| How you’re updating | Steps |
-| --- | --- |
-| In the v1.0.3 app | Download v1.0.4 under **Tools → Software Update**. Once verified, disconnect manually and choose **Install and Restart**. |
-| From a DMG | Disconnect and quit Radium completely. Drag Radium into Applications, choose **Replace** and open the installed app. |
-| From v1.0.4 to a newer version | Go to **Tools → Versions & Updates → Software Update**. Download the update and confirm **Update and Restart**. If the network has not fully recovered, installation pauses and Radium keeps the verified package. |
+**Using an earlier version?** [Download the v1.0.5 DMG](https://github.com/AliceWang-human/Radium/releases/download/v1.0.5/Radium-v1.0.5-macos-arm64.dmg). Disconnect and quit Radium with ⌘Q, then drag the new app to Applications and choose **Replace**. If you use the updater in v1.0.3, disconnect manually before choosing **Install and Restart**.
 
-After restarting, check your subscriptions, selected server and routing plan. If prompted, renew access under **Tools → System & Data → Settings → Network permissions**.
-
-**Still seeing the old white border in the Dock?** Quit Radium and launch it once from the existing Dock icon. You can leave the icon and system caches in place.
-
-If a test version is numbered 1.0.4 or higher, keep the original installer and follow the manual upgrade steps. The updater skips matching and older versions. Barium and Radium keep separate data and both use port 17891 by default.
+Before upgrading, consider exporting an encrypted backup under **Profiles → Full configuration** and keep the password safe. If prompted, renew network permissions after restarting. If network recovery pauses the update, check the System Proxy, TUN and DNS settings as prompted and retry.
 
 <details>
 <summary>Switch between policy groups and servers</summary>
@@ -131,15 +124,17 @@ Connect your WebDAV server under **Tools → System & Data → Cloud Sync**. Whe
 
 ## Language, updates and privacy
 
-Choose Simplified Chinese, Traditional Chinese, English or the system language. Update dialogs show the release notes in that language. Automatic checks contact GitHub and can be disabled in Settings. Radium verifies the download and asks before installing. If the new app fails to start, the updater attempts to restore the previous app. Keep a separate configuration backup.
+Choose Simplified Chinese, Traditional Chinese, English or the system language. Update dialogs show the release notes in that language. Automatic checks contact GitHub and can be disabled in Settings. You choose when to download and install an update. If the new app fails to start, the updater attempts to restore the previous app. Keep a separate configuration backup.
 
 When Radium starts without an active proxy or finishes disconnecting, it checks the direct IP address and organization once over HTTPS. IPQuery sees your direct IP. To opt out, turn off **Refresh direct IP automatically** in **Tools → System & Data → Settings**. When the window is hidden, the lookup waits until you return.
+
+For a connected session or a manual refresh, Radium queries IPQuery, IPLocate and ipapi.is over HTTPS. If no valid address is returned it tries IPWHOIS, IP.SB and IPinfo. These services see the address used for the request. Missing risk information is shown as unknown.
 
 Subscription updates, latency tests, exit IP checks and rule downloads contact their respective services. WebDAV sends backups to the server you specify. Remove credentials, subscription URLs and personal network details from bug reports.
 
 ## Credits and license
 
-Rust and Tauri manage windows, the menu bar, background operation and updates. The React interface runs in system WebKit. The Go core uses [sing-box](https://github.com/SagerNet/sing-box). [Build and test instructions](rust-desktop/UPDATES.md)
+Rust and Tauri manage windows, the menu bar, background operation and updates. The React interface runs in system WebKit. The Go core uses [sing-box](https://github.com/SagerNet/sing-box). [Compiling and testing](rust-desktop/UPDATES.md) · [Maintenance guide (Chinese)](docs/maintenance.md)
 
 Radium builds on [Barium](https://github.com/AliceWang-human/Barium) and [HacBox](https://github.com/hacrubin/HacBox) and is maintained independently. Thanks to the upstream authors and contributors. The project is licensed under **GPL-3.0-or-later**. See the [icon credits and historical artwork license](rust-desktop/icons/SOURCE.md). Brand rights are reserved. Third-party components retain their own licenses.
 

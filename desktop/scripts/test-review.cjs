@@ -14,7 +14,7 @@ assert.ok(harness.includes(folders), 'review component mapping after a fixture c
 const identity = "macEdition: edition, isMacDesktop: true"
 assert.ok(harness.includes(identity), 'review desktop identity fixture')
 const { screen, storeFixture } = new Function('require', '__dirname',
-  harness.replace(identity, identity + ', isRustNetworkLab: true')
+  harness.replace(identity, identity + ', isRadium: true')
     .replace(folders, "['PerAppScopeView', 'ChainEditorDialog', 'RuleSetsDialog']") +
   '\nreturn {screen,storeFixture}\n'
 )(name => name === 'node:test' ? { test() {} } : require(name), __dirname)
@@ -512,6 +512,12 @@ test('Policy search, per-group test, batch test and local node switch use the sa
   const { f } = await policies(true)
   const tested = []
   Object.assign(f.state, {
+    setFocusedPolicyGroupTag: tag => {f.state.focusedPolicyGroupTag=tag},
+    updateSettings: (patch,reload) => {
+      assert.equal(reload,false)
+      assert.equal(patch.proxyViewModeChosen,true)
+      f.state.settings={...f.state.settings,...patch}
+    },
     profiles: policyProfiles(), testProfiles: ids => tested.push([...ids]),
     testPolicyGroup: () => assert.fail('must not test a live group in another subscription'),
     policyGroups: [
@@ -544,6 +550,73 @@ test('Policy search, per-group test, batch test and local node switch use the sa
   assert.equal(f.find('PolicyGroupsPanel').models.length, 2)
   assert.equal(f.state.settings.policyGroupsEnabled, true)
   assert.equal(f.writes.length, 0)
+})
+
+test('Saved node view distinguishes a search miss from an empty group without changing its scope', async () => {
+  const {f} = await policies(true)
+  const settings = {...f.state.settings, proxyViewMode: 'NODES', proxyViewModeChosen: true}
+  Object.assign(f.state, {settings, profiles: policyProfiles()})
+  f.render()
+  assert.equal(f.find('PolicyGroupsPanel'), undefined)
+  f.find('PrismSearchBar').onChange('Server 1')
+  const miss = f.render()
+  assert.equal(miss.find(n => n.role === 'status').children, '没有匹配的节点')
+  miss.find(n => n.tag === 'PrismPillButton' && n.children === '清空搜索').onClick()
+  const list = f.render()
+  assert.equal(f.find('PrismSearchBar').value, '')
+  assert.equal(f.state.viewingGroupId, 2)
+  assert.ok(list.some(n => n.tag === 'PrismFluidGrid'))
+  f.state.profiles = policyProfiles().slice(0, 1)
+  assert.ok(!f.render().some(n => n.children === '清空搜索' || n.children === '没有匹配的节点'))
+  f.state.settings = {...settings, proxyViewModeChosen: false}
+  f.render()
+  assert.ok(f.find('PolicyGroupsPanel'), 'legacy, implicit preferences retain their policy default')
+})
+
+test('Node selection is a focusable native action and stays independent of menu and probe actions', async () => {
+  const {f} = await policies(true)
+  const selected = [], probed = []
+  Object.assign(f.state, {
+    settings: {...f.state.settings, proxyViewMode:'NODES', proxyViewModeChosen:true, selectedProfileId:2},
+    profiles: policyProfiles(), selectProfile: id => selected.push(id), testProfiles: ids => probed.push(...ids)
+  })
+  function renderCard() {
+    const list = f.render()
+    f.find('PrismFluidGrid').children(2)
+    const rows = f.find('PrismGridRows')
+    const node = rows.items[0]
+    assert.equal(node.id, 2)
+    rows.children(node)
+    const action = list.find(n => n.tag === 'button' && n.className?.includes('hb-node-select'))
+    assert.equal(action.type, 'button')
+    assert.equal(action.tabIndex ?? 0, 0)
+    return {action, rows, node, list}
+  }
+  const {action, rows, node, list} = renderCard()
+  assert.equal(action['aria-label'], node.name)
+  assert.equal(action['aria-pressed'], true)
+  action.onFocus()
+  assert.equal(rows.keepItem(node), true)
+  assert.equal(rows.keepItem(rows.items[1]), false)
+  action.onBlur()
+  assert.equal(rows.keepItem(node), false)
+  action.onClick()
+  list.find(n => n.tag === 'button' && n['aria-label']?.includes(node.name) && n !== action &&
+    !n['aria-label'].includes('更多操作')).onClick({stopPropagation(){}})
+  assert.deepEqual(probed, [2])
+  f.state.status = {...f.state.status, selectionRecoveryPending:true}
+  const unconfirmed = renderCard().action
+  assert.equal(unconfirmed['aria-pressed'], false)
+  assert.equal(unconfirmed['aria-disabled'], true)
+  unconfirmed.onClick()
+  assert.deepEqual(selected, [2])
+  f.state.status = {...f.state.status, selectionRecoveryPending:false}
+  f.state.settings = {...f.state.settings, outboundMode:'DIRECT'}
+  const disabled = renderCard().action
+  assert.equal(disabled['aria-pressed'], false)
+  assert.equal(disabled['aria-disabled'], true)
+  disabled.onClick()
+  assert.deepEqual(selected, [2])
 })
 
 test('Traffic reset asks before each scope and dispatches only what was confirmed', async () => {

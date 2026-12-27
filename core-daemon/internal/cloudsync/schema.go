@@ -63,9 +63,21 @@ type RuleDependency struct {
 	Included bool     `json:"included"`
 }
 
+// RuleSetScopeReplace is emitted only by clients with a confirmation preview.
+// An absent scope is always merge-only, including old snapshots with [].
+const RuleSetScopeReplace = "custom-v1"
+
+type RuleSetChanges struct {
+	Added    []string `json:"added,omitempty"`
+	Replaced []string `json:"replaced,omitempty"`
+	Removed  []string `json:"removed,omitempty"`
+	Retained []string `json:"retained,omitempty"`
+}
+
 // SyncPayload is the portable cross-platform configuration payload.
 type SyncPayload struct {
-	CustomRuleSets    []model.RuleSetEntry       `json:"customRuleSets,omitempty"`
+	CustomRuleSets    []model.RuleSetEntry       `json:"customRuleSets"`
+	RuleSetScope      string                     `json:"ruleSetScope,omitempty"`
 	RuleFiles         map[string]RuleFile        `json:"ruleFiles,omitempty"`
 	SchemaVersion     int                        `json:"schemaVersion"`
 	UpdatedAtMs       int64                      `json:"updatedAtMs"`
@@ -107,6 +119,8 @@ type SharedSettings struct {
 	PureBlackDark          bool   `json:"pureBlackDark"`
 	SeedColorIndex         int    `json:"seedColorIndex"`
 	Language               string `json:"language"`
+	ProxyViewMode          string `json:"proxyViewMode,omitempty"`
+	ProxyViewModeChosen    bool   `json:"proxyViewModeChosen,omitempty"`
 	ProxySortMode          string `json:"proxySortMode"`
 	PolicyGroupsEnabled    bool   `json:"policyGroupsEnabled,omitempty"`
 	StripGroupEmojis       *bool  `json:"stripGroupEmojis,omitempty"`
@@ -128,6 +142,7 @@ type DesktopPlatformSnapshot struct {
 }
 
 type RemoteMeta struct {
+	RuleSetChanges   *RuleSetChanges  `json:"ruleSetChanges,omitempty"`
 	RuleDependencies []RuleDependency `json:"ruleDependencies,omitempty"`
 	Token            string           `json:"token,omitempty"`
 	Exists           bool             `json:"exists"`

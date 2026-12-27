@@ -40,7 +40,6 @@ func TestMacTrafficRestoreFileDoesNotRecycleNodeHistory(t *testing.T) {
 	s.traffic.Record(now, []model.AppTrafficDelta{{ProfileID: 1, App: "offline", ProxyDown: 12345}})
 	s.traffic.RemapNodes(map[int64]int64{2: 1})
 	s.accumulateProfileTraffic(1, 100, 200)
-	oldGen := s.profileResetGen
 	params := testBackupPreview(t, s, testBackupExport(t, other))
 	if got := s.traffic.Query("day", now).Nodes[1].RxBytes; got != 12345 {
 		t.Fatal("preview moved history")
@@ -48,7 +47,14 @@ func TestMacTrafficRestoreFileDoesNotRecycleNodeHistory(t *testing.T) {
 	if _, err := testBackupCall(s, "backup/import", params); err != nil {
 		t.Fatal(err)
 	}
-	s.accumulateProfileTrafficForGen(1, 11, 12, oldGen)
+	// The real collector now drains under trafficMu. A delayed writer must
+	// have no pre-restore deltas to apply to the newly assigned profile.
+	if len(s.pendingProfileTraffic) != 0 {
+		t.Fatal("pre-restore samples were left in the collector")
+	}
+	if !s.flushTrafficWithin(2 * time.Second) {
+		t.Fatal("late persistence did not settle")
+	}
 	if err := s.settleTrafficSnapshot(now, true, true); err != nil {
 		t.Fatal(err)
 	}

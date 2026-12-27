@@ -24,6 +24,9 @@ function load(file, mocks = {}, globals = {}) {
     __dirname: path.dirname(path.join(__dirname, '../src', file)), URL,
     exports: {}, process: { platform: 'darwin', resourcesPath: '/bundle', cwd: () => '/cwd', env: {} },
     require(name) {
+      if (name === "@shared/operations") return load("shared/operations.ts")
+      if (name === "@shared/rpc-errors") return require('./test-support/rpc-errors.cjs')
+      if (['./probes', './session', './logFeed', './navigation', './egressCache', './egress', './appInventory', './updates'].includes(name)) return load('renderer/src/store/' + name.slice(2) + '.ts',mocks, globals)
       if (name in mocks) return mocks[name]
       if (name === './mac-window') return load('main/mac-window.ts', mocks, globals)
       if (name === '../shared/mac-lab.json' || name === '@shared/mac-lab.json') return lab

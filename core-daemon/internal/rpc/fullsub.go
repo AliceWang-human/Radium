@@ -10,6 +10,7 @@ import (
 
 	"github.com/hacrubin/hacbox/core-daemon/internal/config"
 	"github.com/hacrubin/hacbox/core-daemon/internal/model"
+	"github.com/hacrubin/hacbox/core-daemon/internal/parser"
 	"github.com/hacrubin/hacbox/core-daemon/internal/store"
 	"github.com/hacrubin/hacbox/core-shared/subscription"
 )
@@ -138,7 +139,7 @@ func (s *Server) applyFullSubscriptionBody(
 }
 
 // A refresh may need to start the candidate before publishing its remapped
-// IDs. Initial imports and non-Mac refreshes retain the normal commit path.
+// IDs. A new subscription also stages its selection before publication.
 type subscriptionPublisher func(*store.Store, func() error, map[int64]int64) error
 
 func (s *Server) applyFullSubscriptionWithPublisher(
@@ -164,7 +165,7 @@ func (s *Server) applyFullSubscriptionWithPublisher(
 	}
 	// A fallback User-Agent may return a plain link list instead of the full
 	// policy document. Never discard existing routes on a format change.
-	if isRefresh && (err == nil || err == subscription.ErrNotFullConfig) && !bundle.HasFullConfig() && s.hasSubscriptionPolicies(grp) {
+	if isRefresh && !nodesOnly && (err == nil || err == subscription.ErrNotFullConfig) && !bundle.HasFullConfig() && s.hasSubscriptionPolicies(grp) {
 		return 0, 0, 0, nil, true, fmt.Errorf("subscription returned nodes without policies; existing configuration preserved")
 	}
 	if err == subscription.ErrNotFullConfig {
@@ -174,7 +175,7 @@ func (s *Server) applyFullSubscriptionWithPublisher(
 		return 0, 0, 0, nil, false, reviewErr
 	}
 	if err != nil || bundle == nil {
-		return 0, 0, 0, nil, false, err
+		return 0, 0, 0, nil, false, parser.InvalidDocument(rawBody, err)
 	}
 	if err := subscription.ValidateBundleFilters(bundle); err != nil {
 		return 0, 0, 0, bundle.Warnings, true, err
@@ -348,7 +349,8 @@ func (s *Server) applyFullSubscriptionWithPublisher(
 	candidate, commit := s.store.PrepareSubscription()
 	// New groups belong to the same staged transaction as their policies.
 	// A preview, invalid target or failed publish must not consume an ID.
-	if grp.ID == 0 {
+	creating := grp.ID == 0
+	if creating {
 		grp, err = candidate.CreateGroup(grp)
 		if err != nil {
 			return 0, 0, 0, bundle.Warnings, true, err
@@ -416,8 +418,17 @@ func (s *Server) applyFullSubscriptionWithPublisher(
 		}
 	}
 
-	if err := candidate.ReplaceSubscriptionFullConfigWithFinal(grp.ID, importedPGs, importedRules, hostsJson, final); err != nil {
-		return len(added), 0, 0, bundle.Warnings, true, err
+	// A nodes-only refresh must not discard the suspended policy closure.
+	if !nodesOnly {
+		if err := candidate.ReplaceSubscriptionFullConfigWithFinal(grp.ID, importedPGs, importedRules, hostsJson, final); err != nil {
+			return len(added), 0, 0, bundle.Warnings, true, err
+		}
+	}
+	if creating {
+		hasPolicies := !nodesOnly && (len(importedPGs) > 0 || len(importedRules) > 0 || final != "")
+		if err := stageNewSubscription(candidate, grp, hasPolicies); err != nil {
+			return 0, 0, 0, bundle.Warnings, true, err
+		}
 	}
 	if isRefresh {
 		lostSelections := make(map[string]string)
@@ -434,14 +445,17 @@ func (s *Server) applyFullSubscriptionWithPublisher(
 		if err := s.repairPolicySelections(candidate, grp.ID, lostSelections); err != nil {
 			return 0, 0, 0, bundle.Warnings, true, err
 		}
-		if err := s.validateSubscriptionCandidate(candidate, grp.ID, added); err != nil {
-			return 0, 0, 0, bundle.Warnings, true, err
-		}
 	}
-	if publish == nil {
-		err = s.commitSubscription(commit, remap)
-	} else {
+	if err := s.validateSubscriptionCandidate(candidate, grp.ID, added); err != nil {
+		return 0, 0, 0, bundle.Warnings, true, err
+	}
+	switch {
+	case publish != nil:
 		err = publish(candidate, commit, remap)
+	case creating:
+		err = s.publishNewSubscription(candidate, commit, remap)
+	default:
+		err = s.commitSubscription(commit, remap)
 	}
 	if err != nil {
 		return 0, 0, 0, bundle.Warnings, true, err
@@ -482,16 +496,19 @@ func (s *Server) validateSubscriptionCandidate(view *store.Store, groupID int64,
 }
 
 func (s *Server) hasSubscriptionPolicies(grp model.ProxyGroup) bool {
+	if strings.EqualFold(grp.ImportMode, "NODES_ONLY") {
+		return false
+	}
 	if grp.DefaultOutbound != "" || strings.TrimSpace(grp.HostsJson) != "" {
 		return true
 	}
 	for _, pg := range s.store.PolicyGroups() {
-		if pg.OriginGroupId == grp.ID {
+		if pg.OriginGroupId == grp.ID && !pg.UserManaged {
 			return true
 		}
 	}
 	for _, rule := range s.store.Rules() {
-		if rule.OriginGroupId == grp.ID {
+		if rule.OriginGroupId == grp.ID && !rule.UserManaged && rule.ProfileID != "__user__" {
 			return true
 		}
 	}

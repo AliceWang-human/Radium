@@ -378,11 +378,20 @@ func main() {
 		if stdioPowerSub != nil {
 			_ = stdioPowerSub.Close()
 		}
-		srv.Shutdown()
-		os.Exit(0)
+		finishCore(srv)
+		os.Exit(0) // only a completed shutdown reaches this point
 	}()
 
 	if err := srv.ServeStdio(os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "stdio rpc closed:", err)
+	}
+	finishCore(srv)
+}
+
+func finishCore(srv *rpc.Server) {
+	code, reason := srv.ShutdownWithin(20 * time.Second).Exit()
+	if code != 0 {
+		fmt.Fprintln(os.Stderr, reason)
+		os.Exit(code)
 	}
 }

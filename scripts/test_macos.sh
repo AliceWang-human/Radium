@@ -34,12 +34,13 @@ cases="$cases|"'^Test(SubscriptionPreview.*|SubscriptionRefreshAll.*|Subscriptio
 cases="$cases|"'^Test(FindProcess|SniffTrigger|DnsTimeout|DoHFallbackBatchIsolation|Campus|CustomDns|IPv6Probe|ProbeIPv6|IPv4OnlyAdaptedDNS|StopWith|StopTimeout|CallWithTimeout|CloseBox|DrainTraffic|TrafficTracker|EngineStopIdempotent|RPCCleanup)'
 cases="$cases|"'^(TestPolicyTemplateLateBindPreservesGroupsAndRules|TestPolicyTemplateCommitPreservesIndependentWrites|TestRoutingProfileSwitchToMissingRuleSetKeepsLiveCoreRunning|TestRPCTailscaleSubfieldDiffAndRollbackPreserveConcurrentLogout|TestProbeCompileFailureClearsStaleLatencyAndClassifiesError|TestRuleSetManagerCustomSrsAndJson|TestSubscriptionCommitKeepsLiveMeasurements|TestSubscriptionCommitDoesNotCopyStatsToReplacement|TestResetDefaultRulesRejectsEmptyProfileAndPreservesOtherSources|TestFullSubRefreshPreservesManualQuickRules|TestRoutingProfilesLifecycleAndEffectiveResolution|TestReview.*)$'
 cases="$cases|"'^Test(SeparateTrafficResetPreservesPendingProfileTraffic|BatchUrlTest.*|ProviderAccountRenumberingPreservesSelectedAccount|ScopedProvider.*|DeterministicProvider.*|ProviderFilter.*|ProviderDetour.*|ProviderPolicyGroup.*|ProviderResponse8MiBBoundaryRejectsOverflowWithoutTruncation|ClashCompatibilityAcrossImportModes|SSSharingAndProviderConversion|SubscriptionCompatibilityUserAgents|SubscriptionStreamPluginRoundTrips|SubscriptionShadowsocksExportAliases|Phase2ProtocolShareLinksAndRoundTrip)$'
+cases="$cases|"'^Test(FastSelectionFailureMatrix|StreamRegistrationAndBatchCancellation|UploadReceiptSurvivesLostCommitAndRestart|ReceiptFailureDoesNotExposeLocalFailure|AdmissionAndExpiry|CancellationBoundaryAndRetention|RefreshStopsOnlyAtBoundary)$'
 # Stage sources and rule fixtures inside the sandbox. The installed application
 # and the user's home (including a checkout under /Users) remain inaccessible.
 mkdir -p "$scratch/src"
 cp -R core-shared core-daemon app "$scratch/src/"
 mkdir -p "$scratch/src/scripts"
-cp -R scripts/with_clash_names.go scripts/macos "$scratch/src/scripts/"
+cp -R scripts/with_clash_names.go scripts/with_clash_names_test.go scripts/adapters scripts/macos "$scratch/src/scripts/"
 (
   cd "$scratch/src/core-shared"
   echo "=== shared subscription rules and controller ==="
@@ -52,7 +53,8 @@ cp -R scripts/with_clash_names.go scripts/macos "$scratch/src/scripts/"
 )
 (
   cd "$scratch/src/core-daemon"
-  packages=(./internal/parser ./internal/keychain ./internal/rpc ./internal/sysproxy ./internal/model ./internal/config ./internal/appbundle ./internal/engine ./internal/elevate ./internal/store ./internal/cloudsync ./cmd/hacbox-core)
+  packages=(./internal/operation ./internal/parser ./internal/keychain ./internal/rpc ./internal/sysproxy ./internal/model ./internal/config ./internal/appbundle ./internal/engine ./internal/elevate ./internal/store ./internal/cloudsync ./cmd/hacbox-core)
+  go test -mod=readonly -trimpath -exec "$scratch/fence" ../scripts/with_clash_names.go ../scripts/with_clash_names_test.go
   echo "=== minimal helper ==="
   go test -mod=readonly -trimpath -timeout=60s -exec "$scratch/fence" -count=3 -shuffle=on -v \
     -tags mac_release,mac_network_helper ./cmd/boreal-network
@@ -81,6 +83,6 @@ cp -R scripts/with_clash_names.go scripts/macos "$scratch/src/scripts/"
     echo "=== desktop $run ==="
     npm --offline run typecheck
     node scripts/test-background.cjs
-    node --test --test-reporter=tap scripts/test-{config-inputs,review,subscription-ui,barium-update,mac-update-ui,release-notes,mac-disclaimer,mac-window-security,core-client,lightweight,lightweight-main,mac-lab,mac-backup,mac-local-port,mac-helper-ui,mac-sidebar,mac-per-app,mac-guide,mac-locales,mac-visibility,sysproxy,updater,local-tools}.cjs ../scripts/test_update_feed.mjs
+    node --test --test-reporter=tap scripts/test-{review-105,maintenance,config-inputs,review,subscription-ui,barium-update,mac-update-ui,release-notes,mac-disclaimer,mac-window-security,core-client,lightweight,lightweight-main,mac-lab,mac-backup,mac-local-port,mac-helper-ui,mac-sidebar,mac-per-app,mac-guide,mac-locales,mac-visibility,sysproxy,updater,local-tools}.cjs ../scripts/test_update_feed.mjs ../scripts/test-radium-release.mjs ../scripts/test-rpc-contract.mjs
   done
 )

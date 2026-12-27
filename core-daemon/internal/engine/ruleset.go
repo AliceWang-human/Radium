@@ -122,6 +122,19 @@ func NewRuleSetManager(dataDir, bundledDir string) *RuleSetManager {
 	}
 }
 
+// NewStage isolates downloads from live lookups, backups and the running core.
+// The owner closes the stage after publication (also on failure or cancellation).
+func (m *RuleSetManager) NewStage() (*RuleSetManager, func() error, error) {
+	if err := os.MkdirAll(m.dataDir, 0755); err != nil {
+		return nil, nil, err
+	}
+	tmp, err := os.MkdirTemp(m.dataDir, ".download-")
+	if err != nil {
+		return nil, nil, err
+	}
+	return &RuleSetManager{dataDir: tmp}, func() error { return os.RemoveAll(tmp) }, nil
+}
+
 func (m *RuleSetManager) EnsureBundled() error {
 	if err := os.MkdirAll(m.dataDir, 0o755); err != nil {
 		return err
@@ -266,6 +279,7 @@ func (m *RuleSetManager) DownloadEntry(
 	}
 
 	client := m.newHTTPClient(proxyPort)
+	defer client.CloseIdleConnections()
 	body, err := fetchValidatedRuleSet(ctx, client, urls, format)
 	if err != nil {
 		return entry, err

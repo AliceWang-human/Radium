@@ -42,6 +42,7 @@ const (
 )
 
 type ProxyGroup struct {
+	SourcePending        bool      `json:"sourcePending,omitempty"`
 	QuotaReported        bool      `json:"quotaReported,omitempty"`
 	ExpiryReported       bool      `json:"expiryReported,omitempty"`
 	UsageReported        bool      `json:"usageReported,omitempty"`
@@ -227,6 +228,7 @@ type AppSettings struct {
 	ProxyGridColumns        int             `json:"proxyGridColumns" mac:"portable"`
 	ProxySortMode           string          `json:"proxySortMode" mac:"portable"` // DEFAULT | LATENCY_ASC | NAME_ASC
 	PolicyGroupsEnabled     bool            `json:"policyGroupsEnabled" mac:"portable"`
+	ProxyViewModeChosen     bool            `json:"proxyViewModeChosen,omitempty" mac:"portable"`
 	ProxyViewMode           string          `json:"proxyViewMode" mac:"portable"`
 	StripGroupEmojis        bool            `json:"stripGroupEmojis" mac:"portable"`       // default true (UI display only)
 	OverrideJson            string          `json:"overrideJson,omitempty" mac:"portable"` // Portable override.Config JSON surviving subscription updates
@@ -417,53 +419,55 @@ const (
 )
 
 type CoreStatus struct {
-	MacNetwork           *MacNetwork    `json:"macNetwork,omitempty"`
-	ProxyRecoveryPending bool           `json:"proxyRecoveryPending,omitempty"`
-	MacStopDeferred      bool           `json:"macStopDeferred,omitempty"`
-	CoreCleanupPending   bool           `json:"coreCleanupPending"`
-	State                CoreState      `json:"state"`
-	StatusRevision       uint64         `json:"statusRevision"`
-	ServerInstanceId     string         `json:"serverInstanceId,omitempty"`
-	ActiveProfileId      int64          `json:"activeProfileId"`
-	ActiveProfileName    string         `json:"activeProfileName"`
-	ConnectedSinceMs     int64          `json:"connectedSinceMs"`
-	SystemProxyActive    bool           `json:"systemProxyActive"`
-	SystemProxyWaiting   bool           `json:"systemProxyWaiting,omitempty"`
-	TunActive            bool           `json:"tunActive"`
-	WinBridgeActive      bool           `json:"winBridgeActive"`
-	WinBridgeState       WinBridgeState `json:"winBridgeState"`
-	WinBridgeMessage     string         `json:"winBridgeMessage,omitempty"`
-	MixedPort            int            `json:"mixedPort"`
-	LastError            string         `json:"lastError,omitempty"`
-	CoreVersion          string         `json:"coreVersion"`
-	SingBoxVersion       string         `json:"singBoxVersion"`
-	RunningAsService     bool           `json:"runningAsService"`
-	PrivilegeAvailable   bool           `json:"privilegeAvailable"`
-	ActiveClashHost      string         `json:"activeClashHost,omitempty"`
-	ActiveClashPort      int            `json:"activeClashPort,omitempty"`
-	ActiveNativePort     int            `json:"activeNativePort,omitempty"`
-	NativeDashboardReady bool           `json:"nativeDashboardReady,omitempty"`
-	ControllerEpoch      uint64         `json:"controllerEpoch,omitempty"`
+	MacNetwork               *MacNetwork    `json:"macNetwork,omitempty"`
+	ProxyRecoveryPending     bool           `json:"proxyRecoveryPending,omitempty"`
+	MacStopDeferred          bool           `json:"macStopDeferred,omitempty"`
+	CoreCleanupPending       bool           `json:"coreCleanupPending"`
+	State                    CoreState      `json:"state"`
+	StatusRevision           uint64         `json:"statusRevision"`
+	ServerInstanceId         string         `json:"serverInstanceId,omitempty"`
+	SelectionRecoveryPending bool           `json:"selectionRecoveryPending,omitempty"`
+	ActiveProfileId          int64          `json:"activeProfileId"`
+	ActiveProfileName        string         `json:"activeProfileName"`
+	ConnectedSinceMs         int64          `json:"connectedSinceMs"`
+	SystemProxyActive        bool           `json:"systemProxyActive"`
+	SystemProxyWaiting       bool           `json:"systemProxyWaiting,omitempty"`
+	TunActive                bool           `json:"tunActive"`
+	WinBridgeActive          bool           `json:"winBridgeActive"`
+	WinBridgeState           WinBridgeState `json:"winBridgeState"`
+	WinBridgeMessage         string         `json:"winBridgeMessage,omitempty"`
+	MixedPort                int            `json:"mixedPort"`
+	LastError                string         `json:"lastError,omitempty"`
+	CoreVersion              string         `json:"coreVersion"`
+	SingBoxVersion           string         `json:"singBoxVersion"`
+	RunningAsService         bool           `json:"runningAsService"`
+	PrivilegeAvailable       bool           `json:"privilegeAvailable"`
+	ActiveClashHost          string         `json:"activeClashHost,omitempty"`
+	ActiveClashPort          int            `json:"activeClashPort,omitempty"`
+	ActiveNativePort         int            `json:"activeNativePort,omitempty"`
+	NativeDashboardReady     bool           `json:"nativeDashboardReady,omitempty"`
+	ControllerEpoch          uint64         `json:"controllerEpoch,omitempty"`
 }
 
 type CoreStatsSnapshot struct {
-	Running             bool  `json:"running"`
-	UplinkTotal         int64 `json:"uplinkTotal"`
-	DownlinkTotal       int64 `json:"downlinkTotal"`
-	ProxyUplinkTotal    int64 `json:"proxyUplinkTotal"`
-	ProxyDownlinkTotal  int64 `json:"proxyDownlinkTotal"`
-	DirectUplinkTotal   int64 `json:"directUplinkTotal"`
-	DirectDownlinkTotal int64 `json:"directDownlinkTotal"`
-	UplinkRate          int64 `json:"uplinkRate"`
-	DownlinkRate        int64 `json:"downlinkRate"`
-	ProxyUpRate         int64 `json:"proxyUpRate"`
-	ProxyDownRate       int64 `json:"proxyDownRate"`
-	DirectUpRate        int64 `json:"directUpRate"`
-	DirectDownRate      int64 `json:"directDownRate"`
-	ActiveConnections   int   `json:"activeConnections"`
-	MemoryBytes         int64 `json:"memoryBytes"`
-	Goroutines          int   `json:"goroutines"`
-	LogCount            int   `json:"logCount"`
+	TrackerID           uint64 `json:"-"`
+	Running             bool   `json:"running"`
+	UplinkTotal         int64  `json:"uplinkTotal"`
+	DownlinkTotal       int64  `json:"downlinkTotal"`
+	ProxyUplinkTotal    int64  `json:"proxyUplinkTotal"`
+	ProxyDownlinkTotal  int64  `json:"proxyDownlinkTotal"`
+	DirectUplinkTotal   int64  `json:"directUplinkTotal"`
+	DirectDownlinkTotal int64  `json:"directDownlinkTotal"`
+	UplinkRate          int64  `json:"uplinkRate"`
+	DownlinkRate        int64  `json:"downlinkRate"`
+	ProxyUpRate         int64  `json:"proxyUpRate"`
+	ProxyDownRate       int64  `json:"proxyDownRate"`
+	DirectUpRate        int64  `json:"directUpRate"`
+	DirectDownRate      int64  `json:"directDownRate"`
+	ActiveConnections   int    `json:"activeConnections"`
+	MemoryBytes         int64  `json:"memoryBytes"`
+	Goroutines          int    `json:"goroutines"`
+	LogCount            int    `json:"logCount"`
 }
 
 type ActiveConnection struct {
@@ -535,16 +539,18 @@ type NodeTrafficTotal struct {
 }
 
 type TrafficStatsResponse struct {
-	Range      string                     `json:"range"` // "day" | "week" | "month"
-	TotalBytes int64                      `json:"totalBytes"`
-	ProxyUp    int64                      `json:"proxyUp"`
-	ProxyDown  int64                      `json:"proxyDown"`
-	DirectUp   int64                      `json:"directUp"`
-	DirectDown int64                      `json:"directDown"`
-	Buckets    []TrafficTimeBucket        `json:"buckets"`
-	Apps       []AppTrafficRankItem       `json:"apps"`
-	Domains    []DomainTrafficRankItem    `json:"domains"`
-	Nodes      map[int64]NodeTrafficTotal `json:"nodes"`
+	PersistencePending     bool                       `json:"persistencePending,omitempty"`
+	NodeAttributionSinceMs int64                      `json:"nodeAttributionSinceMs,omitempty"`
+	Range                  string                     `json:"range"` // "day" | "week" | "month"
+	TotalBytes             int64                      `json:"totalBytes"`
+	ProxyUp                int64                      `json:"proxyUp"`
+	ProxyDown              int64                      `json:"proxyDown"`
+	DirectUp               int64                      `json:"directUp"`
+	DirectDown             int64                      `json:"directDown"`
+	Buckets                []TrafficTimeBucket        `json:"buckets"`
+	Apps                   []AppTrafficRankItem       `json:"apps"`
+	Domains                []DomainTrafficRankItem    `json:"domains"`
+	Nodes                  map[int64]NodeTrafficTotal `json:"nodes"`
 }
 
 type RuleSetEntry struct {
@@ -629,6 +635,9 @@ type PrivilegeStatus struct {
 }
 
 type StateSnapshot struct {
+	RuntimePending            bool                    `json:"runtimePending,omitempty"`
+	RuntimeGeneration         uint64                  `json:"runtimeGeneration,omitempty"`
+	OperationProtocol         int                     `json:"operationProtocol,omitempty"`
 	ConfigRevision            uint64                  `json:"configRevision"`
 	UndoToken                 string                  `json:"undoToken,omitempty"`
 	UndoKind                  string                  `json:"undoKind,omitempty"`

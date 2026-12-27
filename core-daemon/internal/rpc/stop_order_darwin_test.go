@@ -9,7 +9,51 @@ import (
 	"time"
 
 	"github.com/hacrubin/hacbox/core-daemon/internal/model"
+	"github.com/hacrubin/hacbox/core-daemon/internal/operation"
 )
+
+func TestMacStopCancelsEgressAcrossWriteFreeze(t *testing.T) {
+	if !model.IsMacRelease() {
+		t.Skip("mac release only")
+	}
+	s, _ := continuityServer(t)
+	cc := &clientConn{}
+	defer s.operations.Release(cc)
+	// These actions are deliberately delayed until after Stop. The test does
+	// not contact an IP provider or rely on an actual network timeout.
+	probe := Request{Method: "egress/inspect", Params: json.RawMessage(`{"idleOnce":true}`)}
+	idle := s.scheduleRequest(cc, probe)
+	live := s.scheduleRequest(cc, Request{Method: "egress/inspect"})
+	active := s.macProbeContext()
+	if _, err := s.scheduleRequest(cc, Request{Method: "core/freezeWrites"})(); err != nil {
+		t.Fatalf("read-only IP lookup prevented quit: %v", err)
+	}
+	for _, req := range []Request{probe, {Method: "settings/update"}} {
+		if _, err := s.scheduleRequest(cc, req)(); !errors.Is(err, operation.ErrBusy) {
+			t.Fatalf("admitted %s after freeze: %v", req.Method, err)
+		}
+	}
+	stop := s.scheduleRequest(cc, Request{Method: "core/stop"})
+	if active.Err() == nil {
+		t.Fatal("active egress lookup survived Stop")
+	}
+	if _, err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range []action{idle, live} {
+		if _, err := call(); !errors.Is(err, errMacProbeCancelled) {
+			t.Fatalf("late lookup started after Stop: %v", err)
+		}
+	}
+	if _, err := s.scheduleRequest(cc, Request{Method: "core/thawWrites"})(); err != nil {
+		t.Fatal(err)
+	}
+	write := s.scheduleRequest(cc, Request{Method: "settings/update", Params: json.RawMessage(`{"fields":[]}`)})
+	if _, err := s.scheduleRequest(cc, Request{Method: "core/freezeWrites"})(); !errors.Is(err, operation.ErrBusy) {
+		t.Fatalf("pending write did not block quit: %v", err)
+	}
+	_, _ = write()
+}
 
 func TestMacStopCancelsMeasurementsInWireOrder(t *testing.T) {
 	s, _ := continuityServer(t)

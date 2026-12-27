@@ -1,6 +1,6 @@
 {
   "productName": "Radium",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "identifier": "io.github.beargrandfather.boreallab.rust.network",
   "build": { "frontendDist": "ui/dist" },
   "app": {
@@ -23,5 +23,5 @@
       }]
     }
   },
-  "bundle": { "active": false, "icon": ["icons/radium.png"], "macOS": { "minimumSystemVersion": "13.0" } }
+  "bundle": { "active": false, "icon": ["icons/radium.png"], "macOS": { "minimumSystemVersion": "13.0", "bundleVersion": "36" } }
 }

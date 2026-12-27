@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 
 interface GridRowsProps<T> {
   columns: number
+  keepItem?: (item: T) => boolean
   items: T[]
   rowKind: (row: T[]) => string
   children: (item: T) => React.ReactNode
@@ -17,7 +18,7 @@ export function PrismGridRows<T>(props: GridRowsProps<T>) {
 
 type RowListeners = Map<Element, (visible: boolean) => void>
 
-function WindowedRows<T>({ columns, items, rowKind, children }: GridRowsProps<T>) {
+function WindowedRows<T>({ columns, items, rowKind, children, keepItem }: GridRowsProps<T>) {
   const listeners = useRef<RowListeners>(new Map()).current
   const first = useRef<HTMLDivElement>(null)
   const count = Math.ceil(items.length / columns)
@@ -119,7 +120,7 @@ function WindowedRows<T>({ columns, items, rowKind, children }: GridRowsProps<T>
       listeners={listeners}
       kind={kind}
       sample={sample}
-      keep={index < 12 || index === count - 1}
+      keep={index < 12 || index === count - 1 || (!!keepItem && row.some(keepItem))}
     >
       {() => row.map(children)}
     </GridRow>

@@ -1,0 +1,22 @@
+{
+  "id": "clash-delays",
+  "module": "github.com/sagernet/sing-box",
+  "version": "v1.14.6",
+  "file": "experimental/clashapi/api_meta_group.go",
+  "darwinOnly": false,
+  "purpose": "将测速结果映射到界面名称",
+  "regression": "TestClashNameRoundTrip",
+  "removeWhen": "上游延迟结果可沿用出站显示名",
+  "edits": [
+    {
+      "before": "render.JSON(w, r, result)",
+      "after": "render.JSON(w, r, controller.DisplayDelays(server.ctx, result))",
+      "count": 1
+    },
+    {
+      "before": "import (",
+      "after": "import (\n\t\"github.com/hacrubin/hacbox/core-shared/controller\"",
+      "count": 1
+    }
+  ]
+}

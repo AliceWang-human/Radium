@@ -7,7 +7,7 @@ import { MAC_COPYRIGHT, macNotice } from '@shared/mac-disclaimer'
 import { canMacHandoff, desktopNetwork } from '@shared/types'
 import { validDnsAddress } from '@/utils/configInputs'
 import { macText } from '@/utils/macAccess'
-import { appName, defaultMixedPort, isMacDesktop, isRustNetworkLab, macEdition, macFallbackVersion } from '@/utils/identity'
+import { appName, defaultMixedPort, isMacDesktop, isRadium, macCommands, macEdition, macFallbackVersion } from '@/utils/identity'
 import React, { useEffect, useState } from 'react'
 import { resolveStrings } from '@/i18n/strings'
 import { PrismMasonryColumns, PrismPageShell } from '@/prism/PrismLayout'
@@ -50,6 +50,7 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
   const caps = desktopNetwork(macEdition, status?.macNetwork)
   const privilege = useAppStore((s) => s.privilege)
   const updateState = useAppStore((s) => s.updateState)
+  const trial = useAppStore(s => s.macTrialPending)
   const setMacAutomatic = useAppStore((s) => s.setMacAutomatic)
   const refreshIdleIp = useAppStore(s => s.refreshIdleIp)
   const setRefreshIdleIp = useAppStore(s => s.setRefreshIdleIp)
@@ -94,7 +95,7 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
   )
   const notice = isMacDesktop
     ? macNotice(settings.language === 'SYSTEM' ? navigator.language : settings.language || 'ZH_CN',
-      macEdition === 'lab', isRustNetworkLab, updateState?.macAutomatic !== undefined)
+      macEdition === 'lab', isRadium, updateState?.macAutomatic !== undefined)
     : null
   const isDark = settings.themeMode === 'DARK' || (settings.themeMode === 'SYSTEM' && systemDark)
   const safeAccentIdx = Math.max(0, Math.min(HACBOX_PALETTES.length - 1, settings.seedColorIndex || 0))
@@ -250,7 +251,7 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
           {(!isMacDesktop || meta?.isDev === false) && (
             <>
               <PrismHairlineDivider startIndent={52} />
-              {window.hacbox.macLoginItem ? (
+              {macCommands?.loginItem !== false && window.hacbox.macLoginItem ? (
                 <MacLoginItem title={strings.launchAtLoginLabel} language={settings.language}
                   service={window.hacbox.macLoginItem} />
               ) : (
@@ -270,7 +271,7 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
             checked={settings.autoConnect}
             onChange={(v) => void updateSettings({ autoConnect: v }, false)}
           />
-          {isRustNetworkLab && (
+          {isRadium && macCommands?.idleIp !== false && (
             <>
               <PrismHairlineDivider startIndent={52} />
               <PrismSwitchRow glyph="Sync"
@@ -303,11 +304,12 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
             onChange={(v) => void updateSettings({ startMinimized: v }, false)}
           />
           <PrismHairlineDivider startIndent={52} />
-          {isRustNetworkLab && (
+          {macCommands?.handoff && !trial && (
             <PrismSettingRow
               glyph="Apps"
               title={t('仅保留代理进程', '只保留代理程序', 'Keep the proxy running')}
-              subtitle={t('退出界面和菜单栏，重新打开 Radium即可断开。', '結束介面和選單列，重新開啟 Radium即可中斷連線。',
+              wrapSubtitle
+              subtitle={t('退出界面和菜单栏，重新打开 Radium 即可断开。', '結束介面和選單列，重新開啟 Radium 即可中斷連線。',
                 'Close the window and menu bar item. Reopen Radium to disconnect.')}
               trailing={<PrismPillButton size="sm" disabled={!handoffReady || detaching}
                 onClick={async () => {
@@ -424,7 +426,7 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
         <PrismGroupedCard>
           <PrismSettingRow
             glyph="Update"
-            title={isMacDesktop ? macEdition === 'release' && (!isRustNetworkLab || updateState?.macAutomatic !== undefined)
+            title={isMacDesktop ? macEdition === 'release' && (!isRadium || updateState?.macAutomatic !== undefined)
               ? t('软件更新', '軟體更新', 'Software Update') : appName : strings.navUpdates}
             valueText={
               updateState?.hasUpdate && updateState.release

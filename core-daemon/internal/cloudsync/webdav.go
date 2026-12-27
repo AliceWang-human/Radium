@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"runtime"
 	"strings"
+	"sync/atomic"
 
 	"github.com/hacrubin/hacbox/core-daemon/internal/model"
 )
@@ -167,6 +169,9 @@ func davError(operation string, status int) error {
 	return fmt.Errorf("WebDAV %s failed (HTTP %d)", operation, status)
 }
 
+// This sentinel deliberately does not wrap a transport error. If PUT reached
+// an established connection, a fallback must not send it a second time.
+var ErrUploadUnconfirmed = errors.New("sync_upload_unconfirmed")
 var ErrRemoteConflict = errors.New("sync_remote_conflict")
 var ErrNoValidator = errors.New("sync_no_etag")
 
@@ -235,6 +240,8 @@ func WebDAVUpload(ctx context.Context, client *http.Client, cfg WebDAVConfig, da
 	} else if !StrongETag(match[0]) {
 		return ErrNoValidator
 	}
+	var connected atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, fileURL, bytes.NewReader(data))
 	if err != nil {
 		return err
@@ -248,6 +255,9 @@ func WebDAVUpload(ctx context.Context, client *http.Client, cfg WebDAVConfig, da
 	applyWebDAVAuth(req, cfg)
 	resp, err := client.Do(req)
 	if err != nil {
+		if connected.Load() {
+			return ErrUploadUnconfirmed
+		}
 		return err
 	}
 	defer resp.Body.Close()

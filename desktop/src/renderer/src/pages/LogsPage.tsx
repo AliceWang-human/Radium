@@ -1,5 +1,5 @@
 import { macText } from '@/utils/macAccess'
-import { isRustNetworkLab } from '@/utils/identity'
+import { isRadium } from '@/utils/identity'
 import React, { useEffect, useMemo, useState } from 'react'
 import { resolveStrings } from '@/i18n/strings'
 import { HacIcon } from '@/prism/HacIcon'
@@ -67,7 +67,7 @@ export const LogsPage: React.FC<{ embedded?: boolean }> = ({ embedded = false })
 
   return (
     <PrismPageShell
-      title={isRustNetworkLab ? macText(settings?.language)('日志', '日誌', 'Logs') : strings.navLogs}
+      title={isRadium ? macText(settings?.language)('日志', '日誌', 'Logs') : strings.navLogs}
       subtitle={strings.logsBuffered(logs.length)}
       showBack={!embedded}
       onBack={goBack}
