@@ -114,7 +114,8 @@ fn unpack(image: &Path, dest: &Path, expected: &str, old: &Bundle) -> Result<Bun
                 && original.version == expected
                 && original.team == old.team,
         )?;
-        run(Command::new("/usr/bin/ditto").arg(source).arg(dest), false)?;
+        run(Command::new("/usr/bin/ditto").arg(source).arg(dest), false)
+            .map_err(io::Error::other)?;
         let staged = Bundle::inspect(dest)?;
         require(
             staged.version == expected && staged.seal == original.seal && staged.team == old.team,
@@ -160,7 +161,13 @@ pub fn stage(image: &Path, expected: &str, digest: &str, size: u64) -> Result<St
     if version(expected).map_err(|_| INVALID)? <= version(&old.version).map_err(|_| INVALID)? {
         return Err(INVALID.into());
     }
-    let image = snapshot(image, digest, size).map_err(|_| INVALID)?;
+    let image = snapshot(image, digest, size).map_err(|e| {
+        if e.kind() == io::ErrorKind::InvalidData {
+            INVALID
+        } else {
+            FAILED
+        }
+    })?;
     let dir = Builder::new()
         .prefix(".Radium-Network-")
         .tempdir_in(applications())

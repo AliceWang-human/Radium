@@ -1,3 +1,4 @@
+import { resolvedLanguage } from '@/i18n/locale'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { resolveStrings } from '@/i18n/strings'
 import { HacIcon } from '@/prism/HacIcon'
@@ -131,10 +132,17 @@ export const RoutingPage: React.FC<{
     setBase(null)
     setEditorInstance(undefined)
   }
-  useEffect(() => {
-    if (editorInstance && instance && editorInstance !== instance) endEdit()
-  }, [editorInstance, instance])
-  const latest = base && allRules.find(r => r.id === base.id)
+  const changedInstance = Boolean(editing && instance && editorInstance !== instance)
+  const copyDraft = async () => {
+    const { toast } = useAppStore.getState()
+    try {
+      await window.hacbox.writeClipboard(JSON.stringify(editing, null, 2), true)
+      toast(strings.copied, 'success')
+    } catch {
+      toast(t('无法复制草稿，请手动选择内容。', '無法複製草稿，請手動選取內容。', 'Could not copy the draft. Select its fields manually.'), 'error')
+    }
+  }
+  const latest = base && !changedInstance ? allRules.find(r => r.id === base.id) : undefined
   const delta = base && editing ? ruleDelta(base, editing, latest ?? undefined) : null
   const conflict = Boolean(delta?.conflicts.length)
   const removed = base && (!latest || latest.originGroupId !== base.originGroupId ||
@@ -190,7 +198,7 @@ export const RoutingPage: React.FC<{
   const [pendingDeleteProfile, setPendingDeleteProfile] = useState<RoutingProfile | null>(null)
   const [appPickerOpen, setAppPickerOpen] = useState(false)
   const [appPickerQuery, setAppPickerQuery] = useState('')
-  const isEn = (settings?.language || '').toUpperCase().startsWith('EN')
+  const isEn = resolvedLanguage(settings?.language) === 'EN'
 
   const displayProfileName = (p: RoutingProfile) =>
     p.id === 'default' && !p.name.trim()
@@ -548,7 +556,12 @@ export const RoutingPage: React.FC<{
               }
             }}
           >
-            {(removed || expiredScope) ? (
+            {changedInstance ? (
+              <div role="alert" className="rounded-2xl px-4 py-3 text-[13px] space-y-2" style={{ background: 'var(--hb-block)' }}>
+                <p>{t('内核已重启，草稿已保留。请复制后重新打开规则，核对目标再保存。', '核心已重新啟動，草稿已保留。請複製後重新開啟規則，核對目標再儲存。', 'The core restarted. Copy your draft and reopen the rule to verify its target before saving.')}</p>
+                <PrismPillButton size="sm" onClick={() => void copyDraft()}>{t('复制草稿', '複製草稿', 'Copy draft')}</PrismPillButton>
+              </div>
+            ) : (removed || expiredScope) ? (
               <p role="alert" className="text-[13px]" style={{ color: 'var(--hb-red)' }}>
                 {t('原规则或所属方案已移除，无法保存。', '原規則或所屬方案已移除，無法儲存。', 'The rule or its scope is no longer available.')}
               </p>
@@ -1117,6 +1130,7 @@ export const RoutingPage: React.FC<{
         )}
       </PrismDialog>
       <PrismConfirmDialog
+        destructive
         open={Boolean(pendingDeleteProfile)}
         title={strings.routingProfileDeleteTitle}
         confirmText={strings.delete}

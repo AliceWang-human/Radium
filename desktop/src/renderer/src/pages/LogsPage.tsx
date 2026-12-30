@@ -89,7 +89,14 @@ export const LogsPage: React.FC<{ embedded?: boolean }> = ({ embedded = false })
           <PrismPillButton size="sm" glyph="Copy" onClick={() => void handleCopy()}>
             {strings.copyLogs}
           </PrismPillButton>
-          <PrismPillButton size="sm" variant="danger" glyph="Delete" onClick={() => void clearLogs()}>
+          <PrismPillButton size="sm" variant="danger" glyph="Delete" onClick={async () => {
+            try {
+              await clearLogs()
+              setFrozenLogs([])
+            } catch {
+              toast(macText(settings?.language)('未能清空日志。','無法清除日誌。','Could not clear logs.'), 'error')
+            }
+          }}>
             {strings.clearLogs}
           </PrismPillButton>
         </div>

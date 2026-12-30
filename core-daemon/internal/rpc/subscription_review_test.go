@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hacrubin/hacbox/core-daemon/internal/model"
 	"github.com/hacrubin/hacbox/core-daemon/internal/store"
@@ -234,6 +235,10 @@ func TestSubscriptionPreviewChangedDownload(t *testing.T) {
 			preview := callSubscription(t, s, "add", params)
 			confirmSubscription(params, preview)
 			body.Store(changed)
+			// A fresh fetch is required after the original preview expires.
+			s.refreshMu.Lock()
+			s.subscriptionPreview.expires = time.Time{}
+			s.refreshMu.Unlock()
 			review := callSubscription(t, s, "add", params)
 			if review["needsConfirmation"] != true || review["previewId"] == preview["previewId"] || !reflect.DeepEqual(before, s.store.Snapshot()) {
 				t.Fatal("changed response committed with stale confirmation")
@@ -256,8 +261,12 @@ func TestSubscriptionRefreshProviderRetry(t *testing.T) {
 		fmt.Fprint(w, reviewNode)
 	}))
 	defer child.Close()
-	parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, "proxy-providers:\n  PRIVATE_TAG: {type: http, url: %s/PRIVATE_TOKEN}\nproxy-groups:\n  - {name: group, type: select, use: [PRIVATE_TAG]}\n", child.URL)
+	parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			child.Config.Handler.ServeHTTP(w, r)
+			return
+		}
+		fmt.Fprintf(w, "proxy-providers:\n  PRIVATE_TAG: {type: http, url: %s/PRIVATE_TOKEN}\nproxy-groups:\n  - {name: group, type: select, use: [PRIVATE_TAG]}\n", "http://"+r.Host)
 	}))
 	defer parent.Close()
 	s := newTestRPCServer(t)
@@ -273,5 +282,38 @@ func TestSubscriptionRefreshProviderRetry(t *testing.T) {
 	retry := callSubscription(t, s, "refreshAll", map[string]any{"groupIds": []int64{g.ID}})
 	if retry["updatedGroups"] != 1 || retry["totalNodes"] != 1 {
 		t.Fatal("targeted retry did not recover")
+	}
+}
+
+func TestSubscriptionPreviewUsesOneSnapshot(t *testing.T) {
+	var hits atomic.Int32
+	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := hits.Add(1)
+		fmt.Fprint(w, strings.Replace(minorSubscription, "192.0.2.2", fmt.Sprintf("192.0.2.%d", n), 1))
+	}))
+	defer feed.Close()
+	s := newTestRPCServer(t)
+	params := map[string]any{"url": feed.URL, "importMode": "FULL_CONFIG"}
+	confirmSubscription(params, callSubscription(t, s, "add", params))
+	group := callSubscription(t, s, "add", params)["group"].(model.ProxyGroup)
+	if hits.Load() != 1 || s.groupProfiles(group.ID)[0].Config.Server != "192.0.2.1" {
+		t.Fatal("approval refetched the document")
+	}
+	params = map[string]any{"groupId": group.ID}
+	confirmSubscription(params, callSubscription(t, s, "refresh", params))
+	if _, err := s.store.UpdateSettings(func(st *model.AppSettings) { st.AllowLan = !st.AllowLan }); err != nil {
+		t.Fatal(err)
+	}
+	newer := callSubscription(t, s, "refresh", params)
+	if newer["needsConfirmation"] != true || hits.Load() != 3 {
+		t.Fatal("revision changed without new preview")
+	}
+	confirmSubscription(params, newer)
+	callSubscription(t, s, "refresh", params)
+	if hits.Load() != 3 || s.groupProfiles(group.ID)[0].Config.Server != "192.0.2.3" {
+		t.Fatal("refresh did not commit the confirmed snapshot")
+	}
+	if reply := callSubscription(t, s, "refresh", params); reply["needsConfirmation"] != true || hits.Load() != 4 {
+		t.Fatal("reused approval token")
 	}
 }

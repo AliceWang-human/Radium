@@ -128,11 +128,10 @@ func (s *Server) currentStatus() model.CoreStatus {
 }
 
 func (s *Server) currentStatusWithSettings(settings model.AppSettings) model.CoreStatus {
-	return s.currentStatusWithSettingsAndRev(settings, s.stateRev.Load())
+	return s.currentStatusWithSettingsAndRev(settings, s.stateRev.Load(), elevate.Status(s.execPath))
 }
 
-func (s *Server) currentStatusWithSettingsAndRev(settings model.AppSettings, rev uint64) model.CoreStatus {
-	priv := elevate.Status(s.execPath)
+func (s *Server) currentStatusWithSettingsAndRev(settings model.AppSettings, rev uint64, priv model.PrivilegeStatus) model.CoreStatus {
 	sysProxyActive := s.sysProxyOps().isActive()
 	if !s.manageSysProxyInCore() {
 		sysProxyActive = s.state == model.StateRunning && settings.SystemProxyEnabled

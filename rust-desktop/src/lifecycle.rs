@@ -272,10 +272,12 @@ fn request_quit(app: &AppHandle, system: bool) -> ReplyToQuit {
     if !start {
         return reply;
     }
+    d.cancel_boot.store(true, Ordering::Release);
     let host = app.clone();
     thread::spawn(move || {
         let d = host.state::<Desktop>();
         let ok = d.stop_session(&host, false).is_ok();
+        d.cancel_boot.store(false, Ordering::Release);
         if d.shutdown.finish(ok) {
             // This also covers a logout that arrived after a menu quit.
             unsafe { network_quit_reply(ok) };

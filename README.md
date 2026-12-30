@@ -4,7 +4,7 @@
   <p><strong>按应用和网站分流的开源 macOS 代理客户端</strong></p>
   <p>
     <a href="docs/index.md"><img src="docs/badges/website.svg" alt="Website · Radium" height="20"></a>
-    <a href="https://github.com/AliceWang-human/Radium/releases/latest"><img src="docs/badges/release.svg" alt="Radium · v1.0.6" height="20"></a>
+    <a href="https://github.com/AliceWang-human/Radium/releases/latest"><img src="docs/badges/release.svg" alt="Radium · v1.0.7" height="20"></a>
     <a href="#开始使用"><img src="docs/badges/platform.svg" alt="Platform · macOS 14" height="20"></a>
     <a href="https://github.com/SagerNet/sing-box"><img src="docs/badges/core.svg" alt="Core · sing-box" height="20"></a>
     <a href="#云端同步"><img src="docs/badges/cloud.svg" alt="Cloud · WebDAV" height="20"></a>
@@ -12,36 +12,36 @@
   </p>
   <p><strong>简体中文</strong> &nbsp;|&nbsp; <a href="README.en.md">English</a> &nbsp;|&nbsp; <a href="docs/index.md">项目主页</a></p>
   <p>
-    <a href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.6/Radium-v1.0.6-macos-arm64.dmg"><img src="docs/badges/download-zh.svg" width="278" alt="下载 Radium · Apple 芯片 Mac (DMG)"></a>
+    <a href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.7/Radium-v1.0.7-macos-arm64.dmg"><img src="docs/badges/download-zh.svg" width="278" alt="下载 Radium · Apple 芯片 Mac (DMG)"></a>
   </p>
   <p>
-    <a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.6">v1.0.6 正式版</a> &nbsp;|&nbsp;
-    <a href="docs/releases/v1.0.6.md#简体中文">更新日志</a>
+    <a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.7">v1.0.7 正式版</a> &nbsp;|&nbsp;
+    <a href="docs/releases/v1.0.7.md#简体中文">更新日志</a>
   </p>
 </div>
 
-> **建议直接安装 v1.0.6。** 如果你正在使用 v1.0.5，可以[在应用内升级](#从旧版升级)。这次更新重点修复了退出后系统代理可能残留、下次连接提示「网络设置尚未恢复」的问题。
+> **建议直接安装 v1.0.7。** 正在使用 v1.0.6 的用户可以[在应用内升级](#从旧版升级)。本版重点解决 Mac 重启后 Radium 有时无法连接或退出的问题。
 >
 > 近期个人事务较多，常规更新会放慢。影响联网或数据安全的严重问题，我会优先处理，尽快发布修复。感谢大家的理解与支持。
 
 Radium 适用于 Apple 芯片 Mac，已在 macOS 14 验证。请自备节点或订阅。安装包采用本地临时签名，未经 Apple 公证。
 
-![Radium v1.0.6 仪表盘，侧边栏显示当前节点、系统代理、规则模式和上下行速率](docs/images/dashboard-zh.png)
+![Radium 仪表盘，侧边栏显示当前节点、系统代理、规则模式和上下行速率](docs/images/dashboard-zh.png)
 
-_图中使用演示数据。展开「出口详情」可以查看组织、ASN、地区、类型、完整 IP 和探测员。部分功能示意图沿用早期版本。_
+_仪表盘截图取自 v1.0.6，使用演示数据。展开「出口详情」可以查看组织、ASN、地区、类型、完整 IP 和探测员。部分功能示意图沿用早期版本。_
 
-## v1.0.6 有哪些变化？
+## v1.0.7 有哪些变化？
 
-- **退出后恢复联网。** 要停用代理并关机，在菜单栏选择「完全退出并断开代理」。Radium 会先恢复原有网络设置。只关闭窗口可以让下载继续。
-- **分流结果更容易核对。** 端口范围会保留到实际规则中。全局和直连模式不再受本地路由覆写影响。用「路由解释」查看预计走向，再到「活跃连接」核对实际命中。
-- **订阅可以只走代理。** 对单个订阅启用「仅经代理更新」后，代理不可用时保留旧配置，不改走直连。刷新未影响当前线路的订阅时，尽量保持已有连接。
-- **只带走需要的配置。** 加密导出单个分组，导入时保留原有分组。使用 WebDAV 时，可以只同步订阅，也可以带上路由和所需的规则集。
+- **关机前停用代理。** 在菜单栏选择「完全退出并断开代理」。Radium 会先恢复网络设置。下次开机时，旧的后台记录不会再被误认为仍在运行的核心。
+- **核对一条分流规则。** 修正了 Hosts 映射的优先级和私网 IP 的匹配。编辑规则时如果核心重启，可先点「复制草稿」，再重新打开规则核对并保存。
+- **确认一次订阅变更。** 需要预览时，确认后会应用你看到的那份内容。仅同步订阅时，本地规则仍指向原来的节点。误删单个节点或策略组后，可在「代理节点」撤销。
+- **减少不必要的换线。** 故障转移组遇到单个网站连接失败时，先复测当前线路。测试当前节点的延迟时，符合条件的请求会直接使用运行中的核心。
 
-[完整更新日志](docs/releases/v1.0.6.md#简体中文) · [安装与升级](#开始使用) · [订阅与测速](RADIUM.md#订阅测速与撤销) · [备份与同步](RADIUM.md#按需迁移配置)
+[完整更新日志](docs/releases/v1.0.7.md#简体中文) · [安装与升级](#开始使用) · [订阅与测速](RADIUM.md#订阅测速与撤销) · [备份与同步](RADIUM.md#按需迁移配置)
 
 ## 开始使用
 
-1. [下载 Mac 安装包](https://github.com/AliceWang-human/Radium/releases/download/v1.0.6/Radium-v1.0.6-macos-arm64.dmg)，打开 DMG，将 **Radium** 拖到「应用程序」，再从那里启动。如果还开着其他代理客户端，先退出，避免端口或网络设置冲突。
+1. [下载 Mac 安装包](https://github.com/AliceWang-human/Radium/releases/download/v1.0.7/Radium-v1.0.7-macos-arm64.dmg)，打开 DMG，将 **Radium** 拖到「应用程序」，再从那里启动。如果还开着其他代理客户端，先退出，避免端口或网络设置冲突。
 2. 在「订阅配置」添加订阅，或在「代理节点」导入链接。测速后选一个节点。
 3. 在仪表盘选「规则」，点「连接」。如需授权，按提示前往「工具 → 系统与数据 → 设置 → 系统网络权限」。连接默认开启系统代理，断开时系统代理和 TUN 会一起关闭。
 
@@ -61,15 +61,15 @@ _图中使用演示数据。展开「出口详情」可以查看组织、ASN、�
 
 ### 从旧版升级
 
-**使用 v1.0.5 或 v1.0.4 时，可以保持连接下载。** 建议先在「订阅配置 → 完整配置」导出加密备份，妥善保管密码。
+**从 v1.0.6 升级，可以保持连接下载。** 建议先在「订阅配置 → 完整配置」导出加密备份，妥善保管密码。
 
 1. 打开「工具 → 版本与更新 → 软件更新」，点「检查更新」，再点「下载更新」。应用会自动校验安装包。
 2. 看到「更新已验证」后，点「更新并重启」并确认。Radium 会先检查新版应用，再断开连接、恢复系统网络设置。恢复完成后才会安装。
 3. 新版会自动打开，首次启动保持断开。确认订阅、所选节点和路由方案仍在，再按需连接。如果提示网络权限已变更，请按提示重新授权。
 
-**使用更早版本，或应用内更新失败时**　[下载 v1.0.6 安装包](https://github.com/AliceWang-human/Radium/releases/download/v1.0.6/Radium-v1.0.6-macos-arm64.dmg)。先断开并完全退出旧版，再把新版拖到「应用程序」并选「替换」。保留原有数据目录，无需先卸载。[手动覆盖安装](RADIUM.md#手动覆盖安装) · [网络设置尚未恢复怎么办](RADIUM.md#退出关机与网络恢复)
+**手动覆盖安装。** [下载 v1.0.7 安装包](https://github.com/AliceWang-human/Radium/releases/download/v1.0.7/Radium-v1.0.7-macos-arm64.dmg)，在菜单栏选择「完全退出并断开代理」，再把新版拖到「应用程序」，选择「替换」。保留原数据目录，无需先卸载。
 
-从 v1.0.6 开始，后续更新下载中断时，可以退出应用。重新打开后检查更新，若仍是同一个安装包，就可以继续下载。
+v1.0.7 改进了后续更新的断点续传。即使下载完成后先退出，下次检查更新时也能重新验证并使用同一个安装包。[下载中断怎么办](RADIUM.md#下载中断或下载后退出) · [退出和关机后如何检查网络](RADIUM.md#退出关机与网络恢复)
 
 <details>
 <summary>查看策略组与节点列表的切换方式</summary>

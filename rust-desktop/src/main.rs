@@ -37,6 +37,7 @@ struct Desktop {
     idle_checks: Arc<core::IdleChecks>,
     session: session_owner::Owner,
     startup_error: Mutex<Option<String>>,
+    cancel_boot: Arc<AtomicBool>,
     home: PathBuf,
     test: bool,
     steps: AtomicUsize,
@@ -82,14 +83,14 @@ impl Desktop {
     fn stop_session(&self, app: &AppHandle, updating: bool) -> Result<(), String> {
         let mut owner = self.session.acquire()?;
         if owner.live.as_ref().is_none_or(|s| s.client.closed()) {
-            // Initial launch failure and an interrupted reconnect both leave
-            // an empty slot. Only the former can have no owner to contact.
-            if !owner.connected_once && !Session::has_background_record(&self.home)? {
-                return if updating {
-                    Err("mac_update_busy".into())
-                } else {
-                    Ok(())
-                };
+            if !owner.connected_once {
+                if updating {
+                    return Err("mac_update_busy".into());
+                }
+                let resources = app.path().resource_dir().map_err(|_| "找不到资源")?;
+                if !Session::background_responds(&self.home, &resources) {
+                    return Ok(());
+                }
             }
             drop(owner);
             self.connect_inner(app, true)?;
@@ -163,6 +164,7 @@ impl Desktop {
             self.test,
             emit,
             self.idle_checks.clone(),
+            (!exiting).then(|| self.cancel_boot.clone()),
         ) {
             Ok(session) => {
                 lease.live = Some(session);
@@ -518,6 +520,60 @@ fn build_window(app: &AppHandle, hidden: bool, test: bool) -> tauri::Result<()> 
         .map(|_| ())
 }
 
+// Keychain interaction and the initial snapshot must never block AppKit.
+// Keep the tray available during startup and respect the saved hidden state.
+fn launch_desktop(app: AppHandle) {
+    let d = app.state::<Desktop>();
+    if d.connect(&app).err().as_deref() == Some("该实验目录已在使用") {
+        #[cfg(feature = "network")]
+        d.shutdown.finish(true);
+        app.exit(0);
+        return;
+    }
+    let Ok(mut owner) = d.session.acquire() else {
+        return;
+    };
+    let (hidden, autoconnect) = owner
+        .live
+        .as_mut()
+        .map(|s| (s.hidden, s.connect_on_start.take()))
+        .unwrap_or_default();
+    drop(owner);
+    #[cfg(feature = "updater")]
+    let (hidden, autoconnect) = if install::relaunching() {
+        (false, None)
+    } else {
+        (hidden, autoconnect)
+    };
+    let host = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let desktop = host.state::<Desktop>();
+        if desktop.available().is_err() {
+            return;
+        }
+        if build_window(&host, hidden, false).is_err() {
+            quit(&host);
+            return;
+        }
+        #[cfg(feature = "network")]
+        tray::idle::visibility(&host, hidden);
+        #[cfg(feature = "updater")]
+        if install::relaunching() {
+            native::show(&host);
+        }
+        if let Some(params) = autoconnect
+            && let Ok(client) = desktop.client()
+        {
+            let handle = host.clone();
+            thread::spawn(move || {
+                if client.request("core/start", params).is_err() {
+                    native::show(&handle);
+                }
+            });
+        }
+    });
+}
+
 fn main() {
     let test = std::env::args().nth(1).as_deref() == Some("--smoke-test");
     #[cfg(feature = "updater")]
@@ -592,6 +648,7 @@ fn main() {
                 idle_checks: Arc::default(),
                 session: session_owner::Owner::default(),
                 startup_error: Mutex::new(None),
+                cancel_boot: Arc::default(),
                 home,
                 test,
                 steps: AtomicUsize::new(0),
@@ -602,53 +659,22 @@ fn main() {
                 vault: Arc::default(),
             });
             let d = app.state::<Desktop>();
-            if let Err(err) = d.connect(app.handle()) {
-                if err == "该实验目录已在使用" {
-                    #[cfg(feature = "network")]
-                    d.shutdown.finish(true); // the other desktop owns this session
-                    app.handle().exit(0);
-                    return Ok(());
-                }
-                if test {
-                    return Err(err.into());
-                }
-            }
-            let (hidden, autoconnect) = d
-                .session
-                .acquire()?
-                .live
-                .as_mut()
-                .map(|s| (s.hidden, s.connect_on_start.take()))
-                .unwrap_or_default();
             #[cfg(feature = "updater")]
-            let (hidden, autoconnect) = {
-                if !test {
-                    update_flow::setup(app.handle(), &d)?;
-                }
-                if install::relaunching() {
-                    (false, None)
-                } else {
-                    (hidden, autoconnect)
-                }
-            };
+            if !test {
+                update_flow::setup(app.handle(), &d)?;
+            }
             #[cfg(feature = "network")]
             if !test {
                 native::refresh_installed_icon();
                 lifecycle::observe(app.handle().clone());
             }
             tray::install(app)?;
-            build_window(app.handle(), hidden, test)?;
-            #[cfg(feature = "network")]
-            tray::idle::visibility(app.handle(), hidden);
-            if let Some(params) = autoconnect
-                && let Ok(client) = d.client()
-            {
+            if test {
+                d.connect(app.handle())?;
+                build_window(app.handle(), false, true)?;
+            } else {
                 let handle = app.handle().clone();
-                thread::spawn(move || {
-                    if client.request("core/start", params).is_err() {
-                        native::show(&handle);
-                    }
-                });
+                thread::spawn(move || launch_desktop(handle));
             }
             if test {
                 let handle = app.handle().clone();

@@ -62,7 +62,7 @@ func fetchProvider(ctx context.Context, spec ProxyProviderSpec, client *http.Cli
 		switch http.CanonicalHeaderKey(k) {
 		case "Accept", "Accept-Language", "User-Agent":
 		case "Authorization":
-			if !policy.sameHost(u) || u.Scheme != "https" || !strings.EqualFold(u.Host, policy.source.Host) {
+			if !sameOrigin(policy.source, u) || u.Scheme != "https" {
 				return providerResult{issue: "无法向其他来源传递认证信息"}
 			}
 		default:

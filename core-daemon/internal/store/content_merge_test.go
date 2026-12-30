@@ -22,7 +22,13 @@ func TestMacRoutingKeepsUnrelatedManualNodes(t *testing.T) {
 			t.Fatal(err)
 		}
 		ids := mergeCloudNodes(&d, &p, g)
-		if len(d.Profiles) != 3 || ids[10] != 3 || ids[11] != 2 || d.Profiles[0].ID != 1 || d.Profiles[0].Config.ServerPort != 11001 || !d.Groups[1].ProxyOnly {
+		// A feed using the same display name for a different endpoint
+		// receives a fresh identity. Repeating the pull must reuse that ID.
+		byID := profilesByID(d.Profiles)
+		if byID[2] != nil || byID[ids[11]] == nil || byID[ids[11]].Config.ServerPort != 11004 || byID[ids[11]].GroupID != 2 {
+			t.Fatal("feed replacement reused a stale identity or changed group")
+		}
+		if len(d.Profiles) != 3 || ids[10] != 3 || ids[11] != 4 || d.Profiles[0].ID != 1 || d.Profiles[0].Config.ServerPort != 11001 || !d.Groups[1].ProxyOnly {
 			t.Fatal("dependency replaced an unrelated local node, weakened the feed policy or duplicated a pull", ids)
 		}
 	}

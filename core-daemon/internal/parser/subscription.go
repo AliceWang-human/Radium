@@ -3,6 +3,7 @@ package parser
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -83,6 +84,8 @@ func FetchSubscriptionForGroup(
 	return FetchSubscriptionVia(ctx, rawURL, subscription.Route{ProxyPort: proxyPort}, preferredUserAgent, allowFullConfig, requirePolicies)
 }
 
+var ErrSubscriptionDownload = errors.New("subscription download failed")
+
 func FetchSubscriptionVia(ctx context.Context, rawURL string, route subscription.Route, preferredUserAgent string, allowFullConfig, requirePolicies bool) (*SubscriptionFetchResult, error) {
 	transport := route.Transport()
 	defer transport.CloseIdleConnections()
@@ -119,7 +122,7 @@ func FetchSubscriptionVia(ctx context.Context, rawURL string, route subscription
 		req.Header.Set("User-Agent", ua)
 		resp, err := client.Do(req)
 		if err != nil {
-			lastErr = err
+			lastErr = errors.Join(ErrSubscriptionDownload, err)
 			// Transport/DNS/timeout errors will not be cured by rotating User-Agent; fail fast
 			// so the caller can immediately try proxy/direct fallback or surface the error.
 			break
@@ -128,11 +131,11 @@ func FetchSubscriptionVia(ctx context.Context, rawURL string, route subscription
 		bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			lastErr = fmt.Errorf("subscription HTTP %d", resp.StatusCode)
+			lastErr = fmt.Errorf("%w: subscription HTTP %d", ErrSubscriptionDownload, resp.StatusCode)
 			continue
 		}
 		if readErr != nil {
-			lastErr = readErr
+			lastErr = errors.Join(ErrSubscriptionDownload, readErr)
 			continue
 		}
 		if len(bodyBytes) > maxBody {

@@ -4,7 +4,7 @@
   <p><strong>An open-source macOS proxy client with routing by app and website</strong></p>
   <p>
     <a href="docs/en.md"><img src="docs/badges/website.svg" alt="Website · Radium" height="20"></a>
-    <a href="https://github.com/AliceWang-human/Radium/releases/latest"><img src="docs/badges/release.svg" alt="Radium · v1.0.6" height="20"></a>
+    <a href="https://github.com/AliceWang-human/Radium/releases/latest"><img src="docs/badges/release.svg" alt="Radium · v1.0.7" height="20"></a>
     <a href="#getting-started"><img src="docs/badges/platform.svg" alt="Platform · macOS 14" height="20"></a>
     <a href="https://github.com/SagerNet/sing-box"><img src="docs/badges/core.svg" alt="Core · sing-box" height="20"></a>
     <a href="#cloud-sync"><img src="docs/badges/cloud.svg" alt="Cloud · WebDAV" height="20"></a>
@@ -12,36 +12,36 @@
   </p>
   <p><a href="README.md">简体中文</a> &nbsp;|&nbsp; <strong>English</strong> &nbsp;|&nbsp; <a href="docs/en.md">Project website</a></p>
   <p>
-    <a href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.6/Radium-v1.0.6-macos-arm64.dmg"><img src="docs/badges/download-en.svg" width="330" alt="Download Radium for Apple Silicon (DMG)"></a>
+    <a href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.7/Radium-v1.0.7-macos-arm64.dmg"><img src="docs/badges/download-en.svg" width="330" alt="Download Radium for Apple Silicon (DMG)"></a>
   </p>
   <p>
-    <a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.6">v1.0.6 release</a> &nbsp;|&nbsp;
-    <a href="docs/releases/v1.0.6.md#english">Release notes</a>
+    <a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.7">v1.0.7 release</a> &nbsp;|&nbsp;
+    <a href="docs/releases/v1.0.7.md#english">Release notes</a>
   </p>
 </div>
 
-> **We recommend installing v1.0.6.** If you use v1.0.5, you can [update in the app](#upgrading). This release fixes an issue that could leave macOS pointing to a stopped proxy and prevent Radium from reconnecting.
+> **We recommend installing v1.0.7.** If you use v1.0.6, you can [update in the app](#upgrading). This release fixes an issue that could prevent Radium from connecting or quitting after a Mac restart.
 >
 > Other commitments will slow down regular releases for a while. I’ll prioritize serious issues that affect connectivity or saved data and release fixes as soon as possible. Thank you for your patience and support.
 
 Radium runs on Apple Silicon Macs and has been tested on macOS 14. Bring your own servers or subscription. The app is ad hoc signed and has not been notarized by Apple.
 
-![Radium v1.0.6 showing the current server, live traffic and expanded exit details](docs/images/dashboard-en.png)
+![Radium showing the current server, live traffic and expanded exit details](docs/images/dashboard-en.png)
 
-_The dashboard uses sample data. Expand Egress details to see the organization, ASN, region, type, full IP and lookup source. Some screenshots below show earlier versions._
+_The dashboard screenshot shows v1.0.6 with sample data. Expand Egress details to see the organization, ASN, region, type, full IP and lookup source. Some screenshots below show earlier versions._
 
-## What’s new in v1.0.6
+## What’s new in v1.0.7
 
-- **Disconnect before shutdown.** Choose **Quit and Disconnect** in the menu bar to restore your previous network settings. Close just the window to keep your downloads running.
-- **Check a route.** Port ranges now apply to live requests. Local routing overrides respect Global and Direct mode. Compare the prediction in **Explain route** with a new request in **Connections**.
-- **Keep a subscription on the proxy.** Enable **Update via proxy only** for an individual subscription. If the proxy is down, Radium keeps the existing configuration and skips direct access. Refreshing an unrelated subscription can leave your active connection in place.
-- **Take only what you need.** Export one encrypted group and import it alongside existing groups. WebDAV can sync subscriptions alone or include routes and the rule sets they need.
+- **Quit before shutting down.** Choose **Quit and Disconnect** in the menu bar to restore your network settings. When you restart your Mac, Radium can recognize an outdated background session.
+- **Check a route.** Hosts mappings and private IP rules now match more consistently. If the core restarts while you edit a rule, choose **Copy draft**, reopen the rule and review your changes before saving.
+- **Review a subscription once.** When a preview is required, Radium applies the content you confirmed. Syncing subscriptions alone preserves the servers referenced by local rules. You can undo deleting a server or policy group.
+- **Avoid unnecessary switches.** When one website fails to connect, a fallback group checks the current route again. A latency test can reuse the running core if the selected server is already handling the request.
 
-[Full release notes](docs/releases/v1.0.6.md#english) · [Installation](#getting-started) · [Upgrading](#upgrading) · [Sharing and migration](#sharing-and-migration)
+[Full release notes](docs/releases/v1.0.7.md#english) · [Installation](#getting-started) · [Upgrading](#upgrading) · [Sharing and migration](#sharing-and-migration)
 
 ## Getting started
 
-1. [Download the Mac installer](https://github.com/AliceWang-human/Radium/releases/download/v1.0.6/Radium-v1.0.6-macos-arm64.dmg), open the DMG and drag **Radium** to Applications. Quit any other proxy apps to avoid conflicts, then open Radium from Applications.
+1. [Download the Mac installer](https://github.com/AliceWang-human/Radium/releases/download/v1.0.7/Radium-v1.0.7-macos-arm64.dmg), open the DMG and drag **Radium** to Applications. Quit any other proxy apps to avoid conflicts, then open Radium from Applications.
 2. Add a subscription under **Profiles** or import a server link under **Proxies**. Run a latency test and choose a server.
 3. Choose **Rule** on the dashboard and connect. If prompted, grant access under **Tools → System & Data → Settings → Network permissions**. Connecting enables System Proxy by default. Disconnecting turns off both System Proxy and TUN.
 
@@ -61,15 +61,15 @@ The local MCP service is off by default. Token holders can read status and traff
 
 ### Upgrading
 
-**From v1.0.5 or v1.0.4, you can stay connected during the download.** We recommend exporting an encrypted backup in **Profiles → Full configuration** first. Keep the password somewhere safe.
+**From v1.0.6, you can stay connected during the download.** We recommend exporting an encrypted backup in **Profiles → Full configuration** first. Keep the password somewhere safe.
 
 1. Go to **Tools → Versions & Updates → Software Update**. Choose **Check for Updates**, then **Download Update**. Radium verifies the installer automatically.
 2. When you see **Update verified**, choose **Update and Restart** and confirm. Radium checks the new app, disconnects and restores network settings before replacing the old app.
 3. The new app opens with the proxy off. Check your subscriptions, selected server and routing plan, then reconnect when ready. Renew the network helper authorization if prompted.
 
-**For older versions or if an in-app update fails**, [download the v1.0.6 DMG](https://github.com/AliceWang-human/Radium/releases/download/v1.0.6/Radium-v1.0.6-macos-arm64.dmg). Disconnect and quit Radium, drag the new app to Applications and choose **Replace**. Keep the existing data directory.
+**To update manually**, [download the v1.0.7 DMG](https://github.com/AliceWang-human/Radium/releases/download/v1.0.7/Radium-v1.0.7-macos-arm64.dmg). Choose **Quit and Disconnect** from the menu bar, drag Radium to Applications and choose **Replace**. Keep the existing data directory.
 
-When updating from v1.0.6 in the future, you can quit after an interruption. Reopen Radium and check for updates to resume the download if the installer still matches.
+Starting with v1.0.7, you can also quit after a download finishes. The next time you check for updates, Radium verifies the installer again and reuses it if it still matches the release.
 
 <details>
 <summary>Switch between policy groups and servers</summary>

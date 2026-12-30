@@ -1065,7 +1065,8 @@ test('Mac Overrides keeps a failed save editable, prevents dismissal mid-save, t
     '@/store/useAppStore': { useAppStore: fn => fn(store) },
     '@/prism/PrismKit': { PrismDialog: 'dialog', PrismPillButton: 'button' },
     '@/prism/HacIcon': {},
-    './PolicyGroupsPanel': {}
+    './PolicyGroupsPanel': {},
+    '@/i18n/locale': require('./test-support/locale.cjs')()
   }
   const exports = {}
   vm.runInNewContext(script, {

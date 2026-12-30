@@ -76,10 +76,12 @@ func (s *Server) nodesCommands(probeCtx context.Context, method string, rawParam
 		s.opMu.Lock()
 		curSt := s.store.Settings()
 		wasActive := curSt.SelectedProfileId == p.ProfileID || s.activeProfileID == p.ProfileID
+		var undo *store.Undo
 		delErr := s.applyMutationLocked("profile delete", true, func(staged *store.Store) (bool, error) {
 			if err := staged.DeleteProfile(p.ProfileID); err != nil {
 				return false, err
 			}
+			undo = staged.UndoFor("profile")
 			if len(staged.Profiles()) == 0 {
 				return false, nil
 			}
@@ -88,6 +90,9 @@ func (s *Server) nodesCommands(probeCtx context.Context, method string, rawParam
 			}
 			return wasActive || staged.Settings().PolicyGroupsEnabled, nil
 		})
+		if delErr == nil {
+			s.undo = undo
+		}
 		s.opMu.Unlock()
 		if delErr != nil {
 			return nil, delErr

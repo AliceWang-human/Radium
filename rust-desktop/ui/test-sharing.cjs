@@ -25,9 +25,23 @@ test('select one or several, keep order, never add another group',async()=>{
 test('snapshot includes only portable links, full group and select-all agree',async()=>{
  const expected={lines:['ss://demo1','ss://demo3'],skipped:1}
  assert.deepEqual(await prep('group'),expected)
- assert.deepEqual(await prep('selection',[1,2,3]),expected)
+ // The aggregate fixture omits id 2. Mirror that result in the per-node
+ // API, since even selecting all visible rows is still an explicit selection.
+ const one=async id=>id===2?{link:''}:api.one(id)
+ assert.deepEqual(await prep('selection',[1,2,3],{one}),expected)
  assert.equal(JSON.stringify(expected).includes('token'),false)
  await assert.rejects(prep('group',[],{group:async()=>({links:'ss://one',skipped:0,exported:1})}))
+})
+test('select all never includes members added after the selection was made',async()=>{
+ const ids=new Set([1,2,3])
+ const added=rows.concat(profile(4))
+ const current=()=>sameSource(group,rows,[group],added,'selection',ids)
+ assert.equal(current(),true)
+ assert.equal(sameSource(group,rows,[group],added,'group'),false)
+ assert.equal(sameSource(group,rows,[group],added.filter(p=>p.id!==2),'selection',ids),false)
+ const groupChanged=async()=>assert.fail('selected rows must not export a live group')
+ const snapshot=await prep('selection',[1,2,3],{current,group:groupChanged})
+ assert.deepEqual(snapshot,{lines:['ss://demo1','ss://demo2','ss://demo3'],skipped:0})
 })
 test('only explicit subscription scope reads original URL',async()=>{
  assert.deepEqual((await prep('subscription')).lines,[group.subscriptionUrl])

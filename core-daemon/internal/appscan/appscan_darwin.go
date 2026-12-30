@@ -20,13 +20,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func ScanInstalledAppPaths(dataDir string) ([]model.InstalledAppInfo, error) {
-	return ScanInstalledApps(dataDir)
+func ScanInstalledAppPaths(_ string) ([]model.InstalledAppInfo, error) {
+	return scanMacBundles("")
 }
 
 func ScanInstalledApps(dataDir string) ([]model.InstalledAppInfo, error) {
 	iconDir := filepath.Join(dataDir, "app-icons")
 	_ = os.MkdirAll(iconDir, 0o700)
+	return scanMacBundles(iconDir)
+}
+
+func scanMacBundles(iconDir string) ([]model.InstalledAppInfo, error) {
 
 	home, _ := os.UserHomeDir()
 	roots := []string{"/Applications", "/System/Applications"}
@@ -132,7 +136,10 @@ func readMacBundleInfo(bundlePath, iconDir string) *model.InstalledAppInfo {
 	}
 	bundleID := getStr("CFBundleIdentifier")
 
-	iconData := macBundleIcon(ctx, root, getStr("CFBundleIconFile"), iconCachePath(iconDir, bundlePath))
+	var iconData string
+	if iconDir != "" {
+		iconData = macBundleIcon(ctx, root, getStr("CFBundleIconFile"), iconCachePath(iconDir, bundlePath))
+	}
 
 	return &model.InstalledAppInfo{
 		ID:         bundlePath,

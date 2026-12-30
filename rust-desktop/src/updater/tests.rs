@@ -287,6 +287,12 @@ mod arm64 {
         app
     }
 
+    // State transitions use the same decoded fixture as candidate(). A QA
+    // binary only accepts its actual, separately pinned loopback feed.
+    fn recheck(app: &Updater, data: &Value) -> Value {
+        app.check_release(false, |_, version| release::decode(data, version))
+    }
+
     fn download(app: &Updater, mut bytes: &[u8]) -> Value {
         app.download(|job, asset, offset| app.write_body(job, asset, offset, &mut bytes))
     }
@@ -300,7 +306,11 @@ mod arm64 {
         assert_eq!(ready["sha256Verified"], true);
         assert_eq!(ready["targetVersion"], "1.0.6");
         assert_eq!(ready["readyFilePath"], "");
-        assert_eq!(app.check(false, |_| panic!()), ready);
+        let latest = fixture().to_string().replace("1.0.6", "1.0.7");
+        let checked = recheck(&app, &serde_json::from_str(&latest).unwrap());
+        assert_eq!(checked["phase"], "READY");
+        assert_eq!(checked["targetVersion"], "1.0.6");
+        assert_eq!(checked["macOfferedVersion"], "1.0.7");
         let pkg = app.begin_install().unwrap();
         assert_eq!(pkg.version, "1.0.6");
         assert_eq!(pkg.digest, format!("{:x}", Sha256::digest(DATA)));
@@ -388,6 +398,32 @@ mod arm64 {
     }
 
     #[test]
+    fn manual_recheck_preserves_binding_and_retains_new_offer() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = candidate(dir.path());
+        download(&app, &DATA[..4]);
+        let offline = app.check(false, |_| Err(UNAVAILABLE));
+        assert_eq!(offline["phase"], "PAUSED");
+        assert_eq!(offline["downloadedBytes"], 4);
+        let next = fixture().to_string().replace("1.0.6", "1.0.7");
+        let checked = recheck(&app, &serde_json::from_str(&next).unwrap());
+        assert_eq!(checked["release"]["latestVersion"], "1.0.6");
+        assert_eq!(checked["macOfferedVersion"], "1.0.7");
+        let current = app.action("cancel").unwrap();
+        assert_eq!(current["release"]["latestVersion"], "1.0.7");
+        assert_eq!(current["downloadedBytes"], 0);
+        assert!(current["macOfferedVersion"].is_null());
+        let other = candidate(dir.path());
+        download(&other, DATA);
+        let mut changed = fixture();
+        changed["assets"][0]["id"] = json!(1234);
+        let replaced = recheck(&other, &changed);
+        assert_eq!(replaced["macPackageReplaced"], true);
+        assert!(other.begin_install().is_err());
+        assert_eq!(other.state()["phase"], "READY");
+    }
+
+    #[test]
     fn an_interrupted_body_can_resume_or_restart_but_needs_the_full_digest() {
         for scenario in ["resume", "restart", "tampered", "cancel", "quit", "disk"] {
             let dir = tempfile::tempdir().unwrap();
@@ -402,7 +438,7 @@ mod arm64 {
             assert_eq!(paused["error"], INTERRUPTED);
             assert_eq!(paused["downloadedBytes"], 4);
             assert_eq!(paused["sha256Verified"], false);
-            assert_eq!(app.check(false, |_| panic!()), paused);
+            assert_eq!(app.check(true, |_| panic!()), paused);
             assert!(app.begin_install().is_err());
             match scenario {
                 "cancel" => {
@@ -426,7 +462,11 @@ mod arm64 {
                         let start = if scenario == "restart" { 0 } else { offset };
                         app.write_body(job, asset, start, &mut &DATA[start as usize..])
                     });
-                    if matches!(scenario, "tampered" | "disk") {
+                    if scenario == "disk" {
+                        assert_eq!(done["phase"], "PAUSED");
+                        assert_eq!(done["downloadedBytes"], 4);
+                        app.action("cancel").unwrap();
+                    } else if scenario == "tampered" {
                         assert_eq!(done["phase"], "FAILED");
                         assert!(!done["sha256Verified"].as_bool().unwrap());
                     } else {
@@ -521,6 +561,48 @@ mod arm64 {
     }
 
     #[test]
+    fn network_failure_preserves_release_and_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = candidate(dir.path());
+        let state = app.check(false, |_| Err(UNAVAILABLE));
+        assert_eq!(state["hasUpdate"], true);
+        assert!(!state["release"].is_null());
+        download(&app, &DATA[..4]);
+        for error in [UNAVAILABLE, DOWNLOAD_FAILED, INTERRUPTED] {
+            let state = app.download(|_, _, _| Err(error));
+            assert_eq!(state["phase"], "PAUSED");
+            assert_eq!(state["downloadedBytes"], 4);
+        }
+        let state =
+            app.download(|job, asset, _| app.write_body(job, asset, 0, &mut std::io::empty()));
+        assert_eq!(state["downloadedBytes"], 4);
+        assert_eq!(download(&app, &DATA[4..])["phase"], "READY");
+    }
+
+    #[test]
+    fn complete_image_is_preserved_and_reverified_after_fresh_release() {
+        for tamper in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let app = candidate(dir.path());
+            download(&app, DATA);
+            let image = app.lock().image.as_ref().unwrap().path().to_owned();
+            app.shutdown();
+            assert!(image.is_file());
+            if tamper {
+                fs::write(&image, vec![7; DATA.len()]).unwrap();
+            }
+            let next = Updater::new("1.0.5", dir.path(), |_| {});
+            assert!(next.begin_install().is_err());
+            let state = recheck(&next, &fixture());
+            assert_eq!(state["sha256Verified"], !tamper);
+            assert_eq!(state["phase"], if tamper { "FAILED" } else { "READY" });
+            assert_eq!(next.begin_install().is_ok(), !tamper);
+            next.shutdown();
+            assert!(!image.exists());
+        }
+    }
+
+    #[test]
     fn pause_and_resume_excludes_stale_worker_writes() {
         for restart in [false, true] {
             let dir = tempfile::tempdir().unwrap();
@@ -533,7 +615,7 @@ mod arm64 {
                 let paused = app.action("pause").unwrap();
                 assert_eq!(paused["phase"], "PAUSED");
                 assert_eq!(paused["downloadedBytes"], 4);
-                assert_eq!(app.check(false, |_| panic!()), paused);
+                assert_eq!(app.check(true, |_| panic!()), paused);
                 let resumed = app.download(|new_job, asset, offset| {
                     assert_eq!(offset, 4);
                     assert_eq!(

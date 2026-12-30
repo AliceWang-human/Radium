@@ -53,3 +53,27 @@ func TestCustomDnsNotGrouped(t *testing.T) {
 		t.Fatal("custom DNS must not be auto-grouped")
 	}
 }
+
+func TestCampusEndpointResolverScope(t *testing.T) {
+	st := model.AppSettings{CampusBootstrapEnabled: true, DirectDns: defaultDirectDns, RemoteDns: defaultRemoteDns}
+	group := []model.ProxyProfile{{Config: model.ProxyConfig{Protocol: model.ProtocolWireGuard, Server: "Gateway.Example"}}}
+	peer := map[string]any{"address": "gateway.example"}
+	for _, tc := range []struct {
+		ep   map[string]any
+		want bool
+	}{
+		{map[string]any{"type": "wireguard", "peers": []any{peer}}, true},
+		{map[string]any{"type": "amneziawg", "peers": []any{peer}}, true},
+		{map[string]any{"type": "openconnect", "server": "https://gateway.example:443/path"}, true},
+		{map[string]any{"type": "openvpn-client", "server": "gateway.example"}, true},
+		{map[string]any{"type": "wireguard", "peers": []any{peer, map[string]any{"address": "other.example"}}}, false},
+		{map[string]any{"type": "openvpn-client", "server": "gateway.example", "detour": "proxy"}, false},
+		{map[string]any{"type": "tailscale", "server": "gateway.example"}, false},
+	} {
+		root := map[string]any{"route": map[string]any{"default_domain_resolver": "dns-direct"}, "dns": map[string]any{"servers": []any{}}, "endpoints": []any{tc.ep}}
+		applyCampusBootstrap(root, st, group)
+		if (tc.ep["domain_resolver"] != nil) != tc.want {
+			t.Fatal(tc.ep)
+		}
+	}
+}

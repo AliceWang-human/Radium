@@ -79,12 +79,23 @@ func (s *Server) policiesCommands(probeCtx context.Context, method string, rawPa
 		if err := json.Unmarshal(rawParams, &p); err != nil {
 			return nil, err
 		}
-		if err := s.applyStagedRuntimeMutation("policy group delete", func(staged *store.Store) (bool, error) {
+		var undo *store.Undo
+		s.opMu.Lock()
+		err := s.applyStagedRuntimeMutationLocked("policy group delete", func(staged *store.Store) (bool, error) {
+			enabled := staged.Settings().PolicyGroupsEnabled
 			if err := staged.DeletePolicyGroup(p.ID); err != nil {
 				return false, err
 			}
-			return staged.Settings().PolicyGroupsEnabled, s.repairPolicySelections(staged, 0, nil)
-		}); err != nil {
+			undo = staged.UndoFor("policies")
+			// Removing the final group disables policy mode. The old runtime
+			// still needs to be reloaded in that case.
+			return enabled, s.repairPolicySelections(staged, 0, nil)
+		})
+		if err == nil {
+			s.undo = undo
+		}
+		s.opMu.Unlock()
+		if err != nil {
 			snap := s.stateSnapshot()
 			s.broadcast("event/stateSync", snap)
 			return snap, err

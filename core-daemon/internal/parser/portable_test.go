@@ -92,3 +92,20 @@ func TestMacLinkParameterRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestHysteria2PortableBandwidth(t *testing.T) {
+	p, ok := ParseShareLink("hy2://password@example.org:443?upmbps=23&downmbps=79")
+	if !ok {
+		t.Fatal("invalid fixture")
+	}
+	p.Config.ObfsType = " NONE "
+	link, diff := ShareLinkDetails("example", p.Config)
+	q, ok := ParseShareLink(link)
+	if !ok || len(diff) > 0 || q.Config.UpMbps != 23 || q.Config.DownMbps != 79 || q.Config.ObfsType != "" {
+		t.Fatal("lost bandwidth", diff)
+	}
+	p.Config.ServerDns = "https://dns.example.org/dns-query"
+	if link, diff := ShareLinkDetails("example", p.Config); link != "" || len(diff) == 0 {
+		t.Fatal("discarded node resolver")
+	}
+}

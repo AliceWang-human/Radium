@@ -3,6 +3,7 @@ package override
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -521,6 +522,10 @@ func compileRuleLines(
 		case "NETWORK":
 			ruleObj["network"] = []string{strings.ToLower(atom.Value)}
 		case "GEOIP", "GEOSITE":
+			if prefixes := subscription.PrivateGeoIP(atom.Kind, atom.Value); prefixes != nil {
+				ruleObj["ip_cidr"] = prefixes
+				break
+			}
 			tag := subscription.MapBuiltinRuleSetTag(atom.Kind, atom.Value)
 			if tag == "" {
 				*warnings = append(*warnings, fmt.Sprintf("override rule %q: no bundled .srs for %s", line, atom.Value))
@@ -619,18 +624,49 @@ func injectHostsDNS(root map[string]any, hosts map[string][]string) {
 		"domain": domains,
 		"server": "dns-hosts",
 	}
-	// Preserve denials and special resolvers in their original order. Do
-	// not move an evaluate/response pair ahead of a higher-priority rule.
+	// Keep the system prefix (including client AAAA suppression) intact.
+	// Late denials take priority over Hosts only for names present in Hosts.
+	// Moving the denial itself would change the order for unrelated domains.
 	pos := 0
+	var blocks, priority []any
 	for i, existing := range existingRules {
 		rule, _ := existing.(map[string]any)
-		switch {
-		case rule["preferred_by"] != nil, rule["action"] == "reject",
-			rule["action"] == "predefined" && rule["query_type"] == nil:
-			pos = i + 1
+		deny := rule["action"] == "reject" || (rule["action"] == "predefined" && rule["query_type"] == nil)
+		if i == pos && (deny || rule["preferred_by"] != nil ||
+			(rule["action"] == "predefined" && rule["inbound"] != nil && rule["domain"] == nil && rule["rule_set"] == nil)) {
+			pos++
+			continue
+		}
+		if !deny {
+			continue
+		}
+		match := maps.Clone(rule)
+		action := map[string]any{}
+		for _, key := range []string{"action", "rcode", "method", "no_drop", "answer", "ns", "extra"} {
+			if v, ok := match[key]; ok {
+				action[key] = v
+				delete(match, key)
+			}
+		}
+		// The builder can generate many NOERROR rules. Share one domain list.
+		if action["action"] == "predefined" && action["rcode"] == "NOERROR" && len(action) == 2 {
+			blocks = append(blocks, match)
+		} else {
+			priority = append(priority, hostsDenial(domains, match, action))
 		}
 	}
-	dnsObj["rules"] = slices.Insert(existingRules, pos, any(hostRule))
+	if len(blocks) > 0 {
+		priority = append(priority, hostsDenial(domains,
+			map[string]any{"type": "logical", "mode": "or", "rules": blocks},
+			map[string]any{"action": "predefined", "rcode": "NOERROR"}))
+	}
+	dnsObj["rules"] = slices.Insert(existingRules, pos, append(priority, hostRule)...)
+}
+
+func hostsDenial(domains []string, match, action map[string]any) map[string]any {
+	action["type"], action["mode"] = "logical", "and"
+	action["rules"] = []any{map[string]any{"domain": domains}, match}
+	return action
 }
 
 func replaceOrPrependDnsServer(dnsObj map[string]any, tag string, srv map[string]any) {

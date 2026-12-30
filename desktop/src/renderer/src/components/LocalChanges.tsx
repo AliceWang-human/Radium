@@ -36,9 +36,9 @@ export function IntranetRow() {
     <PrismHairlineDivider startIndent={52} />
     <PrismDialog open={text !== undefined} title={title} onClose={close}>
       <div className="space-y-3 text-[13px]">
-        <p>{t('仅在规则模式生效。每行填一个内网域名后缀或私有网段，最多 24 个后缀和 8 个网段。域名及其子域名使用本地 DNS，私有网段绕过 TUN。清空后保存可移除。', '只在規則模式生效。每行一個內網網域尾碼或私人網段，最多 24 個尾碼和 8 個網段。網域及其子網域使用本機 DNS，私人網段略過 TUN。清空並儲存即可移除。', 'Rule mode only. Enter up to 24 domain suffixes and 8 private networks, one per line. Domains and subdomains use local DNS. Networks bypass TUN. Clear to remove.')}</p>
+        <p>{t('仅在规则模式生效。每行填一个内网域名后缀、私有地址或网段，最多 24 个后缀和 8 个网段。域名及其子域名使用本地 DNS，私有网段绕过 TUN。清空后保存可移除。', '只在規則模式生效。每行一個內網網域尾碼、私人位址或網段，最多 24 個尾碼和 8 個網段。網域及其子網域使用本機 DNS，私人網段略過 TUN。清空並儲存即可移除。', 'Rule mode only. Enter up to 24 domain suffixes and 8 private IPs or networks, one per line. Domains and subdomains use local DNS. Networks bypass TUN. Clear to remove.')}</p>
         <fieldset disabled={busy}>
-          <PrismTextField multiline mono value={text || ''} onChange={v => {setText(v);setReview(undefined);setFailed(false)}} placeholder={'office.example\n10.60.0.0/16'} />
+          <PrismTextField multiline mono value={text || ''} onChange={v => {setText(v);setReview(undefined);setFailed(false)}} placeholder={'office.example\n10.60.0.0/16\n192.168.1.8'} />
         </fieldset>
         {review?.valid && <p role="status">
           {t('后缀','尾碼','Suffixes')} {review.suffixCount} · {t('网段','網段','Networks')} {review.prefixCount}

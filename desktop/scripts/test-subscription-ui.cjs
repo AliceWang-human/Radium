@@ -61,6 +61,7 @@ function fixture(...replies) {
     return exports
   }
   deps['@shared/types'] = load('../../shared/types.ts')
+  deps['@/i18n/locale'] = load('i18n/locale.ts')
   for (const name of ['utils/macAccess', 'utils/format', 'i18n/strings']) deps['@/' + name] = load(name + '.ts')
   const store = load('store/useAppStore.ts')
   const { getState: get, setState: set } = store.useAppStore

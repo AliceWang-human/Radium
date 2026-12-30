@@ -62,13 +62,14 @@ export interface BackupCounts {
 }
 
 export type BackupIssue = 'backup_invalid' | 'backup_password' | 'backup_too_large' |
-  'backup_stale' | 'backup_requires_stopped' | 'backup_missing_node' | 'backup_failed' | 'backup_unconfirmed'
+  'backup_stale' | 'backup_repreview' | 'backup_requires_stopped' | 'backup_missing_node' | 'backup_failed' | 'backup_unconfirmed'
 
 export type BackupResult<T> = { ok: true; value: T } | { ok: false; error: BackupIssue }
 
 export interface StorageReport {
   state: number
   temporary: number
+  updates?: number
   local: number
   other: number
   rules: number

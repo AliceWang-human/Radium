@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 )
@@ -11,8 +12,9 @@ import (
 // Route is shared by the subscription document and its providers. A pinned
 // dialer has no listener or direct fallback. A zero value means local access.
 type Route struct {
-	ProxyPort int
-	DialProxy func(context.Context, string, string) (net.Conn, error)
+	ProxyPort      int
+	DialProxy      func(context.Context, string, string) (net.Conn, error)
+	LookupProvider func(context.Context, string) ([]netip.Addr, error)
 }
 
 func (r Route) Transport() *http.Transport {

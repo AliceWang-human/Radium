@@ -746,6 +746,22 @@ func ParseMihomoRuleLine(raw string) (ParsedRuleAtom, bool) {
 	}, parts[1] != "" && parts[2] != ""
 }
 
+// PrivateGeoIP uses the same address classes as sing-box ip_is_private.
+// Explicit prefixes make the imported rule usable by previews and editors too.
+func PrivateGeoIP(kind, value string) []string {
+	if strings.EqualFold(kind, "GEOIP") {
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "private", "lan":
+			return []string{
+				"0.0.0.0/32", "10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16",
+				"172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4",
+				"::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8",
+			}
+		}
+	}
+	return nil
+}
+
 // MapBuiltinRuleSetTag converts common Mihomo GEOIP/GEOSITE tokens into HacBox's bundled .srs tags when available.
 func MapBuiltinRuleSetTag(kind, val string) string {
 	v := strings.ToLower(strings.TrimSpace(val))
@@ -754,8 +770,6 @@ func MapBuiltinRuleSetTag(kind, val string) string {
 		switch v {
 		case "cn":
 			return "geoip-cn"
-		case "private", "lan":
-			return "geosite-private"
 		}
 	case "GEOSITE":
 		switch v {
@@ -1066,6 +1080,11 @@ func compactMihomoRules(lines []any, bundle *ParsedBundle) []ParsedRule {
 				bundle.warn("rules", i+1, "NETWORK 无法转换，跳过后匹配范围会改变", true)
 			}
 		case "GEOIP", "GEOSITE":
+			if prefixes := PrivateGeoIP(at.Kind, at.Value); prefixes != nil {
+				a := getForDim(at.Outbound, "ip", "")
+				a.ipCidrs = append(a.ipCidrs, prefixes...)
+				continue
+			}
 			if tag := MapBuiltinRuleSetTag(at.Kind, at.Value); tag != "" {
 				a := getForDim(at.Outbound, "rs", "")
 				if !containsStr(a.ruleSets, tag) {
@@ -1262,7 +1281,12 @@ func parseSingBoxJSON(content string, nodesOnly bool) (*ParsedBundle, bool, erro
 				return nil, true, err
 			}
 			bundle.Rules = nil
-			bundle.Warnings = append(bundle.Warnings, "仅导入节点，跳过无法转换的 route.rules")
+			var rule *RouteRuleError
+			if errors.As(err, &rule) {
+				bundle.warn("route.rules", rule.Number, "匹配条件或动作无法等价转换，仅导入节点，跳过路由规则", false)
+			} else {
+				bundle.Warnings = append(bundle.Warnings, "仅导入节点，跳过无法转换的 route.rules")
+			}
 		}
 	}
 

@@ -25,10 +25,11 @@ const (
 )
 
 var (
-	DefaultFileName   = model.DefaultSyncFileName()
-	ErrRemoteNotFound = errors.New("cloud sync file not found")
-	ErrPasswordNeeded = errors.New("cloud backup is encrypted; enter your sync password to decrypt")
-	ErrDecryptFailed  = errors.New("failed to decrypt cloud backup; check your sync password")
+	DefaultFileName       = model.DefaultSyncFileName()
+	ErrRemoteNotFound     = errors.New("cloud sync file not found")
+	ErrEncryptionRequired = errors.New("sync_encryption_required")
+	ErrPasswordNeeded     = errors.New("cloud backup is encrypted; enter your sync password to decrypt")
+	ErrDecryptFailed      = errors.New("failed to decrypt cloud backup; check your sync password")
 )
 
 // Envelope is the outer wire document stored on WebDAV.
@@ -144,6 +145,11 @@ type DesktopPlatformSnapshot struct {
 }
 
 type RemoteMeta struct {
+	Prepared         bool             `json:"prepared,omitempty"`
+	LocalRules       []string         `json:"localRules,omitempty"`
+	LocalPolicies    []string         `json:"localPolicies,omitempty"`
+	LocalRoutes      []string         `json:"localRoutes,omitempty"`
+	Conflicts        []string         `json:"conflicts,omitempty"`
 	RuleSetChanges   *RuleSetChanges  `json:"ruleSetChanges,omitempty"`
 	RuleDependencies []RuleDependency `json:"ruleDependencies,omitempty"`
 	Token            string           `json:"token,omitempty"`
@@ -261,8 +267,18 @@ func completeMacPayload(raw []byte) bool {
 }
 
 func DecodeEnvelope(raw []byte, passphrase string) (*SyncPayload, error) {
-	mac := runtime.GOOS == "darwin"
-	if mac && (len(raw) > 32<<20 || model.ValidateMacJSON(raw) != nil) {
+	return decodeEnvelope(raw, passphrase, false)
+}
+
+// DecodeRemote applies the configured format policy at the import boundary.
+// Explicitly opening a local legacy export remains a separate operation.
+func DecodeRemote(raw []byte, passphrase string) (*SyncPayload, error) {
+	return decodeEnvelope(raw, passphrase, true)
+}
+
+func decodeEnvelope(raw []byte, passphrase string, remote bool) (*SyncPayload, error) {
+	strict := remote || runtime.GOOS == "darwin"
+	if strict && (len(raw) > 32<<20 || model.ValidateMacJSON(raw) != nil) {
 		return nil, errors.New("invalid cloud document")
 	}
 	var env Envelope
@@ -272,17 +288,20 @@ func DecodeEnvelope(raw []byte, passphrase string) (*SyncPayload, error) {
 	if env.SchemaVersion <= 0 {
 		return nil, fmt.Errorf("unsupported cloud sync schema version: %d", env.SchemaVersion)
 	}
-	if mac && env.SchemaVersion != SchemaVersion {
+	if strict && env.SchemaVersion != SchemaVersion {
 		return nil, errors.New("unsupported cloud document")
 	}
 	if !env.Encrypted {
-		if mac && (env.Ciphertext != "" || env.Salt != "" || env.Nonce != "" || env.Payload == nil || env.Payload.SchemaVersion != SchemaVersion) {
+		if remote && strings.TrimSpace(passphrase) != "" {
+			return nil, ErrEncryptionRequired
+		}
+		if strict && (env.Ciphertext != "" || env.Salt != "" || env.Nonce != "" || env.Payload == nil || env.Payload.SchemaVersion != SchemaVersion) {
 			return nil, errors.New("invalid cloud payload")
 		}
 		if env.Payload == nil {
 			return nil, errors.New("cloud sync document missing payload")
 		}
-		if mac {
+		if strict {
 			var outer struct {
 				Payload json.RawMessage `json:"payload"`
 			}
@@ -297,7 +316,7 @@ func DecodeEnvelope(raw []byte, passphrase string) (*SyncPayload, error) {
 	if pass == "" {
 		return nil, ErrPasswordNeeded
 	}
-	if mac && (env.Payload != nil || env.KDF != DefaultKDF || env.Iterations != DefaultIterations) {
+	if strict && (env.Payload != nil || env.KDF != DefaultKDF || env.Iterations != DefaultIterations) {
 		return nil, ErrDecryptFailed
 	}
 	salt, err := base64.StdEncoding.DecodeString(env.Salt)
@@ -312,7 +331,7 @@ func DecodeEnvelope(raw []byte, passphrase string) (*SyncPayload, error) {
 	if err != nil {
 		return nil, ErrDecryptFailed
 	}
-	if mac && (len(salt) != 16 || len(nonce) != 12 || len(ciphertext) < 16) {
+	if strict && (len(salt) != 16 || len(nonce) != 12 || len(ciphertext) < 16) {
 		return nil, ErrDecryptFailed
 	}
 	iters := env.Iterations
@@ -337,14 +356,14 @@ func DecodeEnvelope(raw []byte, passphrase string) (*SyncPayload, error) {
 		return nil, ErrDecryptFailed
 	}
 	defer clear(plain)
-	if mac && (model.ValidateMacJSON(plain) != nil || !completeMacPayload(plain)) {
+	if strict && (model.ValidateMacJSON(plain) != nil || !completeMacPayload(plain)) {
 		return nil, ErrDecryptFailed
 	}
 	var payload SyncPayload
 	if err := json.Unmarshal(plain, &payload); err != nil {
 		return nil, fmt.Errorf("decrypted payload invalid: %w", err)
 	}
-	if mac && payload.SchemaVersion != SchemaVersion {
+	if strict && payload.SchemaVersion != SchemaVersion {
 		return nil, ErrDecryptFailed
 	}
 	return &payload, nil

@@ -61,8 +61,6 @@ const (
 	forgetTool
 )
 
-var errToolChanged = errors.New("tool configuration changed outside this profile; sync paused, file left untouched")
-
 func InspectLocalToolSync(toolID, dataDir string) (bool, string) {
 	target, err := syncMacTool(toolID, dataDir, inspectTool, 0)
 	return err == nil && target != "", target
@@ -253,6 +251,40 @@ func insertionPoint(id string, raw []byte) (int, bool, error) {
 	return offset, inline, nil
 }
 
+// A whole-file digest is a fast path. Accept unrelated edits only when
+// deleting the original block cannot re-scope another setting.
+func (c *toolClaim) matchesBlock(id string, raw []byte) bool {
+	block := c.block(id)
+	prefix, suffix, ok := bytes.Cut(raw, block)
+	if !ok || bytes.Count(raw, []byte(c.Marker)) != 1 {
+		return false
+	}
+	if len(prefix) > 0 && len(suffix) > 0 && prefix[len(prefix)-1] != '\n' {
+		return false
+	}
+	base := bytes.Replace(raw, block, nil, 1)
+	offset, inline, err := insertionPoint(id, base)
+	if err != nil || inline != c.Inline {
+		return false
+	}
+	if inline {
+		return offset == len(prefix)
+	}
+	if id == "npm_pnpm" {
+		return true
+	}
+	// A block supplying its own section header cannot be removed when
+	// a later key still belongs to it.
+	for line := range bytes.Lines(suffix) {
+		s := strings.TrimSpace(string(line))
+		if s == "" || strings.HasPrefix(s, "#") || (id != "cargo_go" && strings.HasPrefix(s, ";")) {
+			continue
+		}
+		return strings.HasPrefix(s, "[") && strings.Contains(s, "]")
+	}
+	return true
+}
+
 func syncMacTool(id, dataDir string, action toolAction, port int) (string, error) {
 	return syncMacToolChecked(id, dataDir, action, port, nil)
 }
@@ -347,12 +379,16 @@ func syncMacToolChecked(id, dataDir string, action toolAction, port int, verify 
 			owned = c
 		}
 	}
+	if owned == nil && record.Pending == nil && record.Current != nil && record.Current.matchesBlock(id, raw) {
+		owned = record.Current
+		owned.Digest = digest
+	}
 	if owned == nil && snapshot != nil {
 		if err = checkToolLock(dir, name); err != nil {
 			return "", err
 		}
 		if action != forgetTool {
-			return "", errToolChanged
+			return "", ErrToolChanged
 		}
 		// Neither a restored file nor a newer claim may be forgotten from a
 		// stale confirmation. Do not create, rename, or remove any tool files.

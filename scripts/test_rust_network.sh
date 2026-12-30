@@ -77,8 +77,8 @@ assert(read('bin/boreal-core').includes(digest), 'helper digest missing from the
 const notice = JSON.parse(read('network-notice.json'))
 assert(Number.isSafeInteger(notice.revision) && notice.revision > 0)
 for (const lang of ['en', 'zh', 'tw']) {
-  const { title, agree, exit, paragraphs } = notice[lang]
-  assert(title && agree && exit && paragraphs.join(' ').includes('Radium'))
+  const { title, agree, exit, exitFailed, exitHint, paragraphs } = notice[lang]
+  assert(title && agree && exit && exitFailed && exitHint && paragraphs.join(' ').includes('Radium'))
 }
 NODE
 echo 'PASS Radium bundle identity, signatures, arm64, helper binding and notice'

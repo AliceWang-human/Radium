@@ -190,15 +190,15 @@ func (r *hy2Resolver) Lookup(ctx context.Context, domain string, options adapter
 		h.mu.Unlock()
 		return nil, errHy2NeedRace
 	}
-	if ctx.Err() != nil {
+	if err := ctx.Err(); err != nil {
 		h.mu.Unlock()
-		return nil, context.Canceled
+		return nil, err
 	}
 	if r.index != attempt.primary {
 		addresses := attempt.alternate
 		h.mu.Unlock()
 		if len(addresses) == 0 {
-			return nil, context.Canceled
+			return nil, errHy2NeedRace
 		}
 		return addresses, nil
 	}
@@ -222,8 +222,13 @@ func (r *hy2Resolver) Lookup(ctx context.Context, domain string, options adapter
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.pending != attempt || h.netGen != attemptNetGen || ctx.Err() != nil {
-		return nil, context.Canceled
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// A live stream may outlast another opener's handshake. Rejoin the
+	// current session instead of reporting a cancellation to its caller.
+	if h.pending != attempt || h.netGen != attemptNetGen {
+		return nil, errHy2NeedRace
 	}
 	if len(addresses) < 2 || options.Strategy == C.DomainStrategyIPv4Only || options.Strategy == C.DomainStrategyIPv6Only {
 		return addresses, nil

@@ -17,7 +17,7 @@ func LocalToolStatuses(dataDir string, currentPort int) []LocalToolStatus {
 		target, err := syncMacTool(id, dataDir, inspectTool, 0)
 		status := LocalToolStatus{ID: id, State: "off"}
 		switch {
-		case errors.Is(err, errToolChanged):
+		case errors.Is(err, ErrToolChanged):
 			status.State = "changed"
 		case err != nil:
 			status.State = "paused"

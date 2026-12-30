@@ -76,6 +76,7 @@ function screen(edition = 'release', network = release) {
   }
   mocks['@shared/operations'] = load('shared/operations.ts')
   mocks['@shared/types'] = load('shared/types.ts')
+  mocks['@/i18n/locale'] = load('renderer/src/i18n/locale.ts')
   mocks['@/utils/macAccess'] = load('renderer/src/utils/macAccess.ts')
   mocks['@/utils/probeTiming'] = load('renderer/src/utils/probeTiming.ts')
   mocks['@/i18n/strings'] = load('renderer/src/i18n/strings.ts')
@@ -537,6 +538,30 @@ test('routing editor keeps final-only subscriptions scoped and preserves importe
   assert.equal(originals[2].name, 'Changed')
 })
 
+test('routing editor keeps a copyable draft across core restart without writing to a reused ID', async () => {
+  const f = screen()
+  f.globals.structuredClone = structuredClone
+  f.state.status.serverInstanceId = 'before'
+  f.state.ruleSetEntries = []
+  f.state.loadRuleSets = () => {}
+  f.state.rules = [{ id: 2, name: 'Editor', enabled: true, outbound: 'direct', domains: 'docs.example', network: '', ports: '' }]
+  let saved = 0, copy
+  f.state.saveRule = async () => { saved++; return true }
+  f.globals.window.hacbox.writeClipboard = async (text, sensitive) => { copy = [JSON.parse(text), sensitive] }
+  f.render('RoutingPage').find(n => n.tag === 'button' && n['aria-label'] === '编辑').onClick()
+  f.render().find(n => n.tag === 'PrismTextField' && n.value === 'Editor').onChange('Unsent')
+  f.state.status.serverInstanceId = 'after'
+  f.state.rules = [{ ...f.state.rules[0], domains: 'other.example' }]
+  const next = f.render()
+  assert.equal(f.viewport.draftHeld, true)
+  assert.ok(next.some(n => n.tag === 'PrismTextField' && n.value === 'Unsent'))
+  await f.find('form').onSubmit({ preventDefault() {} })
+  assert.equal(saved, 0)
+  next.find(n => n.tag === 'PrismPillButton' && n.children === '复制草稿').onClick()
+  await flush()
+  assert.deepEqual(copy, [{ ...f.state.rules[0], domains: 'docs.example', name: 'Unsent' }, true])
+})
+
 test('Proxies toolbar cancels only its batch, keeping streamed results and overlapping single and policy tests', async () => {
   for (const edition of ['release', 'lab']) {
     const { f, get, store, api } = await storeFixture(edition)
@@ -903,6 +928,11 @@ test('Radium does not immediately repeat a timed-out or rate-limited provider ra
     assert.equal(get().egressLoading, false)
     assert.equal(get().egressError, code)
     await tick(15000)
+    if (code === 'mac_egress_limited') {
+      await tick(45000)
+      assert.equal(polls.length, 1, 'no scheduled probe against a rate-limited provider')
+      await get().inspectEgressIp({ force: true, manual: true, delayMs: 0 })
+    }
     assert.equal(polls.length, 2)
   }
 })

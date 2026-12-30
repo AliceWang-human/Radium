@@ -596,7 +596,11 @@ func TestProviderEmptyNodesRefreshPreservesExisting(t *testing.T) {
 	}))
 	defer child.Close()
 	parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = fmt.Fprintf(w, "proxy-providers:\n  carrier: {type: http, url: %s, interval: 600}\nproxy-groups:\n  - {name: picker, type: select, use: [carrier]}\n", child.URL)
+		if r.URL.Path != "/" {
+			child.Config.Handler.ServeHTTP(w, r)
+			return
+		}
+		_, _ = fmt.Fprintf(w, "proxy-providers:\n  carrier: {type: http, url: %s/child, interval: 600}\nproxy-groups:\n  - {name: picker, type: select, use: [carrier]}\n", "http://"+r.Host)
 	}))
 	defer parent.Close()
 
@@ -946,7 +950,11 @@ func TestPartialProviderFailurePreservesScopedGroupAndOldNodes(t *testing.T) {
 			}))
 			defer child.Close()
 			parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = fmt.Fprintf(w, "proxy-providers:\n  a: {type: http, url: %s/a}\n  b: {type: http, url: %s/b}\nproxy-groups:\n  - {name: A-only, type: select, use: [a]}\n  - {name: B-only, type: select, use: [b]}\n", child.URL, child.URL)
+				if r.URL.Path != "/" {
+					child.Config.Handler.ServeHTTP(w, r)
+					return
+				}
+				_, _ = fmt.Fprintf(w, "proxy-providers:\n  a: {type: http, url: %s/a}\n  b: {type: http, url: %s/b}\nproxy-groups:\n  - {name: A-only, type: select, use: [a]}\n  - {name: B-only, type: select, use: [b]}\n", "http://"+r.Host, "http://"+r.Host)
 			}))
 			defer parent.Close()
 
@@ -1168,6 +1176,10 @@ func TestProviderFilterIsolationAndInvalidProviderRegex(t *testing.T) {
 			defer children.Close()
 
 			parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/" {
+					children.Config.Handler.ServeHTTP(w, r)
+					return
+				}
 				provider := ", filter: '^allowed$'"
 				group := ""
 				switch scenario {
@@ -1196,7 +1208,7 @@ proxy-groups:
 rules:
   - DOMAIN,service.example,A-only
   - MATCH,B-only
-`, children.URL, provider, children.URL, group)
+`, "http://"+r.Host, provider, "http://"+r.Host, group)
 			}))
 			defer parent.Close()
 
@@ -2845,10 +2857,14 @@ func TestReviewNodesOnlyRefreshRejectsPartialProviders(t *testing.T) {
 			}))
 			defer child.Close()
 			parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/" {
+					child.Config.Handler.ServeHTTP(w, r)
+					return
+				}
 				if updated.Load() && state == "parent-partial" {
 					w.WriteHeader(http.StatusPartialContent)
 				}
-				_, _ = fmt.Fprintf(w, "proxy-providers:\n  a: {type: http, url: %s/a}\n  b: {type: http, url: %s/b}\n", child.URL, child.URL)
+				_, _ = fmt.Fprintf(w, "proxy-providers:\n  a: {type: http, url: %s/a}\n  b: {type: http, url: %s/b}\n", "http://"+r.Host, "http://"+r.Host)
 			}))
 			defer parent.Close()
 			s := newTestRPCServer(t)

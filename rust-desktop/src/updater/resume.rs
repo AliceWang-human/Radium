@@ -10,7 +10,7 @@ use std::{
 };
 use tempfile::TempPath;
 
-const PREFIX: &str = ".radium-part-";
+use crate::storage::{UPDATE_PREFIX as PREFIX, update_file};
 
 fn path(dir: &Path, installed: &str, target: &str, asset: &Asset) -> PathBuf {
     // Includes the GitHub asset id, URL, filename, length and expected hash.
@@ -59,15 +59,7 @@ fn retire_old(dir: &Path, current: Option<&Path>) {
         return;
     };
     for item in entries.flatten() {
-        let name = item.file_name();
-        let Some(key) = name
-            .to_str()
-            .and_then(|v| v.strip_prefix(PREFIX))
-            .and_then(|v| v.strip_suffix(".dmg"))
-        else {
-            continue;
-        };
-        if key.len() != 64 || !key.bytes().all(|c| c.is_ascii_hexdigit()) {
+        if !item.file_name().to_str().is_some_and(update_file) {
             continue;
         }
         let path = item.path();
@@ -107,7 +99,7 @@ impl State {
 
     pub(super) fn persist_partial(&mut self) {
         if self.bytes > 0
-            && matches!(self.phase, "PAUSED" | "DOWNLOADING")
+            && matches!(self.phase, "PAUSED" | "DOWNLOADING" | "VERIFYING" | "READY")
             && let Some(image) = self.image.as_mut()
             && image.as_file().sync_data().is_ok()
         {

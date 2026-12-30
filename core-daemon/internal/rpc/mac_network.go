@@ -280,6 +280,9 @@ func (s *Server) clientDispatch(owner *clientConn, req Request) action {
 				}
 				return s.stateSnapshot(), nil
 			}
+		case "subscription/importRaw":
+			ctx := s.macProbeContext()
+			return func() (any, error) { return s.dispatchWithContext(ctx, req.Method, req.Params) }
 		case "egress/inspect", "policy/testGroup", "tailscale/ping":
 			ctx := s.macProbeContext()
 			if req.Method == "egress/inspect" && owner != nil {

@@ -20,6 +20,7 @@ function load(file, modules = {}, globals = {}) {
   compiled.get(file).runInNewContext({
     Buffer, URL, TextEncoder, TextDecoder, __dirname: path.dirname(full), exports,
     require(name) {
+      if (name === "@/i18n/locale") return require("./test-support/locale.cjs")(globals.navigator)
       if (name === "@shared/operations") return load("shared/operations.ts")
       if (name === "@shared/rpc-errors") return require('./test-support/rpc-errors.cjs')
       if (['./probes', './session', './logFeed', './navigation', './egressCache', './egress', './appInventory', './updates'].includes(name)) return load('renderer/src/store/' + name.slice(2) + '.ts',modules, globals)

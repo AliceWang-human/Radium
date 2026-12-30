@@ -39,6 +39,7 @@ function fixture(appName = 'Barium') {
     modules['@/components/' + name] = exports
     return exports[name]
   }
+  modules['@/i18n/locale'] = require('./test-support/locale.cjs')()
   for (const name of ['macAccess', 'radiumNotes']) {
     load('../utils/' + name)
     modules['@/utils/' + name] = modules['@/components/../utils/' + name]

@@ -199,30 +199,24 @@ func (r *Registry) Begin(method, id string, raw []byte, budget time.Duration) (*
 }
 func (t *Ticket) Context() context.Context { return context.WithValue(t.ctx, ticketKey{}, t) }
 func From(ctx context.Context) *Ticket     { t, _ := ctx.Value(ticketKey{}).(*Ticket); return t }
-func (t *Ticket) Preparing() error {
-	if t == nil {
-		return nil
-	}
-	t.r.mu.Lock()
-	defer t.r.mu.Unlock()
-	if t.j.Finished || t.ctx.Err() != nil {
-		return ErrCancelled
-	}
-	t.j.Phase = "preparing"
-	return nil
-}
+func (t *Ticket) Preparing() error         { return t.setPhase("preparing") }
 
 // At this boundary the client can no longer assume that cancellation undoes a write.
-func (t *Ticket) Commit() error {
+func (t *Ticket) Commit() error { return t.setPhase("committing") }
+
+func (t *Ticket) setPhase(phase string) error {
 	if t == nil {
 		return nil
 	}
 	t.r.mu.Lock()
 	defer t.r.mu.Unlock()
+	if t.ctx.Err() == context.DeadlineExceeded {
+		return context.DeadlineExceeded
+	}
 	if t.j.Finished || t.ctx.Err() != nil {
 		return ErrCancelled
 	}
-	t.j.Phase = "committing"
+	t.j.Phase = phase
 	return nil
 }
 func (t *Ticket) Progress(done, total int) bool {

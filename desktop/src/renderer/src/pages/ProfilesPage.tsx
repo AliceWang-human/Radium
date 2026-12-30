@@ -1,3 +1,4 @@
+import { resolvedLanguage } from '@/i18n/locale'
 import { GroupChangeDialog, reviewGroupChange, type GroupChange } from '@/components/GroupChangeDialog'
 import { ShareDialog, ConfigDialog } from '@/components/ShareDialog'
 import type { ShareTarget } from '@/utils/sharing'
@@ -105,7 +106,7 @@ export const ProfilesPage: React.FC = () => {
   const [importMode, setImportMode] = useState<'NODES_ONLY' | 'FULL_CONFIG'>('NODES_ONLY')
   const [showOverrides, setShowOverrides] = useState(false)
   const [qrTargetGroupId, setQrTargetGroupId] = useState<number | null>(null)
-  const isEn = (settings?.language || '').toUpperCase().startsWith('EN')
+  const isEn = resolvedLanguage(settings?.language) === 'EN'
   const isZhTw = (settings?.language || '').toUpperCase() === 'ZH_TW'
   const policyGroupsEnabled = Boolean(settings?.policyGroupsEnabled)
   const intervalPresets = [1, 6, 12, 24, 72, 168]

@@ -81,6 +81,7 @@ func TestNodeBootstrapEncryptedFirst(t *testing.T) {
 							t.Fatal("UDP raced an encrypted lookup or copied additional data")
 						}
 						reply := new(mDNS.Msg).SetReply(query)
+						reply.Question[0].Name = "node.example."
 						reply.Truncated = mode == "truncated"
 						return reply, nil
 					},

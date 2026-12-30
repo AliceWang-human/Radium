@@ -348,9 +348,11 @@ func verified(prefs macPreferences, j *proxyJournal, enabled bool) bool {
 // endpoint belongs to its new owner, even if both use the same loopback host.
 // Never infer a handover from the bypass list, a missing service or PAC.
 func (p macProxy) detached(port int) bool {
-	if p.Automatic {
-		return false
-	}
+	return !p.Automatic && p.manualDetached(port)
+}
+
+// Used only for release. PAC settings are not ours to disable.
+func (p macProxy) manualDetached(port int) bool {
 	for _, ep := range p.Endpoints {
 		if ep.Enabled == nil || *ep.Enabled == 0 {
 			continue
@@ -573,19 +575,9 @@ func (m *macOwner) restore(j *proxyJournal) error {
 		return err
 	}
 	live, real := prefs.(appliedPreferences)
-	if real && j.RestorePending {
-		// Retire even an older interrupted transaction without Commit/Apply if
-		// both stores independently prove every endpoint is already detached.
-		detached := true
-		for id := range j.Before {
-			if svc, ok := current[id]; !ok || !svc.Proxy.detached(j.Port) {
-				detached = false
-				break
-			}
-		}
-		if detached && live.verifyTarget(j.Before, j.Port, false) {
-			return m.retire(j)
-		}
+	if real && j.RestorePending && live.verifyTarget(j.Before, j.Port, false) {
+		// All managed endpoints have already gone. Never replay a stale edit.
+		return m.retire(j)
 	}
 	if j.RestorePending {
 		if j.RestoreFrom == "" || j.RestoreTo == "" || j.RestoreFrom == j.RestoreTo {
@@ -621,8 +613,16 @@ func (m *macOwner) restore(j *proxyJournal) error {
 	planned := maps.Clone(current)
 	for id, original := range j.Before {
 		svc, present := current[id]
-		if !present || svc.Proxy.Automatic {
-			return fmt.Errorf("%w: proxy service missing or now automatic, record retained", ErrProxyChanged)
+		if !present {
+			// Snapshot enumerates every saved service, even when unplugged.
+			// A deletion also needs independent confirmation from Setup.
+			if real {
+				continue
+			}
+			return fmt.Errorf("%w: proxy service missing", ErrProxyChanged)
+		}
+		if svc.Proxy.Automatic && !real {
+			return ErrProxyChanged
 		}
 		if reflect.DeepEqual(svc.Proxy, original) {
 			continue
@@ -639,7 +639,7 @@ func (m *macOwner) restore(j *proxyJournal) error {
 		if !owned {
 			// An external client can replace only the visible services. Do not
 			// write them back or let them strand Boreal's other network services.
-			if real && svc.Proxy.detached(j.Port) && live.clearOfTarget(id, j.Port) {
+			if real && svc.Proxy.manualDetached(j.Port) && (svc.Proxy.Automatic || live.clearOfTarget(id, j.Port)) {
 				continue
 			}
 			return fmt.Errorf("%w: no matching proxy endpoints, record retained", ErrProxyChanged)

@@ -187,8 +187,14 @@ func TestJuicityOutboundTCPUDPAndCertPinning(t *testing.T) {
 						}
 						switch netByte[0] {
 						case 0x01: // TCP
-							if _, err := readSocks5Addr(s); err != nil {
+							addr, err := readSocks5Addr(s)
+							if err != nil {
 								return
+							}
+							if binary.BigEndian.Uint16(addr[len(addr)-2:]) == 25 {
+								if _, err := s.Write([]byte("ready")); err != nil {
+									return
+								}
 							}
 							_, _ = io.Copy(s, s)
 						case 0x03: // UDP
@@ -266,6 +272,18 @@ func TestJuicityOutboundTCPUDPAndCertPinning(t *testing.T) {
 	if !ok {
 		t.Fatal("missing juicity-ok")
 	}
+
+	first, err := out.DialContext(ctx, N.NetworkTCP, M.ParseSocksaddrHostPort("example.com", 25))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	_ = first.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var greeting [5]byte
+	if _, err = io.ReadFull(first, greeting[:]); err != nil || string(greeting[:]) != "ready" {
+		t.Fatal("server-first greeting", err)
+	}
+	_ = first.Close()
 
 	// 1. TCP echo
 	conn, err := out.DialContext(ctx, N.NetworkTCP, M.ParseSocksaddrHostPort("example.com", 443))

@@ -113,7 +113,9 @@ func Explain(ctx context.Context, q Input, s Snapshot) (Result, error) {
 	if err = json.Unmarshal([]byte(s.Config), &doc); err != nil {
 		return r, errors.New("invalid route configuration")
 	}
-	e := evaluator{ctx: ctx, md: md, sets: doc.Route.Sets, read: s.Read, cache: map[string]previewSet{}}
+	e := evaluator{ctx: ctx, md: md, sets: doc.Route.Sets, read: s.Read, cache: map[string]previewSet{},
+		resolving: q.Inbound == "tun-in" && md.Domain != "" && len(md.DestinationAddresses) == 0}
+	defer e.close()
 	tag := doc.Route.Final
 	r.Action = "route"
 	for i, item := range doc.Route.Rules {
@@ -133,10 +135,7 @@ func Explain(ctx context.Context, q Input, s Snapshot) (Result, error) {
 		}
 		if action == "resolve" {
 			if md.Domain != "" && len(md.DestinationAddresses) == 0 {
-				if !e.resolving {
-					clear(e.cache)
-					e.resolving = true
-				}
+				e.resolving = true
 			}
 			continue
 		}

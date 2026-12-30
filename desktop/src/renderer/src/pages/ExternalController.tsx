@@ -1,3 +1,4 @@
+import { resolvedLanguage } from '@/i18n/locale'
 import React, { useState } from 'react'
 import { resolveStrings } from '@/i18n/strings'
 import { HacIcon } from '@/prism/HacIcon'
@@ -234,8 +235,8 @@ const ApiSection: React.FC<{
   const toast = useAppStore((s) => s.toast)
   const panelReady = useAppStore(({ status, coreDisconnected }) => native && !coreDisconnected &&
     status?.state === 'RUNNING' && status.nativeDashboardReady && status.activeNativePort === settings.externalController.native.port)
-  const panel = settings.language === 'EN' ? ['Local dashboard', 'Open in browser', 'Reopen from here after refreshing the page']
-    : settings.language === 'ZH_TW' ? ['本機儀表板', '在瀏覽器中開啟', '重新整理頁面後，請從這裡再次開啟']
+  const panel = resolvedLanguage(settings.language) === 'EN' ? ['Local dashboard', 'Open in browser', 'Reopen from here after refreshing the page']
+    : resolvedLanguage(settings.language) === 'ZH_TW' ? ['本機儀表板', '在瀏覽器中開啟', '重新整理頁面後，請從這裡再次開啟']
       : ['本机仪表盘', '在浏览器中打开', '刷新页面后，请从这里重新打开']
   const [editor, setEditor] = useState<Editor | null>(null)
   const [draft, setDraft] = useState('')

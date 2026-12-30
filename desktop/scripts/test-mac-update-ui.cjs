@@ -51,6 +51,7 @@ function fixture(edition = 'release') {
     return exports
   }
   modules['@shared/types'] = load('../../shared/types.ts')
+  modules['@/i18n/locale'] = load('i18n/locale.ts')
   for (const name of ['utils/macAccess', 'utils/format', 'i18n/strings', 'theme/palettes']) {
     modules['@/' + name] = load(name + '.ts')
   }

@@ -113,6 +113,46 @@ func TestHy2FallbackPreferenceAndReset(t *testing.T) {
 	})
 }
 
+type replacingDNS struct {
+	*hy2TestDNS
+	replace func()
+}
+
+func (d *replacingDNS) Lookup(ctx context.Context, host string, opts adapter.DNSQueryOptions) ([]netip.Addr, error) {
+	d.replace()
+	return d.hy2TestDNS.Lookup(ctx, host, opts)
+}
+
+func TestHy2LookupAfterAnotherStreamWins(t *testing.T) {
+	h, dns := testHy2(nil)
+	r := h.clients[0].(*hy2TestClient).resolver
+	for _, cancelled := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		h.pending = &hy2Attempt{primary: 0, ready: make(chan struct{})}
+		r.DNSRouter = &replacingDNS{dns, func() {
+			// A concurrent opener finished the handshake while this stream
+			// was resolving. Its completion must not cancel this request.
+			h.mu.Lock()
+			h.pending = nil
+			h.ready = true
+			h.gen++
+			h.mu.Unlock()
+			if cancelled {
+				cancel()
+			}
+		}}
+		_, err := r.Lookup(ctx, "node.test", adapter.DNSQueryOptions{})
+		cancel()
+		want := errHy2NeedRace
+		if cancelled {
+			want = context.Canceled
+		}
+		if !errors.Is(err, want) {
+			t.Fatalf("cancelled=%v: %v", cancelled, err)
+		}
+	}
+}
+
 func TestHy2ConcurrentFallback(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var attempts atomic.Int32

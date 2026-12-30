@@ -42,17 +42,18 @@ var defaultSysProxyDriver = sysProxyDriver{
 }
 
 type Server struct {
-	changes                                               changeHistory
-	operations                                            operation.Registry
-	requestBytes                                          atomic.Int64
-	measurementMu                                         sync.Mutex
-	probeCounter                                          atomic.Uint64
-	undo                                                  *store.Undo // protected by opMu
-	ruleSetMu                                             sync.Mutex
-	ruleSetGeneration                                     uint64 // protected by ruleSetMu
-	backupMu                                              sync.Mutex
-	localPreview, cloudPreview, groupPreview, pushPreview backupTicket
-	proxyRecoveryPending                                  atomic.Bool
+	changes                    changeHistory
+	operations                 operation.Registry
+	requestBytes               atomic.Int64
+	measurementMu              sync.Mutex
+	probeCounter               atomic.Uint64
+	undo                       *store.Undo // protected by opMu
+	ruleSetMu                  sync.Mutex
+	ruleSetGeneration          uint64 // protected by ruleSetMu
+	backupMu                   sync.Mutex
+	groupPreview, pushPreview  backupTicket // backupMu
+	localPreview, cloudPreview backupTicket // ruleSetMu
+	proxyRecoveryPending       atomic.Bool
 	// The reader announces a stop before scheduling its worker. A delayed
 	// start from this stream must not re-open a port after Stop has returned.
 	macStopEpoch    atomic.Uint64
@@ -181,6 +182,7 @@ type Server struct {
 	cancelIdleEgress context.CancelFunc
 
 	refreshMu             sync.Mutex
+	subscriptionPreview   *subscriptionPreview // guarded by refreshMu
 	refreshingGroups      map[int64]bool
 	autoUpdateAttemptMs   map[int64]int64
 	deferredSubscriptions map[int64]bool // opMu, macOS only

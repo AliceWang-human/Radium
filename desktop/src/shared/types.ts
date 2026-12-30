@@ -339,6 +339,11 @@ export interface RoutingProfile {
   originGroupId?: number
 }
 
+export function scopedPolicies(active: ProxyGroup | undefined | null, groups: PolicyGroup[]) {
+  const origin = active?.importMode === 'FULL_CONFIG' && groups.some(g => g.originGroupId === active.id) ? active.id : 0
+  return groups.filter(g => (g.originGroupId || 0) === origin)
+}
+
 export function resolveActiveGroupId(
   groups: ProxyGroup[],
   profiles: ProxyProfile[],
@@ -556,6 +561,11 @@ export interface TailscalePingResult {
 }
 
 export interface CloudRemoteMeta {
+  prepared?: boolean
+  localRules?: string[]
+  localPolicies?: string[]
+  localRoutes?: string[]
+  conflicts?: string[]
   ruleSetChanges?: { added?: string[]; replaced?: string[]; removed?: string[]; retained?: string[] }
   ruleDependencies?: import('./mac-backup').RuleDependency[]
   token?: string
@@ -604,6 +614,9 @@ export interface DesktopUpdateState {
   /** Present only for Mac builds with an update source. */
   macAutomatic?: boolean
   /** Rust orders command replies and events from the same update session. */
+  macChecking?: boolean
+  macOfferedVersion?: string | null
+  macPackageReplaced?: boolean
   macRevision?: number
   macResult?: 'installed' | 'rolled-back'
   macInstallStep?: 'checkingApp' | 'restoringNetwork' | 'preparingRestart' | null

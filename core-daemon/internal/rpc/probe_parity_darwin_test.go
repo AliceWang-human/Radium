@@ -90,6 +90,45 @@ func TestMacProbeLiveAndBatchParity(t *testing.T) {
 	check(ids[:1], true, 3)
 	reject.Store(true)
 	check(ids[:1], false, 1) // a captive portal is not a transient failure
+	// Now start the real selected transport. Leave the loopback fixture up
+	// as its SOCKS server, and use an independent server for the client.
+	client := newTestRPCServer(t)
+	p, _ := s.store.GetProfile(ids[0])
+	p.ID = 0
+	p, err = client.store.SaveProfile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := client.store.UpdateSettings(func(o *model.AppSettings) {
+		o.OutboundMode, o.SelectedProfileId, o.UrlTestUrl = "GLOBAL", p.ID, target.URL+"/generate_204"
+		o.PolicyGroupsEnabled = false
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, _, err := client.buildCandidateRuntimeConfig(settings, settings.OverrideJson)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = client.engine.Start(built.ConfigJSON); err != nil {
+		t.Fatal(err)
+	}
+	defer client.engine.Stop()
+	client.state, client.activeBuilt, client.activeProfileID, client.activeConfigJSON = model.StateRunning, built, p.ID, built.ConfigJSON
+	reject.Store(false)
+	transient.Store(true)
+	s = client
+	check([]int64{p.ID}, true, 3)
+	measured, _ := client.store.GetProfile(p.ID)
+	if m := measured.Measurement.Timing; !m.Live || m.Retry == 0 || m.Startup != 0 {
+		t.Fatalf("expected same live transport with retry, got %+v", m)
+	}
+	client.activeProfileID = -1
+	check([]int64{p.ID}, true, 2)
+	measured, _ = client.store.GetProfile(p.ID)
+	if measured.Measurement.Timing.Live {
+		t.Fatal("selected a different live proxy")
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := s.runUrlTestBatchWithContext(ctx, urlTestRequest{ProfileIDs: ids[:1]}); !errors.Is(err, context.Canceled) {

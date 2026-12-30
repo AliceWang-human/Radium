@@ -77,6 +77,10 @@ func visitTargets(d *persistedData, visit func(scope int64, kind string, id int6
 			check(g.OriginGroupId, "policy member", g.ID, &g.MemberRefs[j])
 		}
 	}
+	for i := range d.RoutingProfiles {
+		rp := &d.RoutingProfiles[i]
+		check(rp.OriginGroupId, "routing profile", int64(i+1), &rp.DefaultOutbound)
+	}
 	for i := range d.Rules {
 		r := &d.Rules[i]
 		check(r.OriginGroupId, "rule", r.ID, &r.Outbound)
@@ -196,6 +200,14 @@ func (s *Store) ValidateRemovals() error {
 // ErrReferenced indicates references that must be rebound before removal or export.
 var ErrReferenced = errors.New("rebind or remove dependent references first")
 
+// Entries contain only fixed field categories and numeric IDs.
+type ReferenceConflict struct{ Items []string }
+
+func (e *ReferenceConflict) Error() string {
+	return ErrReferenced.Error() + ": " + strings.Join(e.Items, ", ")
+}
+func (e *ReferenceConflict) Unwrap() error { return ErrReferenced }
+
 // Only newly broken references block a mutation. A legacy store with a missing
 // node remains editable. Passing nil as before lists missing nodes for repair.
 func removalError(before, after *persistedData) error {
@@ -271,7 +283,7 @@ func removalError(before, after *persistedData) error {
 		}
 	}
 	if len(deps) > 0 {
-		return fmt.Errorf("%w: %s", ErrReferenced, strings.Join(deps, ", "))
+		return &ReferenceConflict{Items: deps}
 	}
 	return nil
 }

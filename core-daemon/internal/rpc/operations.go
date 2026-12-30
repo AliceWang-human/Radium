@@ -1,9 +1,7 @@
 package rpc
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"github.com/hacrubin/hacbox/core-daemon/internal/model"
@@ -100,12 +98,6 @@ func (s *Server) scheduleRequest(owner *clientConn, req Request) action {
 // Never cache the StateSnapshot, source configuration or raw error string.
 func operationResult(result any, err error) (json.RawMessage, string) {
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, "operation_cancelled"
-		}
-		if errors.Is(err, errUploadReceipt) {
-			return nil, errUploadReceipt.Error()
-		}
 		return nil, publicProblem(err).Code
 	}
 	if _, ok := result.(model.StateSnapshot); ok {

@@ -67,6 +67,9 @@ struct State {
     install_step: Option<InstallStep>,
     error: Option<&'static str>,
     release: Option<Release>,
+    // Independent metadata for a new offer while a verified or partial file
+    // is still bound to its original version, asset ID and digest.
+    offer: Option<(Release, bool)>,
     newer: bool,
     active: Option<Arc<Job>>,
     image: Option<NamedTempFile>,
@@ -76,6 +79,14 @@ struct State {
 }
 
 impl State {
+    fn replaced(&self) -> bool {
+        self.offer.as_ref().is_some_and(|(latest, _)| {
+            self.release.as_ref().is_some_and(|bound| {
+                release::version(&latest.latest_version) <= release::version(&bound.latest_version)
+            })
+        })
+    }
+
     fn snapshot(&self) -> Value {
         let ready = matches!(self.phase, "READY" | "INSTALLING");
         let asset = self
@@ -89,6 +100,9 @@ impl State {
             .map_or("", |r| &r.latest_version);
         json!({
             "currentVersion":self.version,"macAutomatic":self.automatic,"macRevision":self.revision,
+            "macChecking":self.active.is_some() && matches!(self.phase,"READY"|"PAUSED"),
+            "macOfferedVersion":self.offer.as_ref().map(|(r,_)| &r.latest_version),
+            "macPackageReplaced":self.replaced(),
             "phase":self.phase,"macInstallStep":self.install_step,
             "error":self.error,"checkedAtMs":self.checked_ms,
             "release":self.release,"hasUpdate":self.newer,
@@ -123,6 +137,10 @@ impl State {
         if !pause {
             self.image = None;
             self.bytes = 0;
+            if let Some((release, newer)) = self.offer.take() {
+                self.release = Some(release);
+                self.newer = newer;
+            }
         }
     }
 
@@ -149,6 +167,7 @@ impl Updater {
                 install_step: None,
                 error: None,
                 release: None,
+                offer: None,
                 newer: false,
                 active: None,
                 image: None,
@@ -243,18 +262,31 @@ impl Updater {
     }
 
     fn check(&self, silent: bool, fetch: impl FnOnce(&Job) -> Result<Vec<u8>>) -> Value {
+        self.check_release(silent, |job, installed| {
+            release::parse(&fetch(job)?, installed)
+        })
+    }
+
+    fn check_release(
+        &self,
+        silent: bool,
+        resolve: impl FnOnce(&Job, &str) -> Result<(Release, bool)>,
+    ) -> Value {
         let mut s = self.lock();
         if s.closed
             || s.active.is_some()
-            || s.image.is_some()
+            || (s.image.is_some() && (silent || !matches!(s.phase, "PAUSED" | "READY")))
             || (silent && (!s.automatic || Instant::now() < s.next_check))
         {
             return s.snapshot();
         }
         let installed = s.version.clone();
-        let job = s.start("CHECKING");
+        let staged = s.image.is_some();
+        let phase = if staged { s.phase } else { "CHECKING" };
+        let prior = s.error;
+        let job = s.start(phase);
         self.publish(s);
-        let response = fetch(&job).and_then(|body| release::parse(&body, &installed));
+        let response = resolve(&job, &installed);
         let mut s = self.lock();
         if !s.owns(&job) {
             return s.snapshot();
@@ -267,13 +299,36 @@ impl Updater {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_millis() as u64;
+                if staged {
+                    s.error = prior.filter(|&e| e != UNAVAILABLE);
+                    if s.release.as_ref().is_some_and(|r| {
+                        r.latest_version == release.latest_version
+                            && r.installer_asset == release.installer_asset
+                    }) {
+                        s.offer = None;
+                        s.release = Some(release);
+                    } else {
+                        s.offer = Some((release, newer));
+                    }
+                    return self.publish(s);
+                }
                 s.accept(&self.0.dir, release, newer);
+                // A complete file from a previous run is untrusted until the
+                // freshly bound asset and the entire file have been checked.
+                if s.image.is_some()
+                    && let Some(asset) = s.release.as_ref().and_then(|r| r.installer_asset.clone())
+                    && s.bytes == asset.size
+                {
+                    return self.verify_download(s, &asset);
+                }
             }
             Err(_) => {
                 s.next_check = Instant::now() + Duration::from_secs(1800);
-                s.release = None;
-                s.newer = false;
-                s.fail(UNAVAILABLE);
+                if staged {
+                    s.error = Some(UNAVAILABLE);
+                } else {
+                    s.fail(UNAVAILABLE);
+                }
             }
         }
         self.publish(s)
@@ -281,7 +336,12 @@ impl Updater {
 
     fn download(&self, transfer: impl FnOnce(&Arc<Job>, &Asset, u64) -> Result<()>) -> Value {
         let mut s = self.lock();
-        if s.closed || !s.newer || s.active.is_some() || matches!(s.phase, "READY" | "INSTALLING") {
+        if s.closed
+            || !s.newer
+            || s.active.is_some()
+            || s.replaced()
+            || matches!(s.phase, "READY" | "INSTALLING")
+        {
             return s.snapshot();
         }
         let Some(asset) = s.release.as_ref().and_then(|r| r.installer_asset.clone()) else {
@@ -309,11 +369,20 @@ impl Updater {
             return s.snapshot();
         }
         if let Err(error) = result {
-            // Keep only a short body from a validated response. A local write
-            // failure, bad range, excess bytes or bad digest starts over.
-            if error == INTERRUPTED && (1..asset.size).contains(&s.bytes) {
+            // Failed requests and short reads leave the validated prefix
+            // intact. Malformed bodies and explicit cancellation do not.
+            if matches!(
+                error,
+                INTERRUPTED | DOWNLOAD_FAILED | UNAVAILABLE | "mac_update_storage"
+            ) && s.bytes > 0
+                && s.bytes <= asset.size
+            {
                 s.stop(true);
-                s.error = Some(INTERRUPTED);
+                s.error = Some(if error == "mac_update_storage" {
+                    error
+                } else {
+                    INTERRUPTED
+                });
             } else {
                 s.fail(if error == INTERRUPTED {
                     DOWNLOAD_FAILED
@@ -323,11 +392,15 @@ impl Updater {
             }
             return self.publish(s);
         }
-        s.phase = "VERIFYING";
+        self.verify_download(s, &asset)
+    }
+
+    fn verify_download(&self, mut s: MutexGuard<'_, State>, asset: &Asset) -> Value {
+        let job = s.start("VERIFYING");
         s.speed = 0;
         let path = s.image.as_ref().unwrap().path().to_owned();
         self.publish(s);
-        let verified = verify(&path, &asset, &job);
+        let verified = verify(&path, asset, &job);
         let mut s = self.lock();
         if !s.owns(&job) {
             return s.snapshot();
@@ -350,20 +423,9 @@ impl Updater {
         start: u64,
         body: &mut dyn Read,
     ) -> Result<()> {
-        let mut s = self.lock();
-        if !s.owns(job) {
-            return Err(CANCELLED);
-        }
-        if start == 0 {
-            let file = s.image.as_mut().unwrap().as_file_mut();
-            file.set_len(0)
-                .and_then(|()| file.rewind())
-                .map_err(|_| DOWNLOAD_FAILED)?;
-            s.bytes = 0;
-        } else if s.bytes != start {
-            return Err(INVALID);
-        }
-        drop(s);
+        // Do not truncate a previous download merely because the server
+        // replied 200 instead of 206. Wait for the first replacement bytes.
+        let mut position = start;
         let mut sample = Instant::now();
         let mut previous = start;
         let mut buf = [0; 64 * 1024];
@@ -380,15 +442,24 @@ impl Updater {
                     Err(INTERRUPTED)
                 };
             }
-            if s.bytes + n as u64 > asset.size {
+            if position + n as u64 > asset.size || (position != 0 && position != s.bytes) {
                 return Err(INVALID);
             }
-            s.image
-                .as_mut()
-                .unwrap()
-                .write_all(&buf[..n])
-                .map_err(|_| DOWNLOAD_FAILED)?;
-            s.bytes += n as u64;
+            let file = s.image.as_mut().unwrap().as_file_mut();
+            if position == 0 {
+                file.rewind()
+                    .and_then(|()| file.set_len(0))
+                    .map_err(|_| INVALID)?;
+            }
+            if file.write_all(&buf[..n]).is_err() {
+                file.set_len(position)
+                    .and_then(|()| file.seek(std::io::SeekFrom::End(0)))
+                    .map_err(|_| INVALID)?;
+                s.bytes = position;
+                return Err("mac_update_storage");
+            }
+            position += n as u64;
+            s.bytes = position;
             let elapsed = sample.elapsed().as_millis() as u64;
             if elapsed >= 250 {
                 s.speed = (s.bytes - previous) * 1000 / elapsed;
@@ -401,7 +472,7 @@ impl Updater {
 
     pub fn begin_install(&self) -> std::result::Result<Package, String> {
         let mut s = self.lock();
-        if s.closed || s.phase != "READY" || !s.newer {
+        if s.closed || s.phase != "READY" || !s.newer || s.active.is_some() || s.replaced() {
             return Err(BUSY.into());
         }
         let release = s.release.as_ref().ok_or(INVALID)?;

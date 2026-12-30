@@ -48,6 +48,7 @@ import (
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	tun "github.com/sagernet/sing-tun"
+	"github.com/sagernet/sing/common/bufio"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/json/badoption"
 	"github.com/sagernet/sing/common/logger"
@@ -312,14 +313,21 @@ func (h *Outbound) dialTunnel(ctx context.Context) (*masqueTunnel, error) {
 		carrier.datagrams = reqStream
 	}
 	carrier.quicSession = quicConn.Context()
-	t, err := h.openIPStack(carrier)
-	if err != nil {
-		_ = reqStream.Close()
-		_ = quicConn.CloseWithError(0, "netstack init failed")
-		_ = rawConn.Close()
-		return nil, err
+	return h.adopt(ctx, stop, carrier)
+}
+
+// Both transports stop their handshake cancellation hook before handing
+// a long-lived stream to the shared IP stack.
+func (h *Outbound) adopt(ctx context.Context, stop func() bool, ch capsuleChannel) (*masqueTunnel, error) {
+	if !stop() || ctx.Err() != nil {
+		ch.close()
+		return nil, ctx.Err()
 	}
-	return t, nil
+	tunnel, err := h.openIPStack(ch)
+	if err != nil {
+		ch.close()
+	}
+	return tunnel, err
 }
 
 func (h *Outbound) resolveDest(ctx context.Context, dst M.Socksaddr, t *masqueTunnel) (M.Socksaddr, error) {
@@ -361,11 +369,21 @@ func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
 	if err != nil {
 		return nil, err
 	}
-	isV6 := destination.IsIPv6()
-	if !destination.IsIP() {
-		isV6 = !t.inet4Addr.IsValid() && t.inet6Addr.IsValid()
+	if destination.IsDomain() {
+		target, err := h.resolveDest(ctx, destination, t)
+		if err != nil {
+			return nil, err
+		}
+		pc, err := t.listenPacket(target.IsIPv6())
+		if err != nil {
+			return nil, err
+		}
+		return bufio.NewNATPacketConn(bufio.NewPacketConn(pc), target, destination), nil
 	}
-	return t.listenPacket(isV6)
+	if !destination.IsIP() {
+		return t.listenPacket(!t.inet4Addr.IsValid())
+	}
+	return t.listenPacket(destination.Addr.Unmap().Is6())
 }
 
 // masqueTunnel couples a gVisor userspace IP stack to an HTTP/3 CONNECT-IP stream.
@@ -579,7 +597,7 @@ func (t *masqueTunnel) listenPacket(ipv6Mode bool) (net.PacketConn, error) {
 	if ipv6Mode && t.inet6Addr.IsValid() {
 		netProto = header.IPv6ProtocolNumber
 		bind.Addr = tun.AddressFromAddr(t.inet6Addr)
-	} else if t.inet4Addr.IsValid() {
+	} else if !ipv6Mode && t.inet4Addr.IsValid() {
 		netProto = header.IPv4ProtocolNumber
 		bind.Addr = tun.AddressFromAddr(t.inet4Addr)
 	} else {

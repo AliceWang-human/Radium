@@ -362,7 +362,8 @@ func normalizeConfigForRoundTrip(c model.ProxyConfig) model.ProxyConfig {
 				}
 			}
 		}
-		if strings.TrimSpace(out.ObfsType) == "" {
+		out.ObfsType = topology.Hysteria2Obfs(out.ObfsType)
+		if out.ObfsType == "" {
 			out.ObfsPassword = ""
 		}
 	}
@@ -695,6 +696,13 @@ func exportShareLinkRaw(name string, c model.ProxyConfig) string {
 		return fmt.Sprintf("ss://%s@%s%s%s", creds, hostPort, query, frag)
 	case model.ProtocolHysteria2:
 		q := url.Values{}
+		c.ObfsType = topology.Hysteria2Obfs(c.ObfsType)
+		if c.UpMbps > 0 {
+			q.Set("upmbps", strconv.Itoa(c.UpMbps))
+		}
+		if c.DownMbps > 0 {
+			q.Set("downmbps", strconv.Itoa(c.DownMbps))
+		}
 		if len(c.Alpn) > 0 {
 			q.Set("alpn", strings.Join(c.Alpn, ","))
 		}

@@ -91,6 +91,11 @@ func (e *evaluator) conditions(m ruleMap) outcome {
 				pending = "process"
 				continue
 			}
+		case "preferred_by":
+			// Endpoint preferences depend on live peer routes, not the existence
+			// of a configured endpoint or the spelling of the destination.
+			pending = "preference"
+			continue
 		case "protocol":
 			if e.md.Protocol == "" {
 				if m["action"] == "hijack-dns" {
@@ -136,11 +141,20 @@ func (e *evaluator) evaluate(native ruleMap) outcome {
 		return "condition"
 	}
 	ctx := e.ctx
+	mixed := false
 	if len(opt.DefaultOptions.RuleSet) > 0 {
+		var missing outcome
 		for _, tag := range opt.DefaultOptions.RuleSet {
 			if v := e.prepareSet(tag); v != yes {
-				return v
+				missing = v
 			}
+			mixed = mixed || e.cache[tag].mixed
+		}
+		if missing != "" {
+			if e.excluded(native) {
+				return no
+			}
+			return missing
 		}
 		// The preview context is isolated. Only its RuleSet lookup is used.
 		ctx = service.ContextWith[adapter.Router](service.ContextWithDefaultRegistry(ctx), &localRouter{sets: e.cache})
@@ -154,15 +168,44 @@ func (e *evaluator) evaluate(native ruleMap) outcome {
 		return "ruleset"
 	}
 	md := e.md
+	// Use sing-box's own group merging. A matched domain can settle an
+	// address alternative even when a neighbouring IP rule is deferred.
+	md.IgnoreDestinationIPCIDRMatch = e.resolving
 	if rule.Match(&md) {
+		if md.DeferredIPCIDRMatchGroups != 0 {
+			return "dns"
+		}
 		return yes
 	}
+	if e.resolving && mixed && !e.excluded(native) {
+		return "dns"
+	}
 	return no
+}
+
+// Evaluate independent conditions before returning an unavailable-set
+// warning. Address predicates are alternatives and must stay out of this pass.
+func (e *evaluator) excluded(native ruleMap) bool {
+	required := ruleMap{}
+	for _, key := range []string{"port", "port_range", "inbound", "network", "protocol", "ip_version", "process_name", "process_path", "process_path_regex"} {
+		if v, ok := native[key]; ok {
+			required[key] = v
+		}
+	}
+	return len(required) > 0 && e.evaluate(required) == no
+}
+func (e *evaluator) close() {
+	for _, item := range e.cache {
+		if item.set != nil {
+			_ = item.set.Close()
+		}
+	}
 }
 
 type previewSet struct {
 	set    adapter.RuleSet
 	reason outcome
+	mixed  bool
 }
 type localRouter struct {
 	adapter.Router
@@ -189,7 +232,7 @@ func (e *evaluator) prepareSet(tag string) outcome {
 		return entry.reason
 	}
 	for _, r := range rows {
-		if missing := e.incomplete(r); missing != "" {
+		if missing := e.incomplete(r, &entry); missing != "" {
 			entry.reason = missing
 			return missing
 		}
@@ -198,19 +241,19 @@ func (e *evaluator) prepareSet(tag string) outcome {
 	if err != nil {
 		return entry.reason
 	}
-	entry = previewSet{set: set, reason: yes}
+	entry.set, entry.reason = set, yes
 	return yes
 }
 
-func (e *evaluator) incomplete(r option.HeadlessRule) outcome {
+func (e *evaluator) incomplete(r option.HeadlessRule, entry *previewSet) outcome {
 	for _, child := range r.LogicalOptions.Rules {
-		if reason := e.incomplete(child); reason != "" {
+		if reason := e.incomplete(child, entry); reason != "" {
 			return reason
 		}
 	}
 	o := r.DefaultOptions
-	if e.resolving && (len(o.IPCIDR) > 0 || o.IPSet != nil) {
-		return "dns"
+	if (len(o.IPCIDR) > 0 || o.IPSet != nil) && (len(o.Domain)+len(o.DomainSuffix)+len(o.DomainKeyword)+len(o.DomainRegex) > 0 || o.DomainMatcher != nil || o.AdGuardDomainMatcher != nil) {
+		entry.mixed = true
 	}
 	if e.md.ProcessInfo == nil && len(o.ProcessName)+len(o.ProcessPath)+len(o.ProcessPathRegex) > 0 {
 		return "process"

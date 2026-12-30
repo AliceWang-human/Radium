@@ -27,17 +27,52 @@ func (tx *livePreferences) verifyTarget(before map[string]macProxy, port int, ac
 	if err != nil {
 		return false
 	}
+	ids := slices.Collect(maps.Keys(before))
 	keys := []string{globalProxiesKey}
-	for id := range before {
+	pac := false
+	for _, id := range ids {
 		key := serviceProxiesKey(id)
-		svc, ok := current[id]
-		if key == "" || !ok || (active && !svc.Enabled) || !matchesProxyTarget(svc.Proxy, port, active) {
+		svc, present := current[id]
+		if key == "" {
 			return false
+		}
+		if active {
+			if !present || !svc.Enabled || !matchesProxyTarget(svc.Proxy, port, true) {
+				return false
+			}
+		} else if present {
+			if !svc.Proxy.manualDetached(port) {
+				return false
+			}
+			pac = pac || svc.Proxy.Automatic
 		}
 		keys = append(keys, key)
 	}
-	return tx.checkDynamicProxies(keys, func(p macProxy) bool {
-		return matchesProxyTarget(p, port, active)
+	index := -1
+	return tx.visitDynamicEntries(keys, func(value uintptr) bool {
+		index++
+		allowPAC := pac
+		if index > 0 {
+			svc, present := current[ids[index-1]]
+			if !present {
+				return !active && value == 0
+			}
+			allowPAC = svc.Proxy.Automatic
+		}
+		// A removed service is different from a temporarily absent Setup
+		// entry. A PAC handover requires both stores, not just one flag.
+		first := true
+		return tx.checkProxyDictionary(value, func(p macProxy) bool {
+			top := first
+			first = false
+			if active {
+				return matchesProxyTarget(p, port, true)
+			}
+			if top && index > 0 && allowPAC != p.Automatic {
+				return false
+			}
+			return (!p.Automatic || allowPAC) && p.manualDetached(port)
+		}, true)
 	})
 }
 
@@ -115,7 +150,7 @@ func (tx *livePreferences) canActivate(primary ...string) bool {
 // active endpoints unchanged. A delayed update on a single protocol is
 // enough to veto a global Apply, even if the preferences still look owned.
 func (p macProxy) preservedBy(next, ours macProxy) bool {
-	if p.Automatic {
+	if p.Automatic != next.Automatic {
 		return false
 	}
 	for i, ep := range p.Endpoints {
@@ -144,11 +179,16 @@ func (tx *livePreferences) canRestore(j *proxyJournal, next map[string]macServic
 	index := -1
 	return tx.visitDynamicEntries(keys, func(value uintptr) bool {
 		index++
-		return tx.checkProxyDictionary(value, func(p macProxy) bool {
-			if index > 0 {
-				svc, ok := next[ids[index-1]]
-				return ok && p.preservedBy(svc.Proxy, ours)
+		if index > 0 {
+			svc, ok := next[ids[index-1]]
+			if !ok {
+				return value == 0
 			}
+			return tx.checkProxyDictionary(value, func(p macProxy) bool {
+				return p.preservedBy(svc.Proxy, ours)
+			}, true)
+		}
+		return tx.checkProxyDictionary(value, func(p macProxy) bool {
 			if p.preservedBy(macProxy{}, ours) {
 				return true
 			}

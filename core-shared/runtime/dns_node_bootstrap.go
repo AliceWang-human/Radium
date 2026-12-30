@@ -145,9 +145,11 @@ func (t *nodeBootstrap) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.
 		return nil, err
 	}
 	if reply == nil || !reply.Response || reply.Truncated || reply.Id != query.Id ||
-		len(reply.Question) != 1 || reply.Question[0] != query.Question[0] {
+		reply.Opcode != mDNS.OpcodeQuery || len(reply.Question) != 1 || reply.Question[0].Qclass != q.Qclass ||
+		reply.Question[0].Qtype != q.Qtype || mDNS.CanonicalName(reply.Question[0].Name) != mDNS.CanonicalName(q.Name) {
 		return nil, errors.New("invalid node bootstrap response")
 	}
+	reply.Question[0] = q
 	reply.Id = message.Id
 	return reply, nil
 }

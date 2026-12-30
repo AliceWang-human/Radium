@@ -1,3 +1,4 @@
+import { resolvedLanguage } from '@/i18n/locale'
 import { RadiumAnimatedIcon } from '@/components/RadiumAnimatedIcon'
 import { radiumNotes } from '@/utils/radiumNotes'
 import { macText, macUpdateActions, canPrepareMacUpdate, macUpdateResult } from '@/utils/macAccess'
@@ -746,11 +747,11 @@ function MacSoftwareUpdate({ currentVersion, language, onCheck, palette }: {
   const asset = release?.installerAsset
   const total = state.totalBytes || asset?.size || 0
   const percent = total > 0 ? Math.min(100, Math.floor(100 * state.downloadedBytes / total)) : undefined
-  const busy = installPending || phase === 'CHECKING' || phase === 'VERIFYING' || phase === 'INSTALLING'
+  const busy = installPending || state.macChecking || phase === 'CHECKING' || phase === 'VERIFYING' || phase === 'INSTALLING'
   const error = state.error === 'mac_update_restore_failed' ? state.error :
     ready && !canPrepare ? 'mac_update_busy' : state.error ||
     (phase === 'IDLE' && hasUpdate && !asset ? 'mac_update_no_asset' :
-      phase === 'READY' && !ready ? 'mac_update_invalid' : null)
+      phase === 'READY' && !ready && !state.macChecking && !state.macPackageReplaced ? 'mac_update_invalid' : null)
   const title = () => {
     switch (phase) {
       case 'CHECKING': return t('正在检查更新…', '正在檢查更新…', 'Checking for updates…')
@@ -798,6 +799,11 @@ function MacSoftwareUpdate({ currentVersion, language, onCheck, palette }: {
             </div>
           </div>
         </div>
+        {state.macOfferedVersion && <p role="status" className="text-[13px]" style={{color:'var(--hb-text-muted)'}}>
+          {state.macPackageReplaced
+            ? t('发布的安装包已变更，请移除旧包后重新检查。','發佈的安裝檔已變更，請移除舊檔後重新檢查。','The published package changed. Discard this file and check again.')
+            : t('发现新版，移除当前安装包后可下载','發現新版，移除目前安裝檔後可下載','Discard the current download to get') + ' v' + state.macOfferedVersion}
+        </p>}
         {result && phase === 'IDLE' && (
           <p role="status" className="text-[13px]"
             style={{ color: state.macResult === 'installed' ? 'var(--hb-text-muted)' : 'var(--hb-red)' }}>
@@ -846,12 +852,13 @@ function MacSoftwareUpdate({ currentVersion, language, onCheck, palette }: {
                   t('安装并重启', '安裝並重新啟動', 'Install and Restart')}
               </PrismPillButton>
             )}
-            {canCancel ? (
+            {canCancel && (
               <PrismPillButton variant="ghost" onClick={() => void cancel()}>
                 {phase === 'READY' ? t('移除安装包', '移除安裝檔', 'Discard Download') : t('取消下载', '取消下載', 'Cancel Download')}
               </PrismPillButton>
-            ) : (
-              <PrismPillButton variant={canDownload ? 'ghost' : 'primary'} onClick={onCheck}
+            )}
+            {(!canCancel || phase === 'PAUSED' || phase === 'READY') && (
+              <PrismPillButton variant={canDownload || canCancel ? 'ghost' : 'primary'} onClick={onCheck}
                 glyph={radium ? 'Sync' : undefined} size={radium ? 'lg' : 'md'}>
                 {t('检查更新', '檢查更新', 'Check for Updates')}
               </PrismPillButton>
@@ -908,7 +915,7 @@ export const UpdatePage: React.FC<{ embedded?: boolean }> = ({ embedded = false 
   const lang = settings.language || 'ZH_CN'
   const strings = resolveStrings(lang)
   const tr = macText(lang)
-  const isEn = lang === 'EN'
+  const isEn = resolvedLanguage(lang) === 'EN'
   const phase = updateState?.phase || 'IDLE'
   const checking = phase === 'CHECKING'
   const canCheck = !checking && phase !== 'DOWNLOADING' && phase !== 'VERIFYING' && phase !== 'INSTALLING'

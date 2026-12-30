@@ -419,7 +419,7 @@ export const PrismSegmentedControl: React.FC<{
   variant?: 'default' | 'glass' | 'inset'
   className?: string
 }> = ({ options, value, onChange, fullWidth = false, variant = 'default', className = '' }) => {
-  const activeIdx = Math.max(0, options.findIndex((o) => o.value === value))
+  const activeIdx = options.findIndex((o) => o.value === value)
   const count = Math.max(1, options.length)
   const isGlass = variant === 'glass'
 
@@ -443,6 +443,7 @@ export const PrismSegmentedControl: React.FC<{
       <div className="relative grid" style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}>
         {/* Sliding capsule indicator */}
         <div
+          hidden={activeIdx < 0}
           className={`absolute top-0 bottom-0 pointer-events-none ${isGlass ? 'rounded-full' : 'rounded-[12px]'}`}
           style={{
             width: `${100 / count}%`,

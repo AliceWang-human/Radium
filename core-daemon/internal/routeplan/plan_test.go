@@ -93,3 +93,37 @@ func TestRoutePlanAddressAlternatives(t *testing.T) {
 		}
 	}
 }
+
+func TestRouteDeferredSets(t *testing.T) {
+	q := Input{Host: "a.example", Port: 443, Network: "tcp", Inbound: "tun-in"}
+	got, err := prediction(t, `{"ip_cidr":"10.0.0.0/8","action":"reject"}`, q)
+	if err != nil || got.Earlier != 1 || !slices.Contains(got.Limitations, "dns") {
+		t.Fatal(got, err)
+	}
+	got, err = prediction(t, `{"port":80,"rule_set":"not-present","action":"reject"},{"preferred_by":"ts","outbound":"ts"}`, q)
+	if err != nil || got.Earlier != 2 || !slices.Equal(got.Limitations, []string{"preference"}) {
+		t.Fatal(got, err)
+	}
+	for _, rows := range []string{`[{"ip_cidr":"10.0.0.0/8"},{"domain":"a.example"}]`, `[{"ip_cidr":"10.0.0.0/8","domain":"a.example"}]`} {
+		for _, tc := range []struct {
+			host, ip      string
+			rule, earlier int
+		}{
+			{"a.example", "", 1, 0}, {"other.example", "", 0, 3}, {"other.example", "10.0.1.2", 1, 0}, {"other.example", "192.0.2.6", 0, 0},
+		} {
+			calls := 0
+			q.Host, q.ResolvedIP, q.Inbound = tc.host, tc.ip, "mixed-in"
+			cfg := Snapshot{Config: `{"route":{"rule_set":[{"tag":"office","type":"local","format":"source"}],"rules":[{"rule_set":"office","action":"reject"},{"action":"resolve"},{"rule_set":"office","action":"reject"}]}}`,
+				Read: func(context.Context, string, string, string) ([]option.HeadlessRule, error) {
+					calls++
+					var v []option.HeadlessRule
+					err := json.Unmarshal([]byte(rows), &v)
+					return v, err
+				}}
+			result, err := Explain(t.Context(), q, cfg)
+			if err != nil || result.Rule != tc.rule || result.Earlier != tc.earlier || calls != 1 {
+				t.Fatal(rows, tc, result, err, calls)
+			}
+		}
+	}
+}

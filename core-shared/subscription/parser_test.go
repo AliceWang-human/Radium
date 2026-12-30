@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -667,5 +668,27 @@ func TestSharedGroupDependenciesAndDynamicExit(t *testing.T) {
 	b.PolicyGroups[80].Members = []string{"DIRECT", "pg:g0"}
 	if err := ValidateBundleDependencies(b); err == nil || !strings.Contains(err.Error(), "circular") {
 		t.Fatalf("sibling masked explicit cycle: %v", err)
+	}
+}
+
+func TestPrivateGeoIPUsesAddressConditions(t *testing.T) {
+	for _, token := range []string{"LAN", "private"} {
+		b := new(ParsedBundle)
+		r := compactMihomoRules([]any{"GEOIP," + token + ",REJECT,no-resolve", "GEOSITE," + token + ",DIRECT"}, b)
+		if len(b.Warnings) > 0 || len(r) != 2 || r[0].RuleSets != "" || r[0].Outbound != "REJECT" ||
+			r[1].RuleSets != "geosite-private" || r[1].IpCidrs != "" {
+			t.Fatal(r, b.Warnings)
+		}
+		for ip, want := range map[string]bool{"10.1.2.3": true, "192.168.1.1": true, "::1": true, "fd00::5": true, "fe80::1": true, "8.8.8.8": false, "2001:db8::1": false} {
+			found := false
+			for _, prefix := range strings.Split(r[0].IpCidrs, ",") {
+				if netip.MustParsePrefix(prefix).Contains(netip.MustParseAddr(ip)) {
+					found = true
+				}
+			}
+			if found != want {
+				t.Errorf("%s: got %t", ip, found)
+			}
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"runtime"
 	"slices"
 	"sort"
@@ -24,6 +25,28 @@ type RuntimeBuildOutput struct {
 	TagToProfileID    map[string]int64
 	MultiGroupMode    bool
 	Warnings          []string
+}
+
+// SameProbeOutbound checks the actual transport after subscription overrides.
+// A named per-node DNS server can refer to different resolver definitions in
+// different cores, so those probes keep their own instance.
+func SameProbeOutbound(live, probe, tag string) bool {
+	outbound := func(raw, name string) map[string]any {
+		var cfg struct {
+			Outbounds []map[string]any `json:"outbounds"`
+		}
+		if json.Unmarshal([]byte(raw), &cfg) == nil {
+			for _, ob := range cfg.Outbounds {
+				if ob["tag"] == name && ob["detour"] == nil && ob["domain_resolver"] == nil {
+					delete(ob, "tag")
+					return ob
+				}
+			}
+		}
+		return nil
+	}
+	current := outbound(live, "proxy")
+	return current != nil && reflect.DeepEqual(current, outbound(probe, tag))
 }
 
 func toTopologyProfiles(profiles []model.ProxyProfile) []topology.ProfileInput {
@@ -78,6 +101,7 @@ type PolicyGroupTopologySnapshot struct {
 	FinalOutbound string
 	GroupTypes    map[string]string
 	GroupMembers  map[string][]string
+	Selections    map[string]string
 }
 
 // CompilePolicyGroupTopology compiles the active policy topology with the shared compiler
@@ -142,6 +166,7 @@ func CompilePolicyGroupTopology(
 		FinalOutbound: compiled.FinalOutbound,
 		GroupTypes:    groupTypes,
 		GroupMembers:  groupMembers,
+		Selections:    compiled.DesiredSelections,
 	}, nil
 }
 
@@ -826,6 +851,12 @@ func BuildBatchUrlTestConfigWithTopologyDetailed(
 	return BuildProbeBatch(context.Background(), targets, allProfiles, policyGroups, settings)
 }
 
+func ProbeNeedsTopology(targets []model.ProxyProfile) bool {
+	return slices.ContainsFunc(targets, func(p model.ProxyProfile) bool {
+		return p.Protocol == model.ProtocolChain || p.Config.Protocol == model.ProtocolChain || strings.TrimSpace(p.Config.DetourRef) != ""
+	})
+}
+
 func BuildProbeBatch(ctx context.Context,
 	targets []model.ProxyProfile,
 	allProfiles []model.ProxyProfile,
@@ -835,14 +866,7 @@ func BuildProbeBatch(ctx context.Context,
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
-	hasChainOrDetour := false
-	for _, p := range targets {
-		if p.Protocol == model.ProtocolChain || p.Config.Protocol == model.ProtocolChain || strings.TrimSpace(p.Config.DetourRef) != "" {
-			hasChainOrDetour = true
-			break
-		}
-	}
-	if !hasChainOrDetour {
+	if !ProbeNeedsTopology(targets) {
 		// The fast path bypasses the topology compiler. Apply the same node
 		// checks before building transport options or starting a shared box.
 		valid := make([]model.ProxyProfile, 0, len(targets))

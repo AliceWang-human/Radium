@@ -96,7 +96,13 @@ type Body = Full<Bytes>;
 #[derive(Default)]
 pub(super) struct Service {
     sample: Shared,
-    active: Mutex<Option<Listener>>,
+    active: Mutex<ListenerSlot>,
+}
+
+#[derive(Default)]
+struct ListenerSlot {
+    current: Option<Listener>,
+    closing: bool,
 }
 impl Service {
     pub(super) fn status(&self, data: &Value) {
@@ -105,23 +111,47 @@ impl Service {
     pub(super) fn traffic(&self, data: &Value) {
         self.sample.lock().unwrap().traffic(data);
     }
-    pub(super) fn stop(&self) {
-        self.active.lock().unwrap().take();
+    pub(super) fn stop(&self) -> bool {
+        let listener = {
+            let mut slot = self.active.lock().unwrap();
+            if slot.closing {
+                return false;
+            }
+            let Some(listener) = slot.current.take() else {
+                return true;
+            };
+            slot.closing = true;
+            listener
+        };
+        // Join outside the state lock. Do not allow a second listener to
+        // start, or report "off", until the loopback socket is released.
+        drop(listener);
+        self.active.lock().unwrap().closing = false;
+        true
     }
 }
 
 impl Client {
     pub(crate) fn mcp(&self, action: &str, copy: impl FnOnce(&str) -> Result<(), String>) -> Reply {
         let service = &self.shared.mcp;
-        let mut active = service.active.lock().unwrap();
-        if self.closed() || self.shared.draining.load(Ordering::Acquire) {
+        if action == "disable" {
+            return if service.stop() {
+                Ok(json!(""))
+            } else {
+                Err(ERROR.into())
+            };
+        }
+        let _finished;
+        let mut slot = service.active.lock().unwrap();
+        if slot.closing || self.closed() || self.shared.draining.load(Ordering::Acquire) {
             return Err(ERROR.into());
         }
+        let active = &mut slot.current;
         if active
             .as_ref()
             .is_some_and(|s| s.task.as_ref().is_none_or(|t| t.is_finished()))
         {
-            active.take();
+            _finished = active.take();
         }
         match action {
             "status" => (),
@@ -129,9 +159,6 @@ impl Client {
                 *active = Some(Listener::start(service.sample.clone()).map_err(|_| ERROR)?);
             }
             "enable" => (),
-            "disable" => {
-                active.take();
-            }
             "rotate" => {
                 let service = active.as_ref().ok_or(ERROR)?;
                 *service.auth.token.lock().unwrap() = new_token();
@@ -153,7 +180,7 @@ impl Client {
                 };
                 // Do not hold the lifecycle lock while waiting on AppKit. The
                 // native clipboard receives the secret directly, never the DOM.
-                drop(active);
+                drop(slot);
                 copy(&text)?;
                 return Ok(json!(endpoint));
             }
@@ -519,6 +546,20 @@ mod tests {
             .unwrap();
         assert_eq!(a.ip(), Ipv4Addr::LOCALHOST);
         a
+    }
+    #[test]
+    fn repeated_restarts_release_the_listener_and_forget_its_token() {
+        let c = client();
+        let mut last = String::new();
+        for _ in 0..4 {
+            let addr = start(&c);
+            let next = token(&c);
+            assert!(next != last);
+            last = next;
+            run(&c, "disable");
+            assert!(TcpStream::connect(addr).is_err());
+            assert_eq!(run(&c, "status"), "");
+        }
     }
     #[test]
     fn loopback_tools_never_share_user_supplied_text() {

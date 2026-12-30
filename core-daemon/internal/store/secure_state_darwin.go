@@ -43,6 +43,7 @@ type stateSeal struct {
 	edition   string
 	aad       []byte
 	previous  os.FileInfo
+	base      [sha256.Size]byte // binds the counter checkpoint to this exact protected image
 }
 
 func stateIdentity() (service, account string) {
@@ -178,6 +179,12 @@ func (s *Store) publishProtected(plain []byte, migration bool) error {
 		return errStateWrite
 	}
 	c.previous = next
+	c.base = sha256.Sum256(raw)
+	if s.profileCheckpointed {
+		// A crash between the two operations leaves an obsolete checkpoint.
+		// Its base no longer matches, so the order cannot double count.
+		_ = os.Remove(s.checkpointPath())
+	}
 	if s.onMutate != nil {
 		s.onMutate()
 	}
@@ -261,6 +268,9 @@ func openWithItem(dir string, item keychain.Item, edition string) (*Store, error
 		}
 	}
 	s.seal.previous = prev
+	if format == localStateFormat {
+		s.seal.base = sha256.Sum256(raw)
+	}
 	if prev != nil && format != localStateFormat {
 		if format == keychainStateFormat {
 			if err := preserveV1(dir, raw); err != nil {
@@ -272,6 +282,9 @@ func openWithItem(dir string, item keychain.Item, edition string) (*Store, error
 		}
 	}
 	s.normalizeLocked()
+	if format == localStateFormat {
+		s.loadProfileCheckpoint()
+	}
 	if prev == nil {
 		if err := s.saveLocked(); err != nil {
 			return nil, err

@@ -43,6 +43,9 @@ func startMockXHTTPH3Server(t *testing.T) (uint16, string) {
 	}
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if encoding := r.Header.Get("Accept-Encoding"); encoding != "" {
+			t.Errorf("HTTP/3 streaming request negotiated %q", encoding)
+		}
 		const prefix = "/xhttp/"
 		if !strings.HasPrefix(r.URL.Path, prefix) {
 			http.NotFound(w, r)

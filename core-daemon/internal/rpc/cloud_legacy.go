@@ -59,7 +59,7 @@ func (s *Server) handleSyncPull() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	payload, err := cloudsync.DecodeEnvelope(raw, st.SyncEncryptionPassword)
+	payload, err := cloudsync.DecodeRemote(raw, st.SyncEncryptionPassword)
 	if err != nil {
 		return nil, err
 	}

@@ -80,7 +80,8 @@ const directRpc = async <T>(method: string, params?: unknown) => {
   const spec = writes.get(method)
   if (spec && !spec.request(params)) throw new Error('invalid_command_fields')
   const result = await request<T>('desktop_rpc', { method, params: params ?? {} })
-  if (epoch !== transportEpoch || (spec && !spec.result(result))) throw new Error('operation_outcome_unknown')
+  if (epoch !== transportEpoch) throw new Error(spec ? 'operation_outcome_unknown' : 'core_disconnected')
+  if (spec && !spec.result(result)) throw new Error('operation_outcome_unknown')
   return result
 }
 const operations = new CoreOperations(directRpc)
@@ -168,11 +169,14 @@ const api: HacBoxBridge = {
     confirm: async id => {
       try {
         // Only the native file picker owns the payload, password and preview.
-        const result = await operations.run<{ok: boolean}>('backup/import', undefined, async receipt => {
+        const result = await operations.run<{ok: boolean; state?: StateSnapshot}>('backup/import', undefined, async receipt => {
           const r = await request<BackupResult<boolean>>('backup', { action: 'confirm', id, receipt })
           if (!r.ok) throw new Error(r.error)
           return { ok: r.value }
         })
+        // Missing acknowledgement and missed broadcast: the operation lookup
+        // already fetched the committed snapshot from the same server.
+        if (result.state) messages.send({method: 'event/stateSync', params: result.state})
         return { ok: true, value: result.ok }
       } catch (error) {
         const code = (error as Error).message
@@ -289,7 +293,10 @@ async function bindMenu(store: typeof useAppStore, route: (item: string) => void
   const canCancel = (app: App) => network && !test && app.ready && !app.coreDisconnected && !!app.status &&
     !app.macServiceAction && app.updateState?.phase !== 'INSTALLING' && !app.status.macStopDeferred &&
     !app.status.lastError?.includes('core_restart_required') && macPowerState(app.status, app.macNetworkAction).cancel
+  let probeMenuTimer: number | undefined
   function publish() {
+    window.clearTimeout(probeMenuTimer)
+    probeMenuTimer = undefined
     const app = store.getState()
     const { settings, status, groups, profiles, rules, policyGroups, runtimeGroups, privilege } = app
     menu = app.ready && !app.coreDisconnected && settings && status && privilege
@@ -503,14 +510,18 @@ async function bindMenu(store: typeof useAppStore, route: (item: string) => void
     const visibleProfileChange = next.profiles !== prev.profiles && (!changes ||
       menu?.profiles.some(p => changes.has(p.id)) || (menu?.activeProfile && changes.has(menu.activeProfile.id)))
     if (next.settings !== prev.settings || next.status !== prev.status || next.systemProxyCheck !== prev.systemProxyCheck ||
-      next.groups !== prev.groups || next.rules !== prev.rules || visibleProfileChange || next.policyGroups !== prev.policyGroups ||
-      next.runtimeGroups !== prev.runtimeGroups || next.macNetworkAction !== prev.macNetworkAction ||
+      next.groups !== prev.groups || next.rules !== prev.rules || next.policyGroups !== prev.policyGroups ||
+      next.macNetworkAction !== prev.macNetworkAction ||
       next.macServiceAction !== prev.macServiceAction || next.privilege !== prev.privilege ||
       next.connectionEpoch !== prev.connectionEpoch || next.macCommandId !== prev.macCommandId ||
       next.coreWritePending !== prev.coreWritePending || !!next.refreshProgress !== !!prev.refreshProgress ||
       next.ruleSetUpdating !== prev.ruleSetUpdating || !!next.profileBatch !== !!prev.profileBatch ||
       next.coreDisconnected !== prev.coreDisconnected || next.ready !== prev.ready ||
       next.updateState?.phase !== prev.updateState?.phase) publish()
+    else if (visibleProfileChange || next.runtimeGroups !== prev.runtimeGroups) {
+      if (!changes) publish()
+      else probeMenuTimer ??= window.setTimeout(publish, 250)
+    }
   })
   publish()
 }

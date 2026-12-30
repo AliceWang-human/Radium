@@ -38,7 +38,7 @@ export function checkRelease(dir = root, options = {}) {
     source.includes('const RELEASES: &str = "https://github.com/' + repository + '/releases";') &&
     source.includes('"Radium-{tag}-macos-arm64.dmg"'), 'unexpected upgrade source or artifact')
   if (channel !== 'qa-updater') {
-    requireMatch(!options.qaFeed && !options.failBoot && options.qaVersion === undefined, 'QA input in release channel')
+    requireMatch(!options.qaFeed && !options.failBoot && !options.failSwap && options.qaVersion === undefined, 'QA input in release channel')
   } else {
     if (options.qaFeed !== undefined) {
       requireMatch(/^[0-9a-f]{64}(,[0-9a-f]{64})*$/.test(options.qaFeed), 'invalid fixture digest')
@@ -84,7 +84,11 @@ export function checkRelease(dir = root, options = {}) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const env = process.env
-  const options = { qaFeed: env.BARIUM_QA_FEED_SHA256, failBoot: env.BARIUM_QA_FAIL_BOOT }
+  const options = {
+    qaFeed: env.BARIUM_QA_FEED_SHA256,
+    failBoot: env.BARIUM_QA_FAIL_BOOT,
+    failSwap: env.BARIUM_QA_FAIL_SWAP
+  }
   if (env.GITHUB_REF_TYPE === 'tag') options.tag = env.GITHUB_REF_NAME
   for (const arg of process.argv.slice(2)) {
     if (arg === '--write') options.write = true

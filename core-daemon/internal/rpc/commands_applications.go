@@ -82,6 +82,12 @@ func (s *Server) applicationsCommands(probeCtx context.Context, method string, r
 			syncErr = appbundle.ApplyLocalToolSync(p.ID, s.dataDir, enable, settings.MixedPort)
 		}
 		if syncErr != nil {
+			if errors.Is(syncErr, appbundle.ErrToolChanged) {
+				return nil, errors.New("local_tool_changed")
+			}
+			if runtime.GOOS == "darwin" {
+				return nil, errors.New("local_tool_failed")
+			}
 			return nil, syncErr
 		}
 		if runtime.GOOS == "darwin" {

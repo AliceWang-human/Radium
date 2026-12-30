@@ -1435,7 +1435,7 @@ func (st *compilerState) compilePolicyGroup(
 	default: // selector
 		defaultTag := st.resolveRefToTag(pg.Selected, memberTags)
 		if _, wasNodeRef := parseNodeRefOrTag(pg.Selected); defaultTag == "" && wasNodeRef {
-			defaultTag = st.pickFallbackProxyMember(memberTags)
+			defaultTag = st.pickFallbackProxyMember(pg, memberTags)
 			if defaultTag == "" {
 				// An empty default selects the first member, which may be direct.
 				// Keep the saved node reference so a later refresh can restore it.
@@ -1466,21 +1466,51 @@ func (st *compilerState) compilePolicyGroup(
 	return nil
 }
 
-// pickFallbackProxyMember selects a valid proxy node member when a selector's explicitly
-// persisted node:<id> is no longer present in allowed (e.g., deleted or filtered out),
-// preventing sing-box from silently falling back to a leading "direct" member.
-func (st *compilerState) pickFallbackProxyMember(allowed []string) string {
-	if st.req.ActiveProfileID > 0 {
-		activeTag := NodeTag(st.req.ActiveProfileID)
-		for _, m := range allowed {
-			if m == activeTag {
-				return activeTag
-			}
+// Prefer a leaf. Only substitute a nested group when every path inside it
+// remains a proxy in this subscription. Children have already been compiled.
+func (st *compilerState) pickFallbackProxyMember(pg PolicyGroupInput, allowed []string) string {
+	if active := NodeTag(st.req.ActiveProfileID); st.req.ActiveProfileID > 0 && slices.Contains(allowed, active) {
+		return active
+	}
+	for _, tag := range allowed {
+		if _, ok := ParseProfileIDFromTag(tag); ok {
+			return tag
 		}
 	}
-	for _, m := range allowed {
-		if _, isNode := ParseProfileIDFromTag(m); isNode {
-			return m
+	scope := pg.OriginGroupID
+	if scope == 0 {
+		scope = st.req.ActiveGroupID
+	}
+	if scope == 0 {
+		scope = st.profilesByID[st.req.ActiveProfileID].GroupID
+	}
+	pure := map[string]bool{}
+	var isProxy func(string) bool
+	isProxy = func(tag string) bool {
+		if id, ok := ParseProfileIDFromTag(tag); ok {
+			p, exists := st.profilesByID[id]
+			return exists && p.GroupID == scope
+		}
+		if ok, checked := pure[tag]; checked {
+			return ok
+		}
+		sub, exists := st.groupsByTag[tag]
+		if !exists || sub.OriginGroupID != pg.OriginGroupID {
+			return false
+		}
+		children := st.compiledGroupMembers[pgStackKey(sub)]
+		pure[tag] = false
+		for _, child := range children {
+			if !isProxy(child) {
+				return false
+			}
+		}
+		pure[tag] = len(children) > 0
+		return pure[tag]
+	}
+	for _, tag := range allowed {
+		if isProxy(tag) {
+			return tag
 		}
 	}
 	return ""

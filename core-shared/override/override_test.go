@@ -219,3 +219,49 @@ func TestHostsPreserveExplicitBlocksAndTailscale(t *testing.T) {
 		t.Fatal("unexpected hosts precedence")
 	}
 }
+
+func TestHostsUnrelatedDenyDoesNotPromoteResolver(t *testing.T) {
+	deny := map[string]any{"action": "predefined", "rcode": "NOERROR", "domain": []string{"blocked.example"}}
+	evaluate := map[string]any{"action": "evaluate", "server": "dns-direct", "domain_suffix": []string{"example"}}
+	respond := map[string]any{"action": "respond", "match_response": true}
+	for _, rules := range [][]any{{evaluate, respond, deny}, {deny, evaluate, respond}} {
+		prefix := map[string]any{"action": "predefined", "query_type": []string{"AAAA"}, "inbound": []string{"tun-in"}}
+		dns := map[string]any{"rules": append([]any{prefix}, rules...)}
+		injectHostsDNS(map[string]any{"dns": dns}, map[string][]string{
+			"office.example": {"192.0.2.10"}, "blocked.example": {"192.0.2.11"},
+		})
+		out := dns["rules"].([]any)
+		if out[0].(map[string]any)["inbound"] == nil || out[1].(map[string]any)["action"] != "predefined" ||
+			out[2].(map[string]any)["server"] != "dns-hosts" || out[3].(map[string]any)["action"] != "evaluate" ||
+			out[4].(map[string]any)["action"] != "respond" {
+			t.Fatalf("DNS priority: %v", out)
+		}
+		if len(out) == 6 {
+			guard := out[1].(map[string]any)
+			if guard["mode"] != "and" || guard["rules"].([]any)[0].(map[string]any)["domain"] == nil ||
+				out[5].(map[string]any)["domain"] == nil {
+				t.Fatal("late block must be scoped to Hosts")
+			}
+			raw, _ := json.Marshal(guard)
+			var rule option.DNSRule
+			if err := rule.UnmarshalJSONContext(t.Context(), raw); err != nil || !rule.IsValid() {
+				t.Fatal(string(raw), err)
+			}
+		}
+	}
+}
+
+func TestOverridePrivateGeoIP(t *testing.T) {
+	for target, want := range map[string]string{"DIRECT": "direct", "PROXY": "selected", "REJECT": ""} {
+		var warnings []string
+		rules, _ := compileRuleLines([]string{"GEOIP,lan," + target}, nil, nil, "selected", false, &warnings)
+		if len(warnings) > 0 || len(rules) != 1 {
+			t.Fatal(warnings, rules)
+		}
+		r := rules[0].(map[string]any)
+		if r["rule_set"] != nil || r["ip_cidr"] == nil || (want == "" && r["action"] != "reject") ||
+			(want != "" && r["outbound"] != want) {
+			t.Fatal(r)
+		}
+	}
+}

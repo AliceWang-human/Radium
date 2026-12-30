@@ -17,6 +17,9 @@ func ParseIntranet(raw string) (Intranet, error) {
 	seen := map[string]bool{}
 	entries := strings.Fields(strings.NewReplacer(",", " ", "，", " ", ";", " ").Replace(raw))
 	for i, text := range entries {
+		if ip, err := netip.ParseAddr(text); err == nil && ip.Zone() == "" {
+			text = netip.PrefixFrom(ip, ip.BitLen()).String()
+		}
 		if strings.Contains(text, "/") {
 			p, err := netip.ParsePrefix(text)
 			if err != nil || !tunpolicy.Private(p) {

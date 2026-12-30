@@ -24,6 +24,7 @@ function load(file, mocks = {}, globals = {}) {
     __dirname: path.dirname(path.join(__dirname, '../src', file)), URL,
     exports: {}, process: { platform: 'darwin', resourcesPath: '/bundle', cwd: () => '/cwd', env: {} },
     require(name) {
+      if (name === "@/i18n/locale") return require("./test-support/locale.cjs")(globals.navigator)
       if (name === "@shared/operations") return load("shared/operations.ts")
       if (name === "@shared/rpc-errors") return require('./test-support/rpc-errors.cjs')
       if (['./probes', './session', './logFeed', './navigation', './egressCache', './egress', './appInventory', './updates'].includes(name)) return load('renderer/src/store/' + name.slice(2) + '.ts',mocks, globals)

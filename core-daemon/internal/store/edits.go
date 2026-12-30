@@ -101,21 +101,20 @@ type Undo struct {
 
 func (v *Store) UndoFor(kind string) *Undo {
 	old := v.stageBase
-	u := &Undo{Kind: kind, Revision: v.stageRevision + 1}
+	u := &Undo{Kind: kind, Revision: v.stageRevision + 1, expiresMs: model.NowMs() + 5*60*1000}
 	if kind == "group" || kind == "subscription" {
 		u.groups = old.Groups
 		u.approvals = old.AcceptedSubscriptions
 		u.rules, u.policies = old.Rules, old.PolicyGroups
-		u.expiresMs = model.NowMs() + 5*60*1000
 	}
 	if kind == "rules" || kind == "policies" {
 		u.rules = old.Rules
 	}
-	if kind == "policies" || kind == "timeouts" {
+	if kind == "policies" || kind == "timeouts" || kind == "profile" {
 		u.policies = old.PolicyGroups
 		u.enabled = old.Settings.PolicyGroupsEnabled
 	}
-	if kind == "timeouts" || kind == "group" {
+	if kind == "timeouts" || kind == "group" || kind == "profile" {
 		present := map[int64]bool{}
 		for _, p := range v.data.Profiles {
 			present[p.ID] = true
@@ -142,16 +141,16 @@ func (v *Store) RestoreUndo(u *Undo) error {
 		v.data.Groups = slices.Clone(u.groups)
 		v.data.AcceptedSubscriptions = maps.Clone(u.approvals)
 		v.data.Rules = slices.Clone(u.rules)
-		v.data.PolicyGroups = slices.Clone(u.policies)
+		v.data.PolicyGroups = clonePolicyGroups(u.policies)
 	}
 	if u.Kind == "rules" || u.Kind == "policies" {
 		v.data.Rules = slices.Clone(u.rules)
 	}
-	if u.Kind == "policies" || u.Kind == "timeouts" {
-		v.data.PolicyGroups = slices.Clone(u.policies)
+	if u.Kind == "policies" || u.Kind == "timeouts" || u.Kind == "profile" {
+		v.data.PolicyGroups = clonePolicyGroups(u.policies)
 		v.data.Settings.PolicyGroupsEnabled = u.enabled
 	}
-	if u.Kind == "timeouts" || u.Kind == "group" {
+	if u.Kind == "timeouts" || u.Kind == "group" || u.Kind == "profile" {
 		v.data.Profiles = append(v.data.Profiles, cloneProxyProfiles(u.removed)...)
 		v.data.Settings.SelectedProfileId, v.data.Settings.SelectedGroupId = u.selected, u.group
 		v.data.Settings.LastProfileByGroup = maps.Clone(u.remembered)

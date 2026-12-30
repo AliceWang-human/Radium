@@ -11,7 +11,7 @@ pub(super) const API: &str = "https://api.github.com/repos/AliceWang-human/Radiu
 #[cfg(feature = "qa-updater")]
 pub(super) const API: &str = "http://127.0.0.1:18766/releases/latest";
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Asset {
     asset_id: String,

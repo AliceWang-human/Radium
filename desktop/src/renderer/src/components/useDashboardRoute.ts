@@ -1,7 +1,8 @@
+import { resolvedLanguage } from '@/i18n/locale'
 import { useMemo } from 'react'
 import { resolveActiveGroupId, useAppStore } from '@/store/useAppStore'
 import { buildDesktopPolicyModels } from '@/components/PolicyGroupsPanel'
-import type { AppSettings, CoreStatus } from '@shared/types'
+import { scopedPolicies, type AppSettings, type CoreStatus } from '@shared/types'
 
 // The sidebar follows the same selected policy group and final member as the
 // dashboard. In particular, never display a selector's internal node_42 tag.
@@ -15,16 +16,12 @@ export function useDashboardRoute(settings: AppSettings | null, status: CoreStat
   const egressTargetGroupTag = useAppStore((s) => s.egressTargetGroupTag)
   const selectedProfile = status?.selectionRecoveryPending ? null : profiles.find((p) => p.id === settings?.selectedProfileId) || null
   const activeGroupId = resolveActiveGroupId(groups, profiles, settings)
-  const isEnglish = (settings?.language || 'ZH_CN').toUpperCase().startsWith('EN')
+  const isEnglish = resolvedLanguage(settings?.language) === 'EN'
   const isPolicyMode = Boolean(settings?.policyGroupsEnabled)
   const activeGroup = groups.find((g) => g.id === activeGroupId) || null
   const scopedPolicyGroups = useMemo(() => {
     if (!isPolicyMode) return []
-    const isFull =
-      activeGroup?.importMode === 'FULL_CONFIG' &&
-      policyGroups.some((pg) => (pg.originGroupId || 0) === activeGroup.id)
-    const originId = isFull && activeGroup ? activeGroup.id : 0
-    return policyGroups.filter((pg) => (pg.originGroupId || 0) === originId)
+    return scopedPolicies(activeGroup, policyGroups)
   }, [isPolicyMode, policyGroups, activeGroup])
   const policyModels = useMemo(() => {
     if (!isPolicyMode) return []

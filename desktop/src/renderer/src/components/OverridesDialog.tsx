@@ -1,3 +1,4 @@
+import { resolvedLanguage } from '@/i18n/locale'
 import { ConfigDisclosure, SecretField } from '@/components/SensitiveContent'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { PrismDialog, PrismPillButton, PrismSelect, PrismSwitch, PrismTextField } from '@/prism/PrismKit'
@@ -101,7 +102,7 @@ export const OverridesDialog: React.FC<{ open: boolean; onClose: () => void }> =
   const updateSettings = useAppStore((s) => s.updateSettings)
   const toast = useAppStore((s) => s.toast)
 
-  const isEn = (settings?.language || '').toUpperCase().startsWith('EN')
+  const isEn = resolvedLanguage(settings?.language) === 'EN'
   const stripEmojis = settings?.stripGroupEmojis !== false
   const showNodeInject = Boolean(settings?.policyGroupsEnabled)
 
@@ -343,6 +344,9 @@ export const OverridesDialog: React.FC<{ open: boolean; onClose: () => void }> =
       >
         {section === null ? (
           <div className="space-y-3.5" inert={savingOnMac || undefined}>
+            {!showNodeInject && <p className="px-1 text-[12px]" style={{color:'var(--hb-text-muted)'}}>
+              {isEn ? 'Overrides are saved here and apply when policy groups are enabled.' : '覆写会保留，启用策略组后生效。'}
+            </p>}
             <div
               className="flex items-center justify-between px-4 py-3 rounded-[16px]"
               style={{ backgroundColor: 'var(--hb-block)' }}

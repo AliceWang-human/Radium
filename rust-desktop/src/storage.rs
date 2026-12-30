@@ -14,6 +14,7 @@ pub struct Usage {
     state: u64,
     rules: u64,
     temporary: u64,
+    updates: u64,
     local: u64,
     other: u64,
     files: u64,
@@ -23,6 +24,43 @@ pub struct Usage {
     available: Option<u64>,
 }
 
+pub const UPDATE_PREFIX: &str = ".radium-part-";
+
+pub fn update_file(name: &str) -> bool {
+    name.strip_prefix(UPDATE_PREFIX)
+        .and_then(|name| name.strip_suffix(".dmg"))
+        .is_some_and(|key| key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
+fn present<T>(item: io::Result<T>) -> io::Result<Option<T>> {
+    match item {
+        Ok(item) => Ok(Some(item)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn inspect_home(home: &Path, destination: Option<&Path>) -> io::Result<Usage> {
+    let mut usage = inspect(&crate::core::data_path(home), destination)?;
+    // Downloads sit outside the data directory and do not move with it.
+    for item in fs::read_dir(home)? {
+        let Some(entry) = present(item)? else {
+            continue;
+        };
+        if !entry.file_name().to_str().is_some_and(update_file) {
+            continue;
+        }
+        if let Some(meta) = present(entry.metadata())?
+            && meta.is_file()
+            && meta.nlink() == 1
+            && meta.uid() == unsafe { libc::geteuid() }
+        {
+            usage.updates += meta.len();
+        }
+    }
+    Ok(usage)
+}
+
 pub fn inspect(root: &Path, destination: Option<&Path>) -> io::Result<Usage> {
     if !fs::symlink_metadata(root)?.is_dir() {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -30,14 +68,15 @@ pub fn inspect(root: &Path, destination: Option<&Path>) -> io::Result<Usage> {
     let mut result = Usage::default();
     let mut dirs = vec![root.to_owned()];
     while let Some(dir) = dirs.pop() {
-        for item in fs::read_dir(dir)? {
-            let item = item?;
+        let Some(items) = present(fs::read_dir(dir))? else {
+            continue;
+        };
+        for item in items {
+            let Some(item) = present(item)? else { continue };
             let path = item.path();
             let relative = path.strip_prefix(root).expect("child of data directory");
-            let info = match item.metadata() {
-                Ok(info) => info,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e),
+            let Some(info) = present(item.metadata())? else {
+                continue;
             };
             if info.is_dir() {
                 dirs.push(path);
@@ -59,7 +98,7 @@ pub fn inspect(root: &Path, destination: Option<&Path>) -> io::Result<Usage> {
                 result.rules += size;
             } else if matches!(
                 relative.to_str(),
-                Some("hacbox-state.json" | "hacbox-traffic.json")
+                Some("hacbox-state.json" | "hacbox-traffic.json" | "radium-node-totals.json")
             ) {
                 result.state += size;
             } else if relative.starts_with("tmp")
@@ -88,8 +127,14 @@ impl Usage {
         if to.starts_with(&from) || from.starts_with(&to) {
             return Ok("overlap");
         }
-        if fs::read_dir(&to)?.next().transpose()?.is_some() {
-            return Ok("occupied");
+        for item in fs::read_dir(&to)? {
+            let Some(item) = present(item)? else { continue };
+            let Some(kind) = present(item.file_type())? else {
+                continue;
+            };
+            if item.file_name() != ".DS_Store" || !kind.is_file() {
+                return Ok("occupied");
+            }
         }
         let path = CString::new(to.as_os_str().as_bytes())?;
         let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
@@ -118,6 +163,26 @@ impl Usage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn update_cache_is_excluded_from_data_migration() {
+        let home = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        fs::create_dir_all(crate::core::data_path(home.path())).unwrap();
+        fs::write(
+            home.path()
+                .join(format!("{UPDATE_PREFIX}{}.dmg", "a".repeat(64))),
+            b"image",
+        )
+        .unwrap();
+        fs::write(home.path().join(".radium-part-note.dmg"), b"ignore").unwrap();
+        fs::write(target.path().join(".DS_Store"), b"Finder").unwrap();
+        let usage = inspect_home(home.path(), Some(target.path())).unwrap();
+        assert_eq!(
+            (usage.updates, usage.total, usage.target),
+            (5, 0, Some("empty"))
+        );
+        assert!(present::<()>(Err(io::ErrorKind::PermissionDenied.into())).is_err());
+    }
     #[test]
     fn inventory_does_not_follow_links_or_move_a_file() {
         let root = tempfile::tempdir().unwrap();

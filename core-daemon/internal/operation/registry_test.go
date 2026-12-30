@@ -1,6 +1,7 @@
 package operation
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,10 +19,10 @@ func TestAdmissionAndExpiry(t *testing.T) {
 		t.Fatal("accepted handoff with writes pending")
 	}
 	<-first.Context().Done()
-	if !errors.Is(first.Preparing(), ErrCancelled) || !errors.Is(first.Commit(), ErrCancelled) {
+	if !errors.Is(first.Preparing(), context.DeadlineExceeded) || !errors.Is(first.Commit(), context.DeadlineExceeded) {
 		t.Fatal("queued time was excluded")
 	}
-	first.Finish(nil, ErrCancelled.Error())
+	first.Finish(nil, "operation_timeout")
 	if !r.Freeze(a) || r.Freeze(b) || r.Enter() {
 		t.Fatal("lost owner fence")
 	}
@@ -34,7 +35,7 @@ func TestAdmissionAndExpiry(t *testing.T) {
 		t.Fatal("not released")
 	}
 	r.Leave()
-	if s, e := r.Get(id, false, false); e != nil || s.Phase != "cancelled" {
+	if s, e := r.Get(id, false, false); e != nil || s.Phase != "failed" || s.Code != "operation_timeout" {
 		t.Fatal(s, e)
 	}
 	if _, e := r.Begin("ruleset/updateAll", id, nil, 0); e == nil || e.Error() != "operation_registered" {
@@ -54,10 +55,13 @@ func TestCancellationBoundaryAndRetention(t *testing.T) {
 		}
 		if i == 0 {
 			_, _ = r.Get(id, true, false)
-			if job.Commit() == nil {
+			if !errors.Is(job.Commit(), ErrCancelled) {
 				t.Fatal("cancelled job committed")
 			}
 			job.Finish(nil, ErrCancelled.Error())
+			if s, e := r.Get(id, false, false); e != nil || s.Phase != "cancelled" {
+				t.Fatal(s, e)
+			}
 			continue
 		}
 		if job.Commit() != nil {

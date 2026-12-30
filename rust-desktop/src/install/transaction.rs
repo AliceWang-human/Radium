@@ -186,6 +186,15 @@ impl Transaction {
             .dir
             .with_file_name(format!(".Radium-Network-retired-{}", Uuid::new_v4()));
         rename(&self.dir, &retired, libc::RENAME_EXCL)?;
+        // From this point the verified app is in place and no live receipt
+        // blocks startup. Residual files must not prevent the old app reopening.
+        if self.cleanup(&retired, swapped).is_err() {
+            eprintln!("Radium update cleanup incomplete");
+        }
+        Ok(())
+    }
+
+    fn cleanup(&self, retired: &Path, swapped: bool) -> io::Result<()> {
         let backup = retired.join(NAME);
         let m = directory(&backup)?;
         let (_, expected) = self.pair(swapped);

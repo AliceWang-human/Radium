@@ -51,7 +51,8 @@ func (s *Server) captureSnapshot(read runtimeSnapshotReader) model.StateSnapshot
 			}
 		}
 	}
-	status := s.currentStatusWithSettingsAndRev(ss.Settings, capturedRev)
+	privilege := elevate.Status(s.execPath)
+	status := s.currentStatusWithSettingsAndRev(ss.Settings, capturedRev, privilege)
 	var undoKind, undoToken string
 	if s.undo.Available(ss.ConfigRevision) {
 		undoKind = s.undo.Kind
@@ -106,7 +107,7 @@ func (s *Server) captureSnapshot(read runtimeSnapshotReader) model.StateSnapshot
 		RuntimeGroups:             runtimeGroups,
 		Status:                    status,
 		TailscaleStatus:           tailscaleStatus,
-		Privilege:                 elevate.Status(s.execPath),
+		Privilege:                 privilege,
 		Timestamp:                 model.NowMs(),
 	}
 }

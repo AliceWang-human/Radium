@@ -84,7 +84,7 @@ function normalizeExeKey(raw?: string): string {
 
 export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const settings = useAppStore((s) => s.settings)
-  const profiles = useAppStore((s) => s.profiles)
+  const instance = useAppStore(s => s.status?.serverInstanceId)
   const installedApps = useAppStore((s) => s.installedApps)
   const loadInstalledApps = useAppStore((s) => s.loadInstalledApps)
   const fetchTrafficStats = useAppStore((s) => s.fetchTrafficStats)
@@ -143,12 +143,15 @@ export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = 
   useEffect(() => {
     // A restore can reuse an ID before the next stats poll. Keep the display
     // labels and their totals together, without retaining any node secrets.
-    const labels = new Map(profiles.map(({ id, name, protocol }) => [id, { name, protocol }]))
     return pollWhileVisible(5000, async current => {
+      const { profiles, configRevision } = useAppStore.getState()
+      const labels = new Map(profiles.map(({ id, name, protocol }) => [id, { name, protocol }]))
       const res = await fetchTrafficStats(requestedRange)
-      if (current() && res.range === requestedRange) setData({ ...res, labels })
+      if (current() && res.range === requestedRange && configRevision === useAppStore.getState().configRevision) {
+        setData({ ...res, labels })
+      }
     })
-  }, [fetchTrafficStats, requestedRange, revision, profiles])
+  }, [fetchTrafficStats, requestedRange, revision, instance])
 
   useEffect(() => {
     void loadInstalledApps({ silent: true, force: false })
@@ -744,6 +747,7 @@ export const TrafficStatsPage: React.FC<{ embedded?: boolean }> = ({ embedded = 
       </PrismDialog>
 
       <PrismConfirmDialog
+        destructive
         open={!!confirmation}
         title={confirmation?.label ?? ''}
         confirmText={strings.trafficResetHistoryBtn}

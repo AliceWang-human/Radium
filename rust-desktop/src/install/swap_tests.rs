@@ -173,11 +173,19 @@ fn downgrade_and_signing_team_changes_are_blocked() {
 }
 
 #[test]
-fn exchange_failure_injection_is_exclusive_to_qa() {
-    let (_root, mut tx) = fixture();
-    tx.receipt.new.version = "1.0.8".into();
-    assert_eq!(exchange(&tx).is_err(), cfg!(feature = "qa-updater"));
-    assert_ne!(tx.order().unwrap(), cfg!(feature = "qa-updater"));
+fn exchange_failure_requires_explicit_qa_flag() {
+    let fault = cfg!(feature = "qa-updater") && option_env!("BARIUM_QA_FAIL_SWAP") == Some("1");
+    for version in ["1.0.8", "1.0.9"] {
+        let (_root, mut tx) = fixture();
+        tx.receipt.new.version = version.into();
+        let result = exchange(&tx);
+        if fault {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        } else {
+            result.unwrap();
+        }
+        assert_eq!(tx.order().unwrap(), !fault);
+    }
 }
 
 #[test]
@@ -185,4 +193,31 @@ fn a_failed_check_can_reap_an_already_exited_trial() {
     let mut trial = Command::new("/usr/bin/false").spawn().unwrap();
     trial.wait().unwrap();
     assert!(!stop_trial(&mut trial).unwrap());
+}
+
+#[test]
+fn retired_cleanup_error_does_not_block_the_restored_app() {
+    let (root, tx) = fixture();
+    fs::write(tx.dir.join(".unrelated"), b"unchanged").unwrap();
+    tx.exchange(false).unwrap();
+    tx.exchange(true).unwrap();
+    tx.finish(false).unwrap();
+    assert!(!tx.dir.exists());
+    assert_eq!(
+        fs::read_to_string(root.path().join(NAME).join("version")).unwrap(),
+        "1.0.5"
+    );
+    let retired = fs::read_dir(root.path())
+        .unwrap()
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".Radium-Network-retired-")
+        })
+        .unwrap();
+    assert_eq!(
+        fs::read(retired.path().join(".unrelated")).unwrap(),
+        b"unchanged"
+    );
 }

@@ -24,7 +24,10 @@ import (
 // session. Protocol-specific windows and idle policies remain at the caller.
 func HTTP3(dialer N.Dialer, server M.Socksaddr, tlsConfig sTLS.Config, cfg *quic.Config, tune func(*quic.Conn)) (http.RoundTripper, func(), func() error) {
 	tr := &http3.Transport{
-		QUICConfig: cfg,
+		// Match H2: the response body is a tunnel. Transparent gzip may
+		// hold small writes until an unrelated later flush.
+		DisableCompression: true,
+		QUICConfig:         cfg,
 		Dial: func(ctx context.Context, _ string, _ *sTLS.STDConfig, config *quic.Config) (*quic.Conn, error) {
 			udp, err := dialer.DialContext(adapter.ContextForMultiplexSession(ctx), N.NetworkUDP, server)
 			if err != nil {

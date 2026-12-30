@@ -42,6 +42,7 @@ export function RouteExplanation({ language, tun, close }: { language?: AppLangu
   }
   const limits: Record<string, string> = {
     process: t('缺少进程路径', '缺少程序路徑', 'Process path unknown'),
+    preference: t('依赖端点当前的首选路由','依賴端點目前的偏好路由','Depends on live endpoint routes'),
     ruleset: t('规则集不可用', '規則集不可用', 'Rule set unavailable'),
     sniff: t('未模拟内容嗅探', '未模擬內容嗅探', 'No content sniffing'),
     dns: t('依赖 DNS 结果，可填入已知 IP', '依賴 DNS 結果，可填入已知 IP', 'Supply a resolved IP to evaluate DNS-dependent rules'),

@@ -25,6 +25,7 @@ export function MacBackupRows() {
       'Choose a valid encrypted backup or legacy v1 JSON file.'),
     backup_password: t('密码错误或备份已损坏。', '密碼錯誤或備份已損毀。', 'Incorrect password or damaged backup.'),
     backup_too_large: t('备份超出大小限制。', '備份超出大小限制。', 'The backup exceeds the size limit.'),
+    backup_repreview: t('本机状态已变化，请重新预览并确认。','本機狀態已變更，請重新預覽並確認。','Local state changed. Preview and confirm again.'),
     backup_stale: t('预览已失效，请重新选择文件。', '預覽已失效，請重新選擇檔案。', 'Preview expired. Select the file again.'),
     backup_requires_stopped: t('请先手动停止代理，再恢复备份。', '請先手動停止代理，再還原備份。',
       'Stop the proxy manually before restoring.'),
@@ -153,6 +154,12 @@ export function MacBackupRows() {
     void run(async bridge => {
       const result = await bridge.confirm(step.file.id)
       if (!active.current) return
+      if (!result.ok && result.error === 'backup_repreview') {
+        toast(issues.backup_repreview, 'info')
+        if (step.file.encrypted) setStep({ kind: 'unlock', file: step.file })
+        else await preview(bridge, step.file, '')
+        return
+      }
       close()
       if (result.ok && result.value) toast(strings.backupRestoredMsg, 'success')
       else toast(issues[result.ok ? 'backup_failed' : result.error], 'error')

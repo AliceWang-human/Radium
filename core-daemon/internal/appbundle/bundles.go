@@ -1,6 +1,7 @@
 package appbundle
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/hacrubin/hacbox/core-daemon/internal/model"
 )
+
+var ErrToolChanged = errors.New("tool configuration changed outside this profile; sync paused, file left untouched")
 
 type bundleSpec struct {
 	ID             string

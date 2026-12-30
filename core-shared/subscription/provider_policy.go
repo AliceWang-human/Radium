@@ -8,7 +8,10 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
-	"syscall"
+
+	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
+	"github.com/sagernet/sing/protocol/socks"
 )
 
 // Local sources explicitly configured by the user may host their own feeds.
@@ -17,8 +20,18 @@ type providerPolicy struct {
 	source *url.URL
 }
 
-func (p providerPolicy) sameHost(u *url.URL) bool {
-	return p.source != nil && strings.EqualFold(p.source.Hostname(), u.Hostname()) && p.source.Scheme == u.Scheme
+func effectivePort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	if u.Scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	return a != nil && b != nil && a.Scheme == b.Scheme && strings.EqualFold(a.Hostname(), b.Hostname()) && effectivePort(a) == effectivePort(b)
 }
 
 var carrierNAT = netip.MustParsePrefix("100.64.0.0/10")
@@ -31,8 +44,11 @@ func (p providerPolicy) allows(u *url.URL) bool {
 	if u == nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return false
 	}
-	if p.sameHost(u) {
+	if sameOrigin(p.source, u) {
 		return true
+	}
+	if p.source != nil && strings.EqualFold(p.source.Hostname(), u.Hostname()) && effectivePort(p.source) == effectivePort(u) {
+		return false
 	}
 	if u.Scheme != "https" {
 		return false
@@ -43,31 +59,59 @@ func (p providerPolicy) allows(u *url.URL) bool {
 	}
 	return strings.Contains(host, ".") && strings.Trim(host, "0123456789.") != "" && !strings.HasSuffix(host, ".localhost") && !strings.HasSuffix(host, ".local") && !strings.HasSuffix(host, ".home.arpa")
 }
+
+// Bind the policy to the address actually dialed. TLS and the HTTP Host
+// header still use the provider name. A proxied lookup never uses host DNS.
 func (p providerPolicy) client(route Route) *http.Client {
 	transport := route.Transport()
-	if route.ProxyPort == 0 && route.DialProxy == nil {
-		transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-			d := net.Dialer{}
-			host, _, err := net.SplitHostPort(address)
+	dial := route.DialProxy
+	lookup := route.LookupProvider
+	if dial == nil && route.ProxyPort > 0 {
+		transport.Proxy = nil
+		client := socks.NewClient(N.SystemDialer, M.ParseSocksaddrHostPort("127.0.0.1", uint16(route.ProxyPort)), socks.Version5, "", "")
+		dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			return client.DialContext(ctx, network, M.ParseSocksaddr(address))
+		}
+	}
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+		lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		}
+	}
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		if p.source != nil && strings.EqualFold(host, p.source.Hostname()) && port == effectivePort(p.source) {
+			return dial(ctx, network, address)
+		}
+		var targets []netip.Addr
+		if addr, parseErr := netip.ParseAddr(host); parseErr == nil {
+			targets = []netip.Addr{addr}
+		} else if lookup != nil {
+			targets, err = lookup(ctx, host)
 			if err != nil {
 				return nil, err
 			}
-			if p.source == nil || !strings.EqualFold(host, p.source.Hostname()) {
-				// Check the address Go actually selected, including after a DNS refresh.
-				d.ControlContext = func(_ context.Context, _, addr string, _ syscall.RawConn) error {
-					ap, err := netip.ParseAddrPort(addr)
-					if err != nil || !publicProviderIP(ap.Addr()) {
-						return errors.New("provider address is not public")
-					}
-					return nil
-				}
-			}
-			return d.DialContext(ctx, network, address)
 		}
+		err = errors.New("provider has no public destination")
+		for _, ip := range targets {
+			if !publicProviderIP(ip) {
+				continue
+			}
+			var conn net.Conn
+			conn, err = dial(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+			if err == nil || ctx.Err() != nil {
+				return conn, err
+			}
+		}
+		return nil, err
 	}
 	return &http.Client{Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		first := via[0].URL
-		if len(via) > 3 || !p.allows(req.URL) || req.URL.Scheme != first.Scheme || !strings.EqualFold(req.URL.Host, first.Host) {
+		if len(via) > 3 || !p.allows(req.URL) || !sameOrigin(req.URL, first) {
 			return http.ErrUseLastResponse
 		}
 		req.Header.Del("Referer")

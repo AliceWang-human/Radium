@@ -380,3 +380,35 @@ func TestMacVerifyIgnoresDisconnectedServiceOnly(t *testing.T) {
 		t.Fatal("missed conflicting primary service")
 	}
 }
+
+func TestMacRetireRemovedServiceOnlyWhenBothStoresAgree(t *testing.T) {
+	f := newVerificationFixture(t, 0)
+	delete(f.disk, "wifi")
+	if f.verifyTarget(f.before, 17891, false) {
+		t.Fatal("Setup still present")
+	}
+	delete(f.store, serviceProxiesKey("wifi"))
+	if !f.verifyTarget(f.before, 17891, false) || f.verifyTarget(f.before, 17891, true) {
+		t.Fatal("deleted service not retired")
+	}
+	f.store[globalProxiesKey] = verificationEndpoints(17891)
+	if f.verifyTarget(f.before, 17891, false) {
+		t.Fatal("global still references listener")
+	}
+}
+func TestMacRetireConfirmedPACWithoutAllowingNewWrites(t *testing.T) {
+	f := newVerificationFixture(t, 0)
+	f.disk["wifi"]["ProxyAutoConfigEnable"] = true
+	if f.verifyTarget(f.before, 17891, false) {
+		t.Fatal("unconfirmed PAC")
+	}
+	f.store[serviceProxiesKey("wifi")] = verificationDict{"ProxyAutoConfigEnable": true}
+	f.store[globalProxiesKey] = verificationDict{"ProxyAutoConfigEnable": true}
+	if !f.verifyTarget(f.before, 17891, false) || f.canActivate("wifi") {
+		t.Fatal("confirmed PAC was overwritten or blocked release")
+	}
+	f.store[globalProxiesKey].(verificationDict)["__SCOPED__"] = verificationDict{"en0": verificationEndpoints(17891)}
+	if f.verifyTarget(f.before, 17891, false) {
+		t.Fatal("scoped listener still in use")
+	}
+}

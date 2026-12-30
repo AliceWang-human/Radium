@@ -150,7 +150,7 @@ footer a{margin-right:16px}
 <h1>Radium</h1>
 <strong>让网站和应用<br>各走合适的线路。</strong>
 <p>视频直连，Git 走代理，访达照常访问家里的 NAS。把这些选择存成一套路由方案，切换节点时仍能沿用。</p>
-<a class="pill" href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.6/Radium-v1.0.6-macos-arm64.dmg">下载 Mac 版　↓</a><span class="meta">v1.0.6 正式版　·　已在 macOS 14 验证</span><p class="meta">本地签名，未经 Apple 公证。请自备节点或订阅。</p></div>
+<a class="pill" href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.7/Radium-v1.0.7-macos-arm64.dmg">下载 Mac 版　↓</a><span class="meta">v1.0.7 正式版　·　已在 macOS 14 验证</span><p class="meta">本地签名，未经 Apple 公证。请自备节点或订阅。</p></div>
 <figure><img class="shot" id="gallery" src="images/dashboard-zh.png" alt="Radium 的仪表盘与实时速率">
 <div class="bar" data-for="gallery" aria-label="切换界面截图">
 <button aria-pressed="true" data-src="dashboard-zh">仪表盘</button><button data-src="tools-zh">工具</button><button data-src="groups-zh">策略组</button><button data-src="servers-zh">节点列表</button><button data-src="routing">路由</button><button data-src="dashboard-en">出口详情</button><button data-src="dev">开发工具</button></div>
@@ -175,39 +175,39 @@ footer a{margin-right:16px}
 <figure><img class="shot" id="sharing" src="images/qr.png" alt="逐个扫码"><div class="bar" data-for="sharing"><button data-src="share">选择范围</button><button data-src="qr" aria-pressed="true">逐个扫码</button><button data-src="profiles">订阅配置</button></div></figure>
 </section>
 <section class="row" id="updates"><div>
-<small>03　/　软件更新</small><h2>Radium v1.0.6 正式版</h2>
+<small>03　/　软件更新</small><h2>Radium v1.0.7 正式版</h2>
 
 <p>关机前要停用代理，请在菜单栏选择「完全退出并断开代理」。只关闭窗口时，代理仍会运行。</p>
 <p>首次安装时，打开 DMG，把 Radium 拖入「应用程序」。</p>
-<p>使用 v1.0.5 时，可在「软件更新」检查并下载更新。看到「更新已验证」后，点「更新并重启」并确认。应用会自动断开并恢复网络，再安装和重启。新版打开后请按需连接。</p>
+<p>使用 v1.0.6 时，可在「软件更新」检查并下载更新。看到「更新已验证」后，点「更新并重启」并确认。应用会自动断开并恢复网络，再安装和重启。新版打开后请按需连接。</p>
 <p>未连接时启动或断开后，Radium 会向 IPQuery 查询一次直连 IP 与组织。服务会看到直连 IP，可在设置中关闭自动查询。</p>
-<p><a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.6">完整更新日志</a></p>
+<p><a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.7">完整更新日志</a></p>
 </div>
 <figure class="notes">
 <div id="mark" aria-hidden="true"><span class="radium-icon-wrapper"><span class="radium-halo"></span><span class="radium-logo"><img class="radium-artwork" src="images/Radium_512x512.png" alt=""><span class="radium-ink"><span class="radium-wave"></span></span></span></span></div>
 <div class="bar" aria-label="更新日志语言" role="group"><button data-lang="zh-CN" aria-pressed="true">简体中文</button><button data-lang="zh-TW" aria-pressed="false">繁體中文</button><button data-lang="en" aria-pressed="false">English</button></div>
 <div aria-live="polite">
 <div data-notes="zh-CN" lang="zh-CN"><ul>
-<li><strong>退出与重启</strong>　修复了退出后系统代理可能残留、下次连接提示「网络设置尚未恢复」的问题。选择「完全退出并断开代理」时，Radium 会先恢复原有网络设置，再退出。</li>
-<li><strong>路由与分流</strong>　端口范围现在会按原样生效。切换到全局或直连时，本地路由覆写不再改变所选模式。可以交换规则顺序、撤销调整，用「路由解释」对照预期路径和实际连接。</li>
-<li><strong>软件更新</strong>　从本版起，下载中断后可以重新打开 Radium，检查更新并续传同一份安装包。安装前自动恢复网络，新版启动失败时尝试恢复旧应用。</li>
+<li><strong>退出与重连</strong>　修复了 Mac 重启后，旧的后台记录可能阻止 Radium 连接或退出的问题。改进了系统代理和 TUN 异常中断后的网络恢复。</li>
+<li><strong>路由与分流</strong>　修正了 Hosts 映射和拦截规则的匹配顺序。GEOIP 的 private 和 lan 规则现在按私网 IP 匹配，订阅导入和本地覆写的结果保持一致。</li>
+<li><strong>软件更新</strong>　从本版起，暂时的下载错误会保留可用进度。完整下载后即使退出应用，再次检查更新时也能重新校验并使用同一安装包。改进了新版启动失败时的回退。</li>
 </ul></div>
 <div data-notes="zh-TW" lang="zh-TW" hidden><ul>
-<li><strong>結束程式與重新啟動</strong>　修正結束程式後可能殘留系統代理設定，導致下次連線時顯示「網路設定尚未復原」的問題。選擇「完全退出並中斷代理」時，Radium 會先還原原有網路設定，再結束程式。</li>
-<li><strong>路由與分流</strong>　連接埠範圍現在會依照設定生效。切換至全域或直連時，本機路由覆寫不再改變所選模式。可以交換規則順序、復原調整，並透過「路由解釋」比對預期路徑和實際連線。</li>
-<li><strong>軟體更新</strong>　從本版起，下載中斷後可以重新開啟 Radium，檢查更新後續傳同一個安裝檔。安裝前會自動還原網路設定，新版啟動失敗時嘗試還原舊版應用程式。</li>
+<li><strong>結束程式與重新連線</strong>　修正 Mac 重新開機後，舊的背景程序記錄可能讓 Radium 無法連線或結束的問題。改善系統代理和 TUN 意外中斷後的網路還原。</li>
+<li><strong>路由與分流</strong>　修正 Hosts 對應與封鎖規則的比對順序。GEOIP 的 private 和 lan 規則現在依私有 IP 位址比對，匯入訂閱和本機覆寫的結果一致。</li>
+<li><strong>軟體更新</strong>　從本版起，暫時的下載錯誤會保留可用進度。完整下載後即使結束程式，再次檢查更新時仍能重新驗證並使用同一個安裝檔。改善新版啟動失敗時還原舊版的流程。</li>
 </ul></div>
 <div data-notes="en" lang="en" hidden><ul>
-<li><strong>Quitting and shutting down</strong>　Fixed an issue that could leave macOS pointing to a stopped proxy and prevent Radium from reconnecting. Choose Quit and Disconnect to restore your previous network settings before the app exits.</li>
-<li><strong>Routing</strong>　Port ranges now take effect as entered. Local routing overrides no longer redirect traffic in Global or Direct mode. Swap two rules, undo the change, or use Explain route to compare the expected path with live connections.</li>
-<li><strong>Software updates</strong>　Starting with this release, reopen Radium and check for updates to resume an interrupted download of the same installer. Radium restores network settings before installation and attempts to restore the previous app if the new one fails to start.</li>
+<li><strong>Quitting and reconnecting</strong>　Fixed an issue where an outdated background session record could prevent Radium from connecting or quitting after a Mac restart. Improved network recovery after an unexpected interruption in System Proxy or TUN mode.</li>
+<li><strong>Routing</strong>　Corrected the order of Hosts mappings and block rules. The private and lan GEOIP rules now match private IP addresses consistently in imported subscriptions and local overrides.</li>
+<li><strong>Software updates</strong>　Starting with this release, temporary download errors preserve usable progress. If you quit after a download finishes, Radium can verify and reuse the same installer the next time you check for updates. Recovery is more reliable if the new app fails to start.</li>
 </ul></div>
-</div><figcaption>v1.0.6 更新摘要 · 点击切换语言</figcaption>
+</div><figcaption>v1.0.7 更新摘要 · 点击切换语言</figcaption>
 </figure></section>
 <section id="about"><small>04　/　项目与许可</small>
 <h2>为 Apple 芯片 Mac 开发。</h2>
 <p>Radium 用 Rust 和 Tauri 管理桌面与后台，React 界面运行在系统 WebKit 上，Go 核心使用 sing-box 处理网络连接。项目在 Barium 和 HacBox 的基础上独立维护。感谢上游作者与贡献者。</p>
-<p class="note"><a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.6">v1.0.6 正式版</a> 为本地签名，未经 Apple 公证。使用时需自备节点或订阅。检查更新会访问 GitHub，可在设置中关闭自动检查。</p>
+<p class="note"><a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.7">v1.0.7 正式版</a> 为本地签名，未经 Apple 公证。使用时需自备节点或订阅。检查更新会访问 GitHub，可在设置中关闭自动检查。</p>
 </section>
 <footer><div>Radium　·　项目采用 GPL-3.0-or-later。图标来源另列，品牌权利保留。</div><div>
 <a href="https://github.com/AliceWang-human/Radium/blob/main/LICENSE">许可证</a><a href="https://github.com/AliceWang-human/Radium/blob/main/NOTICE">上游声明</a><a href="https://github.com/AliceWang-human/Radium/blob/main/rust-desktop/icons/SOURCE.md">图稿</a><a href="https://github.com/AliceWang-human/Radium/blob/main/THIRD_PARTY_NOTICES.txt">第三方许可</a></div></footer>

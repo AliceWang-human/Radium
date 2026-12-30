@@ -3,11 +3,13 @@ package subscription
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"strconv"
@@ -157,5 +159,48 @@ func TestProviderDoesNotFallBackToDirect(t *testing.T) {
 		if len(bundle.ProviderFetchFailures) != 1 || hits.Load() != 0 {
 			t.Fatal("unauthorized direct contact")
 		}
+	}
+}
+
+func TestProviderOriginAndRemoteResolution(t *testing.T) {
+	parent, _ := url.Parse("https://feed.example/list")
+	u, _ := url.Parse("https://FEED.example:443/list")
+	if !sameOrigin(parent, u) {
+		t.Fatal("effective ports differ")
+	}
+	for _, text := range []string{"http://feed.example:443/", "https://feed.example:8443/", "https://other.example/"} {
+		test, _ := url.Parse(text)
+		if sameOrigin(parent, test) {
+			t.Fatal("unexpected origin", text)
+		}
+	}
+	local, _ := url.Parse("http://127.0.0.1:2020/")
+	other, _ := url.Parse("http://127.0.0.1:2021/")
+	if (providerPolicy{local}).allows(other) {
+		t.Fatal("different port was trusted")
+	}
+	var dialed []string
+	route := Route{
+		LookupProvider: func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("192.168.1.1"), netip.MustParseAddr("192.0.2.10")}, nil
+		},
+		DialProxy: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialed = append(dialed, addr)
+			return nil, errors.New("mock dial")
+		},
+	}
+	p := providerPolicy{parent}
+	tr := p.client(route).Transport.(*http.Transport)
+	for _, name := range []string{"feed.example:443", "other.example:443", "feed.example:8443"} {
+		_, _ = tr.DialContext(t.Context(), "tcp", name)
+	}
+	if !reflect.DeepEqual(dialed, []string{"feed.example:443", "192.0.2.10:443", "192.0.2.10:8443"}) {
+		t.Fatal(dialed)
+	}
+	route.LookupProvider = nil
+	tr = p.client(route).Transport.(*http.Transport)
+	_, _ = tr.DialContext(t.Context(), "tcp", "other.example:443")
+	if len(dialed) != 3 {
+		t.Fatal("fell back after missing proxy resolver")
 	}
 }

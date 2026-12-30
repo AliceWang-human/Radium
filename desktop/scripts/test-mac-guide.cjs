@@ -27,6 +27,7 @@ function screen(file, name, { mac = true, release = false, isRadium = false, lan
   const portals = []
   const writes = []
   const navigator = { language: locale }
+  const localeModule = require("./test-support/locale.cjs")(navigator)
   const state = {
     settings: { language, mixedPort: 19001, bypassLan: true, tailscale: { acceptRoutes: true } },
     status: { state: 'RUNNING', mixedPort: 18000, activeProfileName: 'Fixture profile' },
@@ -56,7 +57,8 @@ function screen(file, name, { mac = true, release = false, isRadium = false, lan
   const mocks = {
     react, 'react/jsx-runtime': { jsx, jsxs: jsx },
     'react-dom': { createPortal: props => { portals.push(props) } },
-    '@/i18n/strings': load('i18n/strings.ts', { navigator }),
+    '@/i18n/locale': localeModule,
+    '@/i18n/strings': load('i18n/strings.ts', { navigator, require: () => localeModule }),
     '@/store/useAppStore': { useAppStore },
     '@/utils/identity': { isMacDesktop: mac, isMacLab: mac && !release, isRadium,
       macEdition: release ? 'release' : mac ? 'lab' : undefined,

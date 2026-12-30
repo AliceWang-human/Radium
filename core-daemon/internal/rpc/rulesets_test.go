@@ -20,7 +20,7 @@ import (
 const sampleRuleDocument = `{"version":2,"rules":[{"domain_suffix":["example.test"]}]}`
 
 func TestReviewSlowRuleDownloadDoesNotBlockCommittedCatalog(t *testing.T) {
-	for _, change := range []string{"save", "edit", "file", "cancel"} {
+	for _, change := range []string{"save", "theme", "source", "edit", "file", "cancel"} {
 		t.Run(change, func(t *testing.T) {
 			s := newTestRPCServer(t)
 			started, release := make(chan struct{}), make(chan struct{})
@@ -65,6 +65,17 @@ func TestReviewSlowRuleDownloadDoesNotBlockCommittedCatalog(t *testing.T) {
 			case <-time.After(1500 * time.Millisecond):
 				t.Fatal("slow fetch blocked list")
 			}
+			if change == "theme" || change == "source" {
+				if _, err := s.store.UpdateSettings(func(st *model.AppSettings) {
+					if change == "theme" {
+						st.ThemeMode = "DARK"
+					} else {
+						st.RuleSetSource = "GITHUB_FIRST"
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			switch change {
 			case "edit":
 				e.Name = "Edited"
@@ -83,7 +94,14 @@ func TestReviewSlowRuleDownloadDoesNotBlockCommittedCatalog(t *testing.T) {
 			now := s.store.CustomRuleSets()[0]
 			b := s.rules.BackupLocalFiles(e.Tag)
 			switch change {
-			case "save":
+			case "source":
+				if !errors.Is(err, store.ErrStagedRevisionConflict) || b.HasJson {
+					t.Fatal("source changed", err)
+				}
+			case "save", "theme":
+				if change == "theme" && s.store.Settings().ThemeMode != "DARK" {
+					t.Fatal("lost unrelated edit")
+				}
 				if err != nil || now.Name != "Download" || string(b.JsonData) != sampleRuleDocument {
 					t.Fatal(err, now.Name)
 				}

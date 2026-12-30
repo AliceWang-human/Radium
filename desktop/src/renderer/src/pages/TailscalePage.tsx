@@ -759,7 +759,7 @@ export const TailscalePage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
                   <p className="text-[11.5px] pl-1 mt-1" style={{ color: 'var(--hb-text-muted)' }}>
                     {strings.tailscaleAuthKeyHint}
                     {savedKey && (
-                      <button type="button" className="ml-2" style={{ color: 'var(--hb-accent)' }}
+                      <button type="button" className="ml-2" style={{ color: 'var(--hb-primary)' }}
                         onClick={() => { setAuthKey(''); setShowAuthKey(false); setClearKey(v => !v) }}>
                         {clearKey ? t('撤销清除', '復原清除', 'Undo removal') : t('保存时清除密钥', '儲存時清除金鑰', 'Remove key on save')}
                       </button>

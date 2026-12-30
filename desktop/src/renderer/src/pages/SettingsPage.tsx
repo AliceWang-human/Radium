@@ -778,9 +778,9 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
                 onChange={(v) => void updateSettings({ campusBootstrapEnabled: v }, true)}
               />
               <p className="pl-[52px] pr-4 pb-3 text-[12px] leading-normal" style={{ color: 'var(--hb-text-muted)' }}>
-                {t('默认加密 DNS 失败时，仅通过明文 UDP 向 119.29.29.29 查询代理节点域名。沿途网络可看到节点域名。普通网站不使用此备用解析。',
-                  '預設加密 DNS 失敗時，僅透過明文 UDP 向 119.29.29.29 查詢代理節點網域名稱。沿途網路可看到節點網域名稱。一般網站不使用此備用解析。',
-                  'If default encrypted DNS fails, only proxy node names are sent to 119.29.29.29 over unencrypted UDP. Networks on the path can see these names. Websites do not use this fallback.')}
+                {t('仅对使用默认 DNS 的代理节点生效。直连模式、自定义 DNS 或 Hosts 覆写时不启用。默认加密 DNS 失败时，仅通过明文 UDP 向 119.29.29.29 查询代理节点域名。沿途网络可看到节点域名。普通网站不使用此备用解析。',
+                  '僅對使用預設 DNS 的代理節點生效。直連模式、自訂 DNS 或 Hosts 覆寫時不啟用。預設加密 DNS 失敗時，僅透過明文 UDP 向 119.29.29.29 查詢代理節點網域名稱。沿途網路可看到節點網域名稱。一般網站不使用此備用解析。',
+                  'Only for proxy nodes using default DNS. Direct mode, custom DNS or Hosts overrides disable this fallback. If default encrypted DNS fails, only proxy node names are sent to 119.29.29.29 over unencrypted UDP. Networks on the path can see these names. Websites do not use this fallback.')}
               </p>
               <p className="pl-[52px] pr-4 pb-3 text-[12px] leading-normal" style={{ color: 'var(--hb-text-muted)' }}>
                 {t('IPv6 设为「启用」时，启动代理可能会向三个公共 IP 探测 TCP 443 端口。若 IPv6 不通而 IPv4 可用，直连将暂用 IPv4。',

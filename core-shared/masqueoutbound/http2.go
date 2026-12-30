@@ -36,15 +36,7 @@ func (h *Outbound) dialHTTP2(ctx context.Context) (*masqueTunnel, error) {
 		_ = conn.Close()
 		return nil, err
 	}
-	if !stop() || ctx.Err() != nil {
-		ch.close()
-		return nil, ctx.Err()
-	}
-	tunnel, err := h.openIPStack(ch)
-	if err != nil {
-		ch.close()
-	}
-	return tunnel, err
+	return h.adopt(ctx, stop, ch)
 }
 
 func (h *Outbound) openHTTP2(ctx context.Context, stream *tls.Conn) (capsuleChannel, error) {

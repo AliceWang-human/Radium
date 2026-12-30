@@ -19,6 +19,7 @@ function load(file, mocks, window) {
   const context = {
     exports: {}, window, navigator: { language: 'zh-Hant-TW' },
     require(id) {
+      if (id === "@/i18n/locale") return require("./test-support/locale.cjs")(context.navigator)
       if (id in mocks) return mocks[id]
       if (id.startsWith('@/pages/')) return {}
       throw new Error('Unmocked module ' + id)

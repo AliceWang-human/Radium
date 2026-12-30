@@ -14,6 +14,10 @@ impl State {
         if self.closed.swap(true, Ordering::AcqRel) {
             return;
         }
+        if let Some(writer) = &self.wake_writer {
+            // A full queue already wakes the writer. It rechecks closed before writing.
+            let _ = writer.try_send(Vec::new());
+        }
         let event = {
             let mut emit = self.disconnect.lock().unwrap();
             if lost && self.draining.load(Ordering::Acquire) {
@@ -62,21 +66,16 @@ impl State {
     }
 
     pub(super) fn write_loop(&self, mut input: impl Write, rx: mpsc::Receiver<Vec<u8>>) {
-        while !self.closed.load(Ordering::Acquire) {
-            match rx.recv_timeout(Duration::from_millis(25)) {
-                Ok(bytes) => {
-                    if input.write_all(&bytes).is_err() {
-                        self.transport_lost();
-                        return;
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    self.transport_lost();
-                    return;
-                }
+        while let Ok(bytes) = rx.recv() {
+            if self.closed.load(Ordering::Acquire) {
+                return;
+            }
+            if input.write_all(&bytes).is_err() {
+                self.transport_lost();
+                return;
             }
         }
+        self.transport_lost();
     }
 }
 
@@ -84,6 +83,25 @@ impl State {
 mod tests {
     use super::*;
     use std::io;
+    #[test]
+    fn closing_wakes_an_idle_writer_even_with_clients_alive() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let state = Arc::new(State {
+            wake_writer: Some(tx.clone()),
+            ..Default::default()
+        });
+        let writer = state.clone();
+        let (done, wait) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            writer.write_loop(io::sink(), rx);
+            done.send(()).unwrap();
+        });
+        state.close();
+        wait.recv_timeout(Duration::from_secs(2)).unwrap();
+        handle.join().unwrap();
+        assert!(tx.try_send(vec![1]).is_err());
+    }
+
     struct Broken;
     impl Write for Broken {
         fn write(&mut self, _: &[u8]) -> io::Result<usize> {

@@ -132,11 +132,12 @@ func fileVersion(b engine.RuleSetFileBackup) ruleFileVersion {
 }
 
 type rulePlan struct {
-	revision, generation uint64
-	previous, desired    []model.RuleSetEntry
-	versions             map[string]ruleFileVersion
-	changed              []string
-	remove               string
+	generation        uint64
+	source            string
+	previous, desired []model.RuleSetEntry
+	versions          map[string]ruleFileVersion
+	changed           []string
+	remove            string
 }
 
 func indexOfRule(entries []model.RuleSetEntry, tag string) int {
@@ -157,9 +158,9 @@ func (p *rulePlan) set(entry model.RuleSetEntry) {
 func (s *Server) beginRulePlan() (rulePlan, string, int) {
 	s.ruleSetMu.Lock()
 	defer s.ruleSetMu.Unlock()
-	p := rulePlan{revision: s.store.ConfigRevision(), generation: s.ruleSetGeneration, previous: s.store.CustomRuleSets(), versions: map[string]ruleFileVersion{}}
-	p.desired = slices.Clone(p.previous)
 	settings := s.store.Settings()
+	p := rulePlan{source: settings.RuleSetSource, generation: s.ruleSetGeneration, previous: s.store.CustomRuleSets(), versions: map[string]ruleFileVersion{}}
+	p.desired = slices.Clone(p.previous)
 	proxyPort := 0
 	if s.engine.IsRunning() && !strings.EqualFold(settings.OutboundMode, "DIRECT") {
 		proxyPort = settings.MixedPort
@@ -283,12 +284,16 @@ func (s *Server) publishRules(ctx context.Context, p rulePlan, stage *engine.Rul
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Re-read dependencies under the publication lock. Changes to unrelated
+	// settings during a download do not invalidate the staged data. The
+	// final CAS still rejects a concurrent edit after this check.
+	revision := s.store.ConfigRevision()
 	if p.remove != "" {
 		if refs := s.findRulesReferencingRuleSet(p.remove); len(refs) > 0 {
 			return fmt.Errorf("rule-set %q is still referenced by routing rules: %s", p.remove, strings.Join(refs, ", "))
 		}
 	}
-	if s.ruleSetGeneration != p.generation || s.store.ConfigRevision() != p.revision || !slices.Equal(p.previous, s.store.CustomRuleSets()) {
+	if s.ruleSetGeneration != p.generation || (p.remove == "" && p.source != s.store.Settings().RuleSetSource) || !slices.Equal(p.previous, s.store.CustomRuleSets()) {
 		return ruleConflict()
 	}
 	backups := make([]engine.RuleSetFileBackup, 0, len(p.changed))
@@ -341,7 +346,7 @@ func (s *Server) publishRules(ctx context.Context, p rulePlan, stage *engine.Rul
 			return errors.Join(err, rollback())
 		}
 	}
-	if err := s.store.ReplaceCustomRuleSets(p.desired, &p.revision); err != nil {
+	if err := s.store.ReplaceCustomRuleSets(p.desired, &revision); err != nil {
 		return errors.Join(err, rollback())
 	}
 	catalogChanged = !slices.Equal(p.desired, p.previous)

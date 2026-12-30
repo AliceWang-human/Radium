@@ -45,6 +45,7 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
   const davPasswordSet = useAppStore(s => s.webdavPasswordSet)
   const stopped = useAppStore(s => !s.coreDisconnected && s.status?.state === 'STOPPED' && !s.status.proxyRecoveryPending)
   const offline = useAppStore(s => s.coreDisconnected)
+  const running = useAppStore(s => s.status?.state === 'RUNNING' && !s.macNetworkAction && !s.status.proxyRecoveryPending)
   const epoch = useAppStore(s => s.connectionEpoch)
   const updateSettings = useAppStore((s) => s.updateSettings)
   const applySnapshot = useAppStore((s) => s.applySnapshot)
@@ -106,7 +107,9 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
   const encrypted = isMacDesktop ? encryptionSet : Boolean(settings.syncEncryptionPassword?.trim())
   const canSync = webdavReady && !(isMacDesktop && offline)
   const canPush = canSync && (!isMacDesktop || encrypted)
-  const canRestore = canSync && (!isMacDesktop || stopped)
+  const canPrepare = canSync && (!isMacDesktop || stopped || (running && encrypted))
+  const stopToApply = isMacDesktop && !!remoteMeta?.prepared && running
+  const canRestore = canSync && (!isMacDesktop || (!!remoteMeta?.token && (stopped || stopToApply)))
   const stopHint = t('请先手动停止代理，再从云端恢复。', '請先手動停止代理，再從雲端還原。',
     'Stop the proxy manually before restoring from the cloud.')
   const contentInfo = content === 'subscriptions'
@@ -149,6 +152,7 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
       setPushPreview(null)
       return toast(t('云端已写入，本机记录待核对。再次点上传会先读取云端并核对。','雲端已寫入，本機記錄待核對。再次點上傳會先讀取雲端並核對。','Cloud copy saved. Choose Upload again to verify the remote copy and reconcile the local record.'),'error')
     }
+    if (message.includes('sync_encryption_required')) return toast(t('已启用加密，无法从明文云备份恢复。请核对备份文件。','已啟用加密，無法從明文雲端備份還原。請核對備份檔案。','Encryption is enabled. Select an encrypted cloud backup.'), 'error')
     if (message.includes('sync_content_conflict')) return toast(t('缺少所选内容、存在同名依赖或跨组引用。请检查分组后重试，或选择完整备份。','缺少所選內容、存在同名依賴或跨群組參照。請檢查群組，或選擇完整備份。','No matching data or ambiguous group dependencies. Review groups or choose a full backup.'), 'error')
     if (message.includes('sync_no_etag')) return toast(t('服务器未提供可靠版本标识，请更换云端文件名另存。', '伺服器未提供可靠版本識別，請更換雲端檔名另存。', 'No strong version tag. Save under a new backup filename.'), 'error')
     if (message.includes('sync_remote_conflict') || message.includes('backup_stale')) {
@@ -219,11 +223,17 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
   }
 
   const handleInspect = async (restore = false) => {
-    if (!canSync || (restore && isMacDesktop && !restoreIdle()) || !begin('inspect')) return
+    if (!canSync || (restore && !canPrepare) || !begin('inspect')) return
     try {
       await ensureWebDavSaved()
-      const meta = await window.hacbox.rpc<CloudRemoteMeta>('sync/inspect', content ? { content } : undefined)
+      const meta = await window.hacbox.rpc<CloudRemoteMeta>('sync/inspect',
+        restore && isMacDesktop && running ? { content, prepare: true } : content ? { content } : undefined)
       if (!sameTarget()) return
+      if (meta.conflicts?.length) {
+        setRemoteMeta(meta)
+        setConfirmPullOpen(true)
+        return
+      }
       if (restore && isMacDesktop && meta.exists && !meta.token) throw new Error('backup_stale')
       setRemoteMeta(restore ? meta : { ...meta, token: undefined })
       if (restore && meta.exists) {
@@ -289,10 +299,15 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
   }
 
   const handleConfirmPull = async () => {
-    if (!confirmPullOpen || !canRestore || !sameTarget() ||
-        (isMacDesktop && (!remoteMeta?.token || !restoreIdle())) || !begin('pull')) return
-    closePull()
+    if (!confirmPullOpen || !canRestore || !sameTarget() || !begin('pull')) return
     try {
+      if (stopToApply) {
+        const current = useAppStore.getState()
+        if (current.status?.state !== 'RUNNING' || current.macNetworkAction) return
+        await current.toggleCore(current)
+      }
+      if (!sameTarget() || (isMacDesktop && !restoreIdle())) return
+      closePull()
       const res = await window.hacbox.rpc<{
         ok: boolean
         groupCount: number
@@ -392,7 +407,7 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
                 'A local key encrypts your nodes, WebDAV password and sync password. Only migration of old data needs the login keychain. Keep the app data folder private. Anyone with both files can decrypt your data.')}</p>
               {!encrypted && <p>{t('上传前请先设置同步加密口令。', '上傳前請先設定同步加密密碼。',
                 'Set a sync encryption password before uploading.')}</p>}
-              {!stopped && <p>{stopHint}</p>}
+              {!stopped && !canPrepare && <p>{stopHint}</p>}
             </div>
           )}
           {isRadium && <div className="space-y-2">
@@ -419,7 +434,7 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
               size="md"
               variant="secondary"
               glyph="Download"
-              disabled={!canRestore || busy !== null}
+              disabled={!canPrepare || busy !== null}
               onClick={() => void handleInspect(true)}
             >
               {busy === 'pull' ? (isEn ? 'Restoring…' : '恢复中…') : isEn ? 'Restore' : '从云端恢复'}
@@ -511,11 +526,12 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
           </p>
           {isMacDesktop && (
             <p className="text-[13px]">
-              {stopped ? t('本机端口、系统代理、TUN 开关、启动和同步设置会保留。', '本機連接埠、系統代理、TUN 開關、啟動和同步設定會保留。',
+              {stopToApply ? t('已下载并校验加密快照。确认后将停止代理并恢复这份快照。','已下載並驗證加密快照。確認後將停止代理並還原這份快照。','The encrypted snapshot is ready. Confirm to stop the proxy and apply this copy.')
+                : stopped ? t('本机端口、系统代理、TUN 开关、启动和同步设置会保留。', '本機連接埠、系統代理、TUN 開關、啟動和同步設定會保留。',
                 'This Mac keeps its ports, system proxy and TUN switches, startup and sync settings.') : stopHint}
             </p>
           )}
-          {remoteMeta?.exists && (
+          {remoteMeta?.exists && !remoteMeta.conflicts?.length && (
             <div className="text-[12px] hb-mono" style={{ color: 'var(--hb-text-muted)' }}>
               {isMacDesktop ? (remoteMeta.encrypted ? t('已加密', '已加密', 'Encrypted') : t('明文', '明文', 'Unencrypted'))
                 : remoteMeta.deviceName || remoteMeta.platform} ({remoteMeta.groupCount}{' '}
@@ -523,6 +539,19 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
               {remoteMeta.ruleCount} {t('规则', '規則', 'rules')})
             </div>
           )}
+          {!!remoteMeta?.conflicts?.length && (
+            <div className="text-xs max-h-32 overflow-auto space-y-1 break-words" role="alert">
+              <p>{t('下列引用将失效，请先重新绑定。原配置已保留。','下列參照將失效，請先重新綁定。原設定已保留。','Rebind these references before restoring. Local settings are unchanged.')}</p>
+              {remoteMeta.conflicts.join(' · ')}
+            </div>
+          )}
+          <div className="text-xs max-h-32 overflow-auto space-y-1 break-words empty:hidden">
+            {([
+              [remoteMeta?.localRules, t('将替换本地规则','將取代本機規則','Local rules to replace')],
+              [remoteMeta?.localPolicies, t('将替换策略组','將取代策略群組','Policy groups to replace')],
+              [remoteMeta?.localRoutes, t('将替换路由配置','將取代路由設定','Routing profiles to replace')]
+            ] as const).map(([items,label]) => items?.length ? <p key={label}>{label} ({items.length}) · {items.join('、')}</p> : null)}
+          </div>
           {remoteMeta?.ruleSetChanges && (
             <div className="text-xs max-h-32 overflow-auto space-y-1 break-words">
               {([
@@ -545,8 +574,8 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
             <PrismPillButton size="sm" variant="ghost" onClick={closePull}>
               {strings.cancel}
             </PrismPillButton>
-            <PrismPillButton size="sm" variant="primary" disabled={!canRestore || missingRuleFiles(remoteMeta?.ruleDependencies)} onClick={() => void handleConfirmPull()}>
-              {isEn ? 'Restore' : '确认恢复'}
+            <PrismPillButton size="sm" variant="primary" disabled={!!busy || !canRestore || !!remoteMeta?.conflicts?.length || missingRuleFiles(remoteMeta?.ruleDependencies)} onClick={() => void handleConfirmPull()}>
+              {stopToApply ? t('停止代理并恢复','停止代理並還原','Stop and restore') : isEn ? 'Restore' : '确认恢复'}
             </PrismPillButton>
           </div>
         </div>

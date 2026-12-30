@@ -18,9 +18,8 @@ func (s *Server) runUrlTestBatch(profileIDs []int64) (any, error) {
 	return s.prepareURLTest(context.Background(), urlTestRequest{ProfileIDs: profileIDs})()
 }
 
-// macOS ordinary node tests should measure the same isolated path whether
-// launched from the dashboard or from the list. Preserve live sessions for
-// stateful endpoints and chains which can require a fixed port or login.
+// Stateful endpoints and chains must keep their live session, even when
+// they are not the selected ordinary proxy.
 func preferLiveProbe(p model.ProxyProfile) bool {
 	if runtime.GOOS != "darwin" || p.Config.DetourRef != "" {
 		return true
@@ -46,6 +45,29 @@ func (s *Server) setProbeDelay(id int64, delay int, original model.AppSettings) 
 		}
 	}
 	s.engine.SetOutboundDelay(tag, delay)
+}
+
+func (s *Server) selectedProbe(ctx context.Context, p model.ProxyProfile, settings model.AppSettings, raw, tag string) (*engine.UrlTestBatchResult, bool) {
+	if preferLiveProbe(p) || settings.PolicyGroupsEnabled || settings.SelectedProfileId != p.ID ||
+		settings.OutboundMode == "DIRECT" || settings.UrlTestUrl == "" || !s.opMu.TryLock() {
+		return nil, false
+	}
+	built, gen := s.activeBuilt, s.runtimeGen
+	var measure func(context.Context, string) engine.UrlTestBatchResult
+	if s.state == model.StateRunning && s.activeProfileID == p.ID && built != nil && !built.MultiGroupMode &&
+		built.PrimaryTag == "proxy" && config.SameProbeOutbound(s.activeConfigJSON, raw, tag) {
+		measure = s.engine.SelectedProbe()
+	}
+	s.opMu.Unlock()
+	if measure == nil {
+		return nil, false
+	}
+	result := measure(ctx, settings.UrlTestUrl)
+	s.opMu.Lock()
+	current := gen == s.runtimeGen && built == s.activeBuilt && s.state == model.StateRunning
+	s.opMu.Unlock()
+	result.Tag = tag
+	return &result, current
 }
 
 func (s *Server) runUrlTestBatchWithContext(probeCtx context.Context, req urlTestRequest) (any, error) {
@@ -107,7 +129,12 @@ func (s *Server) runUrlTestBatchWithContext(probeCtx context.Context, req urlTes
 		}
 	}
 
-	profiles, groups := s.store.Profiles(), s.store.AllEffectivePolicyGroups()
+	// Ordinary transports compile from the requested targets alone.
+	var profiles []model.ProxyProfile
+	var groups []model.PolicyGroup
+	if config.ProbeNeedsTopology(targets) {
+		profiles, groups = s.store.Profiles(), s.store.AllEffectivePolicyGroups()
+	}
 	if err := probeCtx.Err(); err != nil {
 		return nil, err
 	}
@@ -177,7 +204,19 @@ func (s *Server) runUrlTestBatchWithContext(probeCtx context.Context, req urlTes
 			}
 			return s.engine.UrlTestBatch(ctx, raw, part, settings.UrlTestUrl, settings.UrlTestConcurrency, 5000, report)
 		}
-		err = runProbePartitions(ctx, tags, run, report)
+		reused := false
+		if len(targets) == 1 && len(tags) == 1 {
+			if measurement, current := s.selectedProbe(ctx, targets[0], settings, cfgJson, tags[0]); measurement != nil {
+				if !current {
+					return map[string]any{"superseded": true}, nil
+				}
+				reused = true
+				report(*measurement)
+			}
+		}
+		if !reused {
+			err = runProbePartitions(ctx, tags, run, report)
+		}
 	}
 	if probeCtx.Err() != nil {
 		return nil, probeCtx.Err()

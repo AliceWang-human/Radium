@@ -71,7 +71,7 @@ fn run() -> io::Result<()> {
 
 fn exchange(tx: &Transaction) -> io::Result<()> {
     #[cfg(feature = "qa-updater")]
-    if tx.receipt.new.version == "1.0.8" {
+    if option_env!("BARIUM_QA_FAIL_SWAP") == Some("1") {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     tx.exchange(false)

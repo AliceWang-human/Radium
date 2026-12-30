@@ -1,3 +1,4 @@
+import { resolvedLanguage } from '@/i18n/locale'
 import type { AppLanguage, SystemProxyCheck } from '@shared/types'
 
 export interface DesktopStrings {
@@ -2187,11 +2188,5 @@ export function systemProxyBadge(strings: DesktopStrings, waiting?: boolean, che
 }
 
 export function resolveStrings(lang: AppLanguage): DesktopStrings {
-  if (lang === 'EN') return EN
-  if (lang === 'ZH_TW') return ZH_TW
-  if (lang === 'ZH_CN') return ZH_CN
-  const nav = typeof navigator !== 'undefined' ? navigator.language.toLowerCase() : 'zh-cn'
-  if (nav.startsWith('zh-tw') || nav.startsWith('zh-hk')) return ZH_TW
-  if (nav.startsWith('zh')) return ZH_CN
-  return EN
+  return { EN, ZH_TW, ZH_CN }[resolvedLanguage(lang)]
 }

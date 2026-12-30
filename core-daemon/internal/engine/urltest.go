@@ -104,6 +104,28 @@ func (e *Engine) UrlTestBatch(
 	defer instance.Close()
 	startup := time.Since(start).Microseconds()
 
+	runProbeWorkers(batchCtx, instance, tags, testUrl, concurrency, timeoutMs, startup, onResult)
+	return nil
+}
+
+// Capture the exact instance while the caller still owns the selection.
+// A live measurement uses the same GETs, status checks and bounded retry as
+// an isolated one. It never opens a new core or changes the live route.
+func (e *Engine) SelectedProbe() func(context.Context, string) UrlTestBatchResult {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	inst := e.box
+	if inst == nil || e.macDirectLocked() || lookupDialer(inst, "proxy") == nil {
+		return nil
+	}
+	return func(ctx context.Context, link string) (result UrlTestBatchResult) {
+		runProbeWorkers(ctx, inst, []string{"proxy"}, link, 1, 5000, 0, func(r UrlTestBatchResult) { result = r })
+		result.Timing.Live = true
+		return
+	}
+}
+
+func runProbeWorkers(batchCtx context.Context, instance *box.Box, tags []string, testUrl string, concurrency, timeoutMs int, startup int64, onResult func(UrlTestBatchResult)) {
 	if concurrency > len(tags) {
 		concurrency = len(tags)
 	}
@@ -203,7 +225,6 @@ func (e *Engine) UrlTestBatch(
 			runPass(retryTags, len(retryTags), retryTimeout, false)
 		}
 	}
-	return nil
 }
 
 func measureHttpRttBounded(ctx context.Context, link string, detour N.Dialer, progress *probeTrace) (int32, error) {

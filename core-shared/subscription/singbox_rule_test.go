@@ -45,3 +45,21 @@ func TestSingBoxRoutePreservesListableConditions(t *testing.T) {
 		t.Fatalf("matcher or action changed: %+v", b.Rules)
 	}
 }
+
+func TestLogicalRoutePreservesDisjunctionOrRejectsIt(t *testing.T) {
+	const doc = `{"outbounds":[{"type":"socks","server":"192.0.2.20","server_port":1080,"tag":"A"}],"route":{"rules":[{"action":"sniff"},{"type":"logical","mode":"or","invert":true,"outbound":"A","rules":[{"domain":"a.example"},%s]}]}}`
+	b, err := ParseFullConfig(fmt.Sprintf(doc, `{"domain":["b.example","c.example"]}`))
+	if err != nil || len(b.Rules) != 1 || !b.Rules[0].Invert || b.Rules[0].Domains != "a.example,b.example,c.example" {
+		t.Fatal("OR changed", err)
+	}
+	for _, last := range []string{`{"domain":[] }`, `{"network":"tcp"}`, `{"domain":"b","invert":true}`, `{"domain":"b","action":"reject"}`, `{"domain":[null]}`} {
+		raw := fmt.Sprintf(doc, last)
+		if _, err := ParseFullConfig(raw); err == nil || !strings.Contains(err.Error(), "rule #2") {
+			t.Fatalf("lossy conversion accepted: %s", last)
+		}
+		nodes, err := ParseNodesConfig(raw)
+		if err != nil || len(nodes.Proxies) != 1 || len(nodes.Rules) != 0 || !strings.Contains(strings.Join(nodes.Warnings, " "), "第 2 项") {
+			t.Fatal("missing source index", err)
+		}
+	}
+}

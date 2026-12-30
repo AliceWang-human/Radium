@@ -87,6 +87,14 @@ func (s *Server) repairDanglingSelectorsForGroup(
 	if len(effectivePGs) == 0 {
 		return nil
 	}
+	// Reapply the previous intent on the temporary inputs only. The compiler
+	// then makes the same decision for a refresh and for a cold start.
+	for i := range effectivePGs {
+		pg := &effectivePGs[i]
+		if pg.Selected == "" {
+			pg.Selected = lostSelections[pg.Tag]
+		}
+	}
 	snap, err := config.CompilePolicyGroupTopology(
 		st.SelectedProfileId,
 		targetGroupID,
@@ -107,22 +115,7 @@ func (s *Server) repairDanglingSelectorsForGroup(
 	rules, defaultFinal := staged.EffectiveRoutingForGroup(targetGroupID, true, st.ActiveRoutingProfileID)
 	protected := computeProtectedPolicyGroups(primaryTag, snap.FinalOutbound, defaultFinal, effectivePGs, rules, groupTypes, groupMembers)
 
-	// Process the primary selector first (so any SelectedProfileId sync feeds child selectors),
-	// then repair any secondary/nested selectors that also point at a deleted/lost node.
-	ordered := make([]*model.PolicyGroup, 0, len(effectivePGs))
-	for i := range effectivePGs {
-		if effectivePGs[i].Tag == primaryTag {
-			ordered = append(ordered, &effectivePGs[i])
-			break
-		}
-	}
-	for i := range effectivePGs {
-		if effectivePGs[i].Tag != primaryTag {
-			ordered = append(ordered, &effectivePGs[i])
-		}
-	}
-
-	for _, pg := range ordered {
+	for _, pg := range effectivePGs {
 		if !strings.EqualFold(groupTypes[pg.Tag], topology.GroupTypeSelector) ||
 			!strings.EqualFold(pg.Type, "selector") {
 			continue
@@ -137,36 +130,27 @@ func (s *Server) repairDanglingSelectorsForGroup(
 			continue
 		}
 
-		curSt := staged.Settings()
-		var replacementID int64
-		if curSt.SelectedProfileId > 0 && containsString(members, topology.NodeTag(curSt.SelectedProfileId)) {
-			if _, ok := staged.GetProfile(curSt.SelectedProfileId); ok {
-				replacementID = curSt.SelectedProfileId
-			}
-		}
-		if replacementID <= 0 {
-			for _, m := range members {
-				if pid, ok := topology.ParseProfileIDFromTag(m); ok {
-					if prof, exists := staged.GetProfile(pid); exists {
-						replacementID = prof.ID
-						if pg.Tag == primaryTag && syncGlobalSelection {
-							if _, err := staged.UpdateSettings(func(cur *model.AppSettings) {
-								cur.SelectedProfileId = prof.ID
-								cur.SelectedGroupId = prof.GroupID
-								if cur.LastProfileByGroup == nil {
-									cur.LastProfileByGroup = map[int64]int64{}
-								}
-								cur.LastProfileByGroup[prof.GroupID] = prof.ID
-							}); err != nil {
-								return err
-							}
-						}
-						break
+		replacement := snap.Selections[pg.Tag]
+		selection := "pg:" + replacement
+		if id, leaf := topology.ParseProfileIDFromTag(replacement); leaf {
+			selection = fmt.Sprintf("node:%d", id)
+			if pg.Tag == primaryTag && syncGlobalSelection && id != st.SelectedProfileId {
+				prof, ok := staged.GetProfile(id)
+				if !ok {
+					return fmt.Errorf("missing replacement profile %d", id)
+				}
+				if _, err := staged.UpdateSettings(func(cur *model.AppSettings) {
+					cur.SelectedProfileId = id
+					cur.SelectedGroupId = prof.GroupID
+					if cur.LastProfileByGroup == nil {
+						cur.LastProfileByGroup = map[int64]int64{}
 					}
+					cur.LastProfileByGroup[prof.GroupID] = id
+				}); err != nil {
+					return err
 				}
 			}
-		}
-		if replacementID <= 0 {
+		} else if groupTypes[replacement] == "" {
 			if strict && protected[pg.Tag] {
 				return fmt.Errorf("no selectable proxy node remains in policy group %q", pg.Tag)
 			}
@@ -179,7 +163,7 @@ func (s *Server) repairDanglingSelectorsForGroup(
 			}
 			continue
 		}
-		if err := staged.UpdatePolicyGroupSelectionForOrigin(pg.Tag, fmt.Sprintf("node:%d", replacementID), pg.OriginGroupId); err != nil {
+		if err := staged.UpdatePolicyGroupSelectionForOrigin(pg.Tag, selection, pg.OriginGroupId); err != nil {
 			return err
 		}
 	}

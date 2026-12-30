@@ -211,7 +211,7 @@ func TestMacToolForgetRechecksOwnershipAndLocks(t *testing.T) {
 	owned := toolRead(t, p)
 	claim := filepath.Join(d, "tool-sync-"+id+".json")
 	before := toolRead(t, claim)
-	toolWrite(t, p, owned+"# external edit\n")
+	toolWrite(t, p, strings.ReplaceAll(owned, ":17890", ":17891"))
 	expectToolState(t, d, id, 17890, "changed", "")
 	assertPaused := func() {
 		t.Helper()
@@ -588,9 +588,48 @@ func TestMacToolSyncMissingFileAndConcurrentResync(t *testing.T) {
 	}
 }
 
+func TestMacToolPreservesUnrelatedEdits(t *testing.T) {
+	for id := range macTools {
+		t.Run(id, func(t *testing.T) {
+			d, p := toolTestPaths(t, id)
+			if err := ApplyLocalToolSync(id, d, true, 17890); err != nil {
+				t.Fatal(err)
+			}
+			original := toolRead(t, p)
+			added := "# local user comment\n"
+			if id == "git" {
+				added += "[user]\n\tname = Tester\n"
+			}
+			if id == "npm_pnpm" {
+				added += "color=true\n"
+			}
+			toolWrite(t, p, original+added)
+			expectToolState(t, d, id, 17890, "managed", "http://127.0.0.1:17890")
+			if err := RetryLocalTool(id, d, 17891); err != nil {
+				t.Fatal(err)
+			}
+			if err := ApplyLocalToolSync(id, d, false, 0); err != nil || toolRead(t, p) != added {
+				t.Fatal("outside edits lost", err)
+			}
+		})
+	}
+}
+
+func TestMacToolNeverMovesForeignSectionKeys(t *testing.T) {
+	d, p := toolTestPaths(t, "git")
+	if err := ApplyLocalToolSync("git", d, true, 17890); err != nil {
+		t.Fatal(err)
+	}
+	raw := toolRead(t, p) + "\tsslVerify = true\n"
+	toolWrite(t, p, raw)
+	if err := ApplyLocalToolSync("git", d, false, 0); !errors.Is(err, ErrToolChanged) || toolRead(t, p) != raw {
+		t.Fatal("removed section in use", err)
+	}
+}
+
 func TestMacToolSyncRejectsOutsideEdits(t *testing.T) {
 	const id = "npm_pnpm"
-	for _, edit := range []string{"second key", "unrelated", "deleted", "corrupt record", "symlink"} {
+	for _, edit := range []string{"second key", "additional proxy", "deleted", "corrupt record", "symlink"} {
 		t.Run(edit, func(t *testing.T) {
 			d, p := toolTestPaths(t, id)
 			if err := ApplyLocalToolSync(id, d, true, 2080); err != nil {
@@ -600,8 +639,8 @@ func TestMacToolSyncRejectsOutsideEdits(t *testing.T) {
 			switch edit {
 			case "second key":
 				toolWrite(t, p, strings.Replace(raw, "https-proxy=http://127.0.0.1:2080", "https-proxy=http://127.0.0.1:49152", 1))
-			case "unrelated":
-				toolWrite(t, p, raw+"# external edit\n")
+			case "additional proxy":
+				toolWrite(t, p, raw+"proxy=http://127.0.0.1:5000\n")
 			case "deleted":
 				if err := os.Remove(p); err != nil {
 					t.Fatal(err)

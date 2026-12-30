@@ -18,7 +18,7 @@ function load(file, mocks = {}, globals = {}) {
   }
   const exports = {}
   compiled.get(file).runInNewContext({
-    exports, ...globals, require(id) { if(id==="@shared/operations")return load("shared/operations.ts"); if(id==="@shared/rpc-errors")return require('./test-support/rpc-errors.cjs'); if (['./probes', './session', './logFeed', './navigation', './egressCache', './egress', './appInventory', './updates'].includes(id))return load('renderer/src/store/' + id.slice(2) + '.ts',mocks,globals); assert.ok(id in mocks, id); return mocks[id] }
+    exports, ...globals, require(id) { if(id==="@/i18n/locale") return require("./test-support/locale.cjs")(globals.navigator); if(id==="@shared/operations")return load("shared/operations.ts"); if(id==="@shared/rpc-errors")return require('./test-support/rpc-errors.cjs'); if (['./probes', './session', './logFeed', './navigation', './egressCache', './egress', './appInventory', './updates'].includes(id))return load('renderer/src/store/' + id.slice(2) + '.ts',mocks,globals); assert.ok(id in mocks, id); return mocks[id] }
   })
   return exports
 }

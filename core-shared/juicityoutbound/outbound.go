@@ -374,16 +374,7 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination 
 	switch N.NetworkName(network) {
 	case N.NetworkTCP:
 		h.logger.InfoContext(ctx, "outbound connection to ", destination)
-		stream, release, err := h.openStream(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return &juicityStreamConn{
-			stream:  stream,
-			network: networkByteTCP,
-			dst:     destination,
-			onClose: release,
-		}, nil
+		return h.openDestination(ctx, networkByteTCP, destination)
 	case N.NetworkUDP:
 		pc, err := h.ListenPacket(ctx, destination)
 		if err != nil {
@@ -397,27 +388,51 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination 
 
 func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
 	h.logger.InfoContext(ctx, "outbound packet connection to ", destination)
+	base, err := h.openDestination(ctx, networkByteUDP, destination)
+	if err != nil {
+		return nil, err
+	}
+	return &juicityPacketConn{conn: base, dst: destination}, nil
+}
+
+// Send the destination once before handing the stream to either reader
+// or writer. Server-first protocols can now start without a client payload.
+func (h *Outbound) openDestination(ctx context.Context, network byte, dst M.Socksaddr) (net.Conn, error) {
+	addr, err := encodeSocksAddr(dst)
+	if err != nil {
+		return nil, err
+	}
 	stream, release, err := h.openStream(ctx)
 	if err != nil {
 		return nil, err
 	}
-	base := &juicityStreamConn{
-		stream:  stream,
-		network: networkByteUDP,
-		dst:     destination,
-		onClose: release,
+	conn := &juicityStreamConn{stream: stream, dst: dst, onClose: release}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { stream.CancelWrite(0) })
+	header := append([]byte{network}, addr...)
+	n, err := stream.Write(header)
+	if !stop() {
+		err = ctx.Err()
 	}
-	return &juicityPacketConn{conn: base}, nil
+	if err == nil && n != len(header) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
 type juicityStreamConn struct {
-	stream     *quic.Stream
-	network    byte
-	dst        M.Socksaddr
-	onClose    func()
-	writeMu    sync.Mutex
-	headerSent bool
-	closeOnce  sync.Once
+	stream *quic.Stream
+
+	dst     M.Socksaddr
+	onClose func()
+	writeMu sync.Mutex
+
+	closeOnce sync.Once
 }
 
 func (c *juicityStreamConn) Read(p []byte) (int, error) {
@@ -427,21 +442,6 @@ func (c *juicityStreamConn) Read(p []byte) (int, error) {
 func (c *juicityStreamConn) Write(p []byte) (int, error) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	if !c.headerSent {
-		addrBytes, err := encodeSocksAddr(c.dst)
-		if err != nil {
-			return 0, err
-		}
-		buf := make([]byte, 1+len(addrBytes)+len(p))
-		buf[0] = c.network
-		copy(buf[1:], addrBytes)
-		copy(buf[1+len(addrBytes):], p)
-		if _, err := c.stream.Write(buf); err != nil {
-			return 0, err
-		}
-		c.headerSent = true
-		return len(p), nil
-	}
 	return c.stream.Write(p)
 }
 
@@ -473,7 +473,8 @@ func (c *juicityStreamConn) SetReadDeadline(t time.Time) error  { return c.strea
 func (c *juicityStreamConn) SetWriteDeadline(t time.Time) error { return c.stream.SetWriteDeadline(t) }
 
 type juicityPacketConn struct {
-	conn    *juicityStreamConn
+	dst     M.Socksaddr
+	conn    net.Conn
 	readMu  sync.Mutex
 	writeMu sync.Mutex
 }
@@ -482,7 +483,20 @@ func (c *juicityPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
 
-	src, err := readSocksAddr(c.conn)
+	var head [1]byte
+	if _, err := io.ReadFull(c.conn, head[:]); err != nil {
+		return 0, nil, err
+	}
+	n, addr, err := c.readFrame(p, head[0])
+	// Once a frame has begun, a failed read cannot resume at a new header.
+	if err != nil {
+		_ = c.conn.Close()
+	}
+	return n, addr, err
+}
+
+func (c *juicityPacketConn) readFrame(p []byte, kind byte) (int, net.Addr, error) {
+	src, err := readSocksAddr(c.conn, kind)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -515,7 +529,7 @@ func (c *juicityPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	}
 	dst := M.SocksaddrFromNet(addr)
 	if !dst.IsValid() {
-		dst = c.conn.dst
+		dst = c.dst
 	}
 	addrBytes, err := encodeSocksAddr(dst)
 	if err != nil {
@@ -525,7 +539,14 @@ func (c *juicityPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	copy(frame, addrBytes)
 	binary.BigEndian.PutUint16(frame[len(addrBytes):], uint16(len(p)))
 	copy(frame[len(addrBytes)+2:], p)
-	if _, err := c.conn.Write(frame); err != nil {
+	n, err := c.conn.Write(frame)
+	if err == nil && n != len(frame) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		if n > 0 {
+			_ = c.conn.Close()
+		}
 		return 0, err
 	}
 	return len(p), nil
@@ -587,12 +608,8 @@ func encodeSocksAddr(dst M.Socksaddr) ([]byte, error) {
 	return nil, E.New("juicity: invalid destination address")
 }
 
-func readSocksAddr(r io.Reader) (M.Socksaddr, error) {
-	var head [1]byte
-	if _, err := io.ReadFull(r, head[:]); err != nil {
-		return M.Socksaddr{}, err
-	}
-	switch head[0] {
+func readSocksAddr(r io.Reader, kind byte) (M.Socksaddr, error) {
+	switch kind {
 	case atypIPv4:
 		var buf [6]byte
 		if _, err := io.ReadFull(r, buf[:]); err != nil {
@@ -625,7 +642,7 @@ func readSocksAddr(r io.Reader) (M.Socksaddr, error) {
 			Port: binary.BigEndian.Uint16(buf[l[0]:]),
 		}, nil
 	default:
-		return M.Socksaddr{}, fmt.Errorf("juicity: unknown address type %d", head[0])
+		return M.Socksaddr{}, fmt.Errorf("juicity: unknown address type %d", kind)
 	}
 }
 

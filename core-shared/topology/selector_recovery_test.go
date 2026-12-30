@@ -134,3 +134,39 @@ func TestSelectorRecoveryForDetour(t *testing.T) {
 		})
 	}
 }
+
+func TestSelectorNestedReplacements(t *testing.T) {
+	for _, tc := range []struct {
+		name, selected, want string
+		members              []string
+		crossScope           bool
+	}{
+		{"nested", "node:99", "nested", []string{"node:2"}, false},
+		{"mixed", "node:99", "block", []string{"node:2", "direct"}, false},
+		{"block", "node:99", "block", []string{"node:2", "block"}, false},
+		{"foreign", "node:99", "block", []string{"node:2"}, true},
+		{"manual direct", "direct", "direct", []string{"node:2"}, false},
+		{"manual group", "pg:nested", "nested", []string{"node:2", "direct"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profiles := sampleProfiles()[:2]
+			if tc.crossScope {
+				profiles[1].GroupID = 2
+			}
+			r, err := topology.Compile(topology.CompileRequest{
+				ActiveProfileID: 1, ActiveGroupID: 1, Profiles: profiles, PolicyGroupsEnabled: true, OutboundMode: "RULE",
+				PolicyGroups: []topology.PolicyGroupInput{
+					{ID: 1, Tag: "main", Type: "selector", Selected: tc.selected, MemberRefs: []string{"direct", "pg:nested"}},
+					{ID: 2, Tag: "nested", Type: "selector", MemberRefs: []string{"pg:child"}},
+					{ID: 3, Tag: "child", Type: "fallback", MemberRefs: tc.members},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := r.DesiredSelections["main"]; got != tc.want {
+				t.Errorf("got %q want %q", got, tc.want)
+			}
+		})
+	}
+}

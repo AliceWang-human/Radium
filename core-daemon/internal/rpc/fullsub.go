@@ -149,112 +149,37 @@ func (s *Server) applyFullSubscriptionWithPublisher(
 ) (int, int, int, []string, bool, error) {
 	grp := *group
 	nodesOnly := strings.EqualFold(grp.ImportMode, "NODES_ONLY")
-	parseConfig := subscription.ParseFullConfig
-	if nodesOnly {
-		parseConfig = subscription.ParseNodesConfig
-	}
-	bundle, err := parseConfig(rawBody)
-	if err == nil && bundle != nil {
-		if nodesOnly {
-			// A deliberate nodes-only import must not persist any policies
-			// that were declined in the full configuration preview.
-			bundle.PolicyGroups, bundle.Rules, bundle.Hosts, bundle.FinalOutbound = nil, nil, nil, ""
-			bundle.Warnings = nil
-		} else if bundle.BlocksFullImport {
-			return 0, 0, 0, bundle.Warnings, true, &subscriptionReview{blocked: true, warnings: bundle.Warnings, firstBlock: bundle.FirstBlockingWarning}
-		}
-	}
-	// A fallback User-Agent may return a plain link list instead of the full
-	// policy document. Never discard existing routes on a format change.
-	if isRefresh && !nodesOnly && (err == nil || err == subscription.ErrNotFullConfig) && !bundle.HasFullConfig() && s.hasSubscriptionPolicies(grp) {
-		return 0, 0, 0, nil, true, fmt.Errorf("subscription returned nodes without policies; existing configuration preserved")
-	}
-	if err == subscription.ErrNotFullConfig {
-		// A second download can switch to a plain link list. Do not let the
-		// fallback path commit content that did not appear in the preview.
-		_, reviewErr := s.reviewSubscription(grp, rawBody, &subscription.ParsedBundle{}, confirmed)
-		return 0, 0, 0, nil, false, reviewErr
-	}
-	if err != nil || bundle == nil {
-		return 0, 0, 0, nil, false, parser.InvalidDocument(rawBody, err)
-	}
-	if err := subscription.ValidateBundleFilters(bundle); err != nil {
-		return 0, 0, 0, bundle.Warnings, true, err
-	}
-	if len(bundle.ProxyProviders) > 0 {
-		route := subscription.Route{ProxyPort: proxyPort}
-		if grp.ProxyOnly {
-			route, err = s.subscriptionRoute(true)
-			if err != nil {
-				return 0, 0, 0, nil, true, err
+	existingProfiles := s.groupProfiles(grp.ID)
+	var bundle *subscription.ParsedBundle
+	var err error
+	approval := ""
+	if p := confirmed.preview; p != nil && p.bundle != nil {
+		bundle, approval = p.bundle, p.approval
+		check := verifyBeforeWrite
+		verifyBeforeWrite = func() error {
+			if s.store.ConfigRevision() != p.revision {
+				return fmt.Errorf("subscription configuration changed after preview")
 			}
+			if check != nil {
+				return check()
+			}
+			return ctx.Err()
 		}
-		route.FetchProviders(ctx, bundle, grp.UserAgent, grp.SubscriptionUrl)
-		s.logSubscriptionRoute("providers", route, len(bundle.ProviderFetchFailures) == 0)
-	}
-	if verifyBeforeWrite != nil {
 		if err := verifyBeforeWrite(); err != nil {
 			return 0, 0, 0, bundle.Warnings, true, err
 		}
-	}
-	// Never replace a working group with the subset that happened to
-	// download. An initial nodes-only import may still show partial results.
-	if len(bundle.ProviderFetchFailures) > 0 && (isRefresh || !nodesOnly || len(bundle.Proxies) == 0) {
-		return 0, 0, 0, bundle.Warnings, true, &providerFailure{bundle.Warnings}
-	}
-	if !nodesOnly {
-		bundle.CheckClashTargets()
-		if bundle.BlocksFullImport {
-			return 0, 0, 0, bundle.Warnings, true, &subscriptionReview{blocked: true, warnings: bundle.Warnings, firstBlock: bundle.FirstBlockingWarning}
+		if len(bundle.Proxies) == 0 && len(bundle.PolicyGroups) == 0 {
+			return 0, 0, 0, bundle.Warnings, false, nil
 		}
-	}
-	existingProfiles := s.groupProfiles(grp.ID)
-	if isRefresh && len(existingProfiles) > 0 && len(bundle.Proxies) == 0 {
-		return 0, 0, 0, bundle.Warnings, true, fmt.Errorf("subscription refresh yielded no valid proxy nodes; existing nodes preserved")
-	}
-	if isRefresh && len(existingProfiles) > 0 {
-		if emptyScoped := subscription.EmptyScopedProviderGroups(bundle); len(emptyScoped) > 0 {
-			prevHadMembers := make(map[string]bool)
-			for _, pg := range s.store.PolicyGroups() {
-				if pg.OriginGroupId == grp.ID && len(pg.MemberRefs) > 0 {
-					prevHadMembers[pg.Tag] = true
-				}
+	} else {
+		var handled bool
+		bundle, approval, handled, err = s.prepareFullSubscription(ctx, grp, rawBody, proxyPort, isRefresh, nodesOnly, existingProfiles, verifyBeforeWrite, confirmed)
+		if err != nil || !handled {
+			var warnings []string
+			if bundle != nil {
+				warnings = bundle.Warnings
 			}
-			var lost []string
-			for _, tag := range emptyScoped {
-				if prevHadMembers[tag] {
-					lost = append(lost, tag)
-				}
-			}
-			if len(lost) > 0 {
-				return 0, 0, 0, bundle.Warnings, true, fmt.Errorf(
-					"policy group(s) %s matched no nodes from declared proxy-provider(s); existing configuration preserved",
-					strings.Join(lost, ", "),
-				)
-			}
-		}
-	}
-	if len(bundle.Proxies) == 0 && grp.ID == 0 {
-		return 0, 0, 0, bundle.Warnings, true, fmt.Errorf("no valid proxy nodes found in subscription")
-	}
-	if len(bundle.Proxies) == 0 && len(bundle.PolicyGroups) == 0 {
-		return 0, 0, 0, bundle.Warnings, false, nil
-	}
-	if err := subscription.ValidateBundleDependenciesContext(ctx, bundle); err != nil {
-		return 0, 0, 0, bundle.Warnings, true, err
-	}
-
-	if err := bundle.ValidateCompatibility(); err != nil {
-		return 0, 0, 0, bundle.Warnings, true, err
-	}
-	approval := ""
-	if !nodesOnly {
-		if len(bundle.Hosts) > 0 && marshalHostsJSON(bundle.Hosts) != strings.TrimSpace(grp.HostsJson) {
-			bundle.Warnings = append(bundle.Warnings, fmt.Sprintf("静态 DNS 映射发生变化，涉及 %d 个域名。确认后将使用订阅指定的地址。", len(bundle.Hosts)))
-		}
-		approval, err = s.reviewSubscription(grp, rawBody, bundle, confirmed)
-		if err != nil {
-			return 0, 0, 0, bundle.Warnings, true, err
+			return 0, 0, 0, warnings, handled, err
 		}
 	}
 	profiles := make([]model.ProxyProfile, 0, len(bundle.Proxies))
@@ -459,6 +384,9 @@ func (s *Server) applyFullSubscriptionWithPublisher(
 		}
 	}
 	if err := s.validateSubscriptionCandidate(candidate, grp.ID, added); err != nil {
+		return 0, 0, 0, bundle.Warnings, true, err
+	}
+	if err := ctx.Err(); err != nil {
 		return 0, 0, 0, bundle.Warnings, true, err
 	}
 	switch {
@@ -972,4 +900,115 @@ func (s *Server) buildRuntimeFromStore(
 		}
 	}
 	return built, nil
+}
+
+func (s *Server) prepareFullSubscription(ctx context.Context, grp model.ProxyGroup, rawBody string, proxyPort int, isRefresh, nodesOnly bool, existingProfiles []model.ProxyProfile, verifyBeforeWrite func() error, confirmed subscriptionConfirmation) (*subscription.ParsedBundle, string, bool, error) {
+	parseConfig := subscription.ParseFullConfig
+	if nodesOnly {
+		parseConfig = subscription.ParseNodesConfig
+	}
+	bundle, err := parseConfig(rawBody)
+	if err == nil && bundle != nil {
+		if nodesOnly {
+			// A deliberate nodes-only import must not persist any policies
+			// that were declined in the full configuration preview.
+			bundle.PolicyGroups, bundle.Rules, bundle.Hosts, bundle.FinalOutbound = nil, nil, nil, ""
+			bundle.Warnings = nil
+		} else if bundle.BlocksFullImport {
+			return bundle, "", true, &subscriptionReview{blocked: true, warnings: bundle.Warnings, firstBlock: bundle.FirstBlockingWarning}
+		}
+	}
+	// A fallback User-Agent may return a plain link list instead of the full
+	// policy document. Never discard existing routes on a format change.
+	if isRefresh && !nodesOnly && (err == nil || err == subscription.ErrNotFullConfig) && !bundle.HasFullConfig() && s.hasSubscriptionPolicies(grp) {
+		return nil, "", true, fmt.Errorf("subscription returned nodes without policies; existing configuration preserved")
+	}
+	if err == subscription.ErrNotFullConfig {
+		// A stale request may have reloaded a plain node list.
+		_, reviewErr := s.reviewSubscription(grp, rawBody, &subscription.ParsedBundle{}, confirmed)
+		return nil, "", false, reviewErr
+	}
+	if err != nil || bundle == nil {
+		return nil, "", false, parser.InvalidDocument(rawBody, err)
+	}
+	if err := subscription.ValidateBundleFilters(bundle); err != nil {
+		return bundle, "", true, err
+	}
+	if len(bundle.ProxyProviders) > 0 {
+		route := subscription.Route{ProxyPort: proxyPort}
+		if grp.ProxyOnly {
+			route, err = s.subscriptionRoute(true)
+			if err != nil {
+				return nil, "", true, err
+			}
+		}
+		route.LookupProvider = s.engine.LookupProvider
+		route.FetchProviders(ctx, bundle, grp.UserAgent, grp.SubscriptionUrl)
+		s.logSubscriptionRoute("providers", route, len(bundle.ProviderFetchFailures) == 0)
+	}
+	if verifyBeforeWrite != nil {
+		if err := verifyBeforeWrite(); err != nil {
+			return bundle, "", true, err
+		}
+	}
+	// Never replace a working group with the subset that happened to
+	// download. An initial nodes-only import may still show partial results.
+	if len(bundle.ProviderFetchFailures) > 0 && (isRefresh || !nodesOnly || len(bundle.Proxies) == 0) {
+		return bundle, "", true, &providerFailure{bundle.Warnings}
+	}
+	if !nodesOnly {
+		bundle.CheckClashTargets()
+		if bundle.BlocksFullImport {
+			return bundle, "", true, &subscriptionReview{blocked: true, warnings: bundle.Warnings, firstBlock: bundle.FirstBlockingWarning}
+		}
+	}
+	if isRefresh && len(existingProfiles) > 0 && len(bundle.Proxies) == 0 {
+		return bundle, "", true, fmt.Errorf("subscription refresh yielded no valid proxy nodes; existing nodes preserved")
+	}
+	if isRefresh && len(existingProfiles) > 0 {
+		if emptyScoped := subscription.EmptyScopedProviderGroups(bundle); len(emptyScoped) > 0 {
+			prevHadMembers := make(map[string]bool)
+			for _, pg := range s.store.PolicyGroups() {
+				if pg.OriginGroupId == grp.ID && len(pg.MemberRefs) > 0 {
+					prevHadMembers[pg.Tag] = true
+				}
+			}
+			var lost []string
+			for _, tag := range emptyScoped {
+				if prevHadMembers[tag] {
+					lost = append(lost, tag)
+				}
+			}
+			if len(lost) > 0 {
+				return bundle, "", true, fmt.Errorf(
+					"policy group(s) %s matched no nodes from declared proxy-provider(s); existing configuration preserved",
+					strings.Join(lost, ", "),
+				)
+			}
+		}
+	}
+	if len(bundle.Proxies) == 0 && grp.ID == 0 {
+		return bundle, "", true, fmt.Errorf("no valid proxy nodes found in subscription")
+	}
+	if len(bundle.Proxies) == 0 && len(bundle.PolicyGroups) == 0 {
+		return bundle, "", false, nil
+	}
+	if err := subscription.ValidateBundleDependenciesContext(ctx, bundle); err != nil {
+		return bundle, "", true, err
+	}
+
+	if err := bundle.ValidateCompatibility(); err != nil {
+		return bundle, "", true, err
+	}
+	approval := ""
+	if !nodesOnly {
+		if len(bundle.Hosts) > 0 && marshalHostsJSON(bundle.Hosts) != strings.TrimSpace(grp.HostsJson) {
+			bundle.Warnings = append(bundle.Warnings, fmt.Sprintf("静态 DNS 映射发生变化，涉及 %d 个域名。确认后将使用订阅指定的地址。", len(bundle.Hosts)))
+		}
+		approval, err = s.reviewSubscription(grp, rawBody, bundle, confirmed)
+		if err != nil {
+			return bundle, "", true, err
+		}
+	}
+	return bundle, approval, true, nil
 }

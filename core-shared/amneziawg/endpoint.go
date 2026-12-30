@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -97,6 +98,8 @@ const (
 	maxAWGPaddingOrJunkBytes = 8192
 	maxAWGHandshakeJunkBytes = 256 * 1024
 )
+
+var upperHexBytes = regexp.MustCompile(`(<\s*b\s+)0X`)
 
 // Bound packet specifications before opening a device. The library's tag
 // parser accepts signed lengths and is otherwise only called in PostStart.
@@ -193,6 +196,7 @@ func deviceConfig(o Options, peer option.WireGuardPeer) (string, error) {
 				return "", E.New("invalid AmneziaWG ", key)
 			}
 		case "i1", "i2", "i3", "i4", "i5":
+			value = upperHexBytes.ReplaceAllString(value, "${1}0x")
 			if !validPacketSpec(value) {
 				return "", E.New("invalid AmneziaWG ", key)
 			}

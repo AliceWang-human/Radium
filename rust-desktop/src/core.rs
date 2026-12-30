@@ -167,6 +167,8 @@ struct State {
     closed: AtomicBool,
     draining: AtomicBool,
     unlocking: AtomicBool,
+    cancel_boot: Option<Arc<AtomicBool>>,
+    wake_writer: Option<mpsc::SyncSender<Vec<u8>>>,
     next: AtomicU64,
     idle_checks: Arc<IdleChecks>,
     work_version: AtomicU64,
@@ -359,20 +361,39 @@ impl Client {
                 permit.submitted();
             }
         }
-        let mut remaining = policy.deadline;
+        // Only the initial ping waits for the Keychain. Ordinary RPCs need
+        // one blocking receive, not a periodic wakeup on every caller.
+        let start = Instant::now();
+        let mut limit = policy.deadline;
         loop {
-            let before = Instant::now();
-            match rx.recv_timeout(remaining.min(Duration::from_millis(200))) {
+            let remaining = limit.saturating_sub(start.elapsed());
+            let wait = if method == "ping" {
+                remaining.min(Duration::from_millis(200))
+            } else {
+                remaining
+            };
+            match rx.recv_timeout(wait) {
                 Ok(reply) => return reply,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(policy.lost_reply(CLOSED).into());
                 }
-                Err(_) if method == "ping" && self.shared.unlocking.load(Ordering::Acquire) => {
-                    continue;
-                }
-                Err(_) => remaining = remaining.saturating_sub(before.elapsed()),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
-            if remaining.is_zero() {
+            if method == "ping" {
+                if self
+                    .shared
+                    .cancel_boot
+                    .as_ref()
+                    .is_some_and(|flag| flag.load(Ordering::Acquire))
+                {
+                    self.shared.pending.lock().unwrap().remove(&id);
+                    return Err(CLOSED.into());
+                }
+                if self.shared.unlocking.load(Ordering::Acquire) {
+                    limit = Duration::from_secs(120);
+                }
+            }
+            if start.elapsed() >= limit {
                 self.shared.pending.lock().unwrap().remove(&id);
                 return Err(policy.lost_reply("操作超时，请刷新状态后重试").into());
             }
@@ -493,7 +514,7 @@ fn launch_request(initial: &Value, test: bool, background: bool) -> Option<Value
 impl Session {
     #[cfg(test)]
     pub fn start(resources: &Path, home: &Path, test: bool, emit: Events) -> Result<Self, String> {
-        Self::start_scoped(resources, home, test, emit, Arc::default())
+        Self::start_scoped(resources, home, test, emit, Arc::default(), None)
     }
     pub fn start_scoped(
         resources: &Path,
@@ -501,6 +522,7 @@ impl Session {
         test: bool,
         emit: Events,
         idle_checks: Arc<IdleChecks>,
+        cancel_boot: Option<Arc<AtomicBool>>,
     ) -> Result<Self, String> {
         let lock = File::open(home).map_err(|_| INVALID)?;
         lock.try_lock().map_err(|_| "该实验目录已在使用")?;
@@ -580,6 +602,8 @@ impl Session {
         let (send, rx) = mpsc::sync_channel::<Vec<u8>>(LIMIT);
         let shared = Arc::new(State {
             idle_checks,
+            cancel_boot,
+            wake_writer: Some(send.clone()),
             disconnect: Mutex::new(Some(emit.clone())),
             #[cfg(feature = "network")]
             shutdown_stream: peer

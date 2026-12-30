@@ -1,3 +1,4 @@
+import { resolvedLanguage } from '@/i18n/locale'
 import { probeTiming } from '@/utils/probeTiming'
 import { ShareDialog } from '@/components/ShareDialog'
 import type { ShareTarget } from '@/utils/sharing'
@@ -143,7 +144,7 @@ export const ProxiesPage: React.FC = () => {
 
   const strings = resolveStrings(settings?.language || 'ZH_CN')
   const failureLabel = probeFailureLabel(strings.timeout, t)
-  const isEnglish = (settings?.language || '').toUpperCase().startsWith('EN')
+  const isEnglish = resolvedLanguage(settings?.language) === 'EN'
   const policyGroupsEnabled = Boolean(settings?.policyGroupsEnabled)
   // A routing deep link is temporary. Old snapshots always stored NODES,
   // even if the user had never selected a view.
@@ -385,7 +386,7 @@ export const ProxiesPage: React.FC = () => {
       stackActions
       actions={
         <div className="flex flex-wrap items-center justify-end gap-2">
-          {(undoKind === 'timeouts' || undoKind === 'policies') && <PrismPillButton size="sm" onClick={() => void undo()}>
+          {(undoKind === 'profile' || undoKind === 'timeouts' || undoKind === 'policies') && <PrismPillButton size="sm" onClick={() => void undo()}>
             {t('撤销上次操作','復原上次操作','Undo last change')}
           </PrismPillButton>}
           {window.hacbox.macShare && <PrismPillButton glyph="Export" size="sm"
@@ -1820,8 +1821,9 @@ const NodeEditorForm: React.FC<{
                 mono
                 multiline
                 rows={2}
-                label="Control Wrap / Static Key"
-                value={cfg.ovpnTlsCryptKey || cfg.ovpnStaticKey || ''}
+                label={cfg.ovpnMode === 'static_key' ? 'Static Key' : 'Control Wrap'}
+                key={cfg.ovpnMode || 'tls'}
+                value={(cfg.ovpnMode === 'static_key' ? cfg.ovpnStaticKey : cfg.ovpnTlsCryptKey) || ''}
                 onChange={(v) =>
                   cfg.ovpnMode === 'static_key' ? patch({ ovpnStaticKey: v }) : patch({ ovpnTlsCryptKey: v })
                 }

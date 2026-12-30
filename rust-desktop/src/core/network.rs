@@ -32,6 +32,43 @@ fn valid_hex(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
+// A saved endpoint predating this boot cannot have a live owner. This
+// also covers legacy records whose PID is now owned by a system process.
+fn boot_ms() -> Option<u64> {
+    let mut time = libc::timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    let mut len = std::mem::size_of_val(&time);
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"kern.boottime".as_ptr(),
+            (&mut time as *mut libc::timeval).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (result == 0 && len == std::mem::size_of_val(&time) && time.tv_sec > 0)
+        .then(|| time.tv_sec as u64 * 1000 + time.tv_usec as u64 / 1000)
+}
+
+fn process_birth_ms(pid: u32) -> Option<u64> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of_val(&info) as i32;
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid as i32,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    (read == size && info.pbi_pid == pid)
+        .then(|| info.pbi_start_tvsec * 1000 + info.pbi_start_tvusec / 1000)
+}
+
 impl Endpoint {
     fn load(dir: &Path, core: &Path) -> Result<Option<Self>, String> {
         let mut opts = OpenOptions::new();
@@ -71,42 +108,32 @@ impl Endpoint {
                 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
         }
     }
-    // The Go daemon publishes startedAt in Unix milliseconds after
-    // starting. A newer process occupying this PID cannot own that record.
-    // Also require a refused socket before retiring a reused PID.
     fn stale(&self, dir: &Path) -> bool {
         if self.dead() {
             return true;
         }
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        let size = std::mem::size_of_val(&info) as i32;
-        let read = unsafe {
-            libc::proc_pidinfo(
-                self.pid as i32,
-                libc::PROC_PIDTBSDINFO,
-                0,
-                (&mut info as *mut libc::proc_bsdinfo).cast(),
-                size,
-            )
-        };
-        if read != size || info.pbi_pid != self.pid {
-            return false;
-        }
-        let birth = info.pbi_start_tvsec * 1000 + info.pbi_start_tvusec / 1000;
         let Ok(meta) = fs::symlink_metadata(dir.join(RECORD)) else {
             return false;
         };
-        if meta.mtime() < 0 {
+        let Ok(written) = meta.modified().and_then(|t| {
+            t.duration_since(std::time::UNIX_EPOCH)
+                .map_err(std::io::Error::other)
+        }) else {
             return false;
-        }
-        let written = (meta.mtime() as u64)
-            .saturating_mul(1000)
-            .saturating_add(meta.mtime_nsec() as u64 / 1_000_000);
-        birth > self.started_at
-            && birth > written
-            && TcpStream::connect_timeout(&self.addr.into(), Duration::from_millis(250))
-                .is_err_and(|e| e.kind() == ErrorKind::ConnectionRefused)
+        };
+        let last = self.started_at.max(written.as_millis() as u64);
+        // EPERM cannot prove that a process died. Check time independently
+        // of the PID, and keep the record if the listener still responds.
+        let replaced = boot_ms().is_some_and(|boot| boot > last)
+            || process_birth_ms(self.pid).is_some_and(|birth| birth > last);
+        replaced && self.refused()
     }
+
+    fn refused(&self) -> bool {
+        TcpStream::connect_timeout(&self.addr.into(), Duration::from_millis(250))
+            .is_err_and(|e| e.kind() == ErrorKind::ConnectionRefused)
+    }
+
     fn wait_for_exit(&self, dir: &Path, core: &Path, require_exit: bool) -> Result<(), String> {
         let until = Instant::now() + Duration::from_secs(8);
         let path = dir.join(RECORD);
@@ -292,12 +319,11 @@ fn stopped(s: &Value) -> bool {
         && st.get("coreCleanupPending").is_none_or(|v| v == false)
 }
 impl Session {
-    pub fn has_background_record(home: &Path) -> Result<bool, String> {
-        match fs::symlink_metadata(data_path(home).join(RECORD)) {
-            Ok(_) => Ok(true),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-            Err(_) => Err(BAD.into()),
-        }
+    // Only used after the initial connection failed. No session ever
+    // belonged to this desktop. Leave unverifiable records untouched.
+    pub fn background_responds(home: &Path, resources: &Path) -> bool {
+        Endpoint::load(&data_path(home), &resources.join("bin/boreal-core"))
+            .is_ok_and(|ep| ep.is_some_and(|e| !e.dead() && !e.refused()))
     }
     #[cfg(feature = "updater")]
     pub fn update_idle(&self) -> Result<(), String> {
@@ -552,6 +578,38 @@ mod tests {
         save(dir, &record(radium));
         assert!(Endpoint::load(dir, radium).unwrap().is_some());
     }
+    #[test]
+    fn previous_boot_does_not_require_access_to_reused_pid() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let core = dir.join("boreal-core");
+        let mut old = record(&core);
+        let idle = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        old["addr"] = json!(idle.local_addr().unwrap().to_string());
+        save(dir, &old);
+        let path = dir.join(RECORD);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+        assert!(boot_ms().unwrap() > 1000);
+        assert!(connect(dir, &core).is_err());
+        drop(idle);
+        assert!(connect(dir, &core).unwrap().is_none());
+    }
+
+    #[test]
+    fn unreadable_session_is_not_a_reason_to_loop_on_first_quit() {
+        let home = tempfile::tempdir().unwrap();
+        let d = data_path(home.path());
+        fs::create_dir_all(&d).unwrap();
+        save(&d, &json!({"partial":true}));
+        assert!(!Session::background_responds(home.path(), home.path()));
+        assert!(d.join(RECORD).exists());
+    }
+
     #[test]
     fn newer_process_cannot_own_an_older_endpoint_file() {
         let temp = tempfile::tempdir().unwrap();

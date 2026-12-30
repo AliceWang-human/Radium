@@ -165,7 +165,7 @@ impl FileTicket {
         self.confirmed = Some((password, token.into()));
         Ok(counts)
     }
-    fn confirm(mut self, client: &Client, receipt: Option<Receipt>) -> Reply {
+    fn confirm(&mut self, client: &Client, receipt: Option<Receipt>) -> Reply {
         let (password, token) = self.confirmed.take().ok_or(STALE)?;
         if Instant::now() >= self.expires {
             return Err(STALE.into());
@@ -262,9 +262,28 @@ impl Vault {
             *slot = None;
             return Err(STALE.into());
         }
-        slot.take()
-            .and_then(|s| s.ticket)
+        slot.as_mut()
+            .and_then(|s| s.ticket.take())
             .ok_or_else(|| STALE.into())
+    }
+
+    fn finish_confirmation(&self, epoch: u64, id: &str, file: FileTicket, reply: Reply) -> Reply {
+        let mut slot = self.selection.lock().unwrap();
+        if self.current(epoch)
+            && let Some(s) = slot.as_mut().filter(|s| s.id == id && s.ticket.is_none())
+        {
+            // The original approval and password are consumed even on a
+            // revision mismatch. Only an explicit new preview can authorize it.
+            if matches!(&reply, Err(code) if code == STALE || code == "backup_requires_stopped")
+                && Instant::now() < file.expires
+                && file.confirmed.is_none()
+            {
+                s.ticket = Some(file);
+                return Err("backup_repreview".into());
+            }
+            *slot = None;
+        }
+        reply
     }
     pub fn handle(
         self: &Arc<Self>,
@@ -349,7 +368,11 @@ impl Vault {
                     Ok(out)
                 }
                 "preview" => self.preview(epoch, id, |file| file.preview(client, password), active),
-                "confirm" => self.consume(epoch, id)?.confirm(client, receipt),
+                "confirm" => {
+                    let mut file = self.consume(epoch, id)?;
+                    let reply = file.confirm(client, receipt);
+                    self.finish_confirmation(epoch, id, file, reply)
+                }
                 _ => Err(INVALID.into()),
             }
         })();
@@ -361,6 +384,7 @@ impl Vault {
                 | "backup_password"
                 | "backup_too_large"
                 | "backup_stale"
+                | "backup_repreview"
                 | "backup_requires_stopped"
                 | "operation_outcome_unknown"
                 | "operation_registered"
@@ -400,6 +424,34 @@ mod tests {
         assert!(!password_ok("             "));
         assert!(!password_ok("123"));
     }
+    #[test]
+    fn failed_restore_keeps_only_uncommitted_content() {
+        for code in [
+            STALE,
+            "backup_requires_stopped",
+            "operation_outcome_unknown",
+        ] {
+            let vault = Vault::default();
+            let mut file = fixture();
+            file.confirmed = None;
+            let id = vault.install(0, file).unwrap();
+            let file = vault
+                .selection
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .ticket
+                .take()
+                .unwrap();
+            let reply = vault.finish_confirmation(0, &id, file, Err(code.into()));
+            let retained = code != "operation_outcome_unknown";
+            assert_eq!(reply.unwrap_err() == "backup_repreview", retained);
+            assert_eq!(vault.selection.lock().unwrap().is_some(), retained);
+            assert!(vault.consume(0, &id).is_err());
+        }
+    }
+
     fn fixture() -> FileTicket {
         FileTicket {
             raw: "{}".into(),

@@ -308,3 +308,41 @@ func TestReviewSubscriptionIdentityTiers(t *testing.T) {
 		t.Fatalf("duplicate order: %v", got)
 	}
 }
+
+func TestReviewStagedPolicyAndUndoIsolation(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SavePolicyGroup(model.PolicyGroup{Tag: "manual", MemberRefs: []string{"direct"}}); err != nil {
+		t.Fatal(err)
+	}
+	start := s.ConfigRevision()
+	candidate, _ := s.PrepareDefaultPolicyGroups("EN")
+	if !candidate.staged {
+		t.Fatal("template is not staged")
+	}
+	if _, err = candidate.SavePolicyGroup(model.PolicyGroup{Tag: "preview", MemberRefs: []string{"direct"}}); err != nil {
+		t.Fatal(err)
+	}
+	if s.ConfigRevision() != start || len(s.PolicyGroups()) != 1 {
+		t.Fatal("preview leaked to parent")
+	}
+	ticket := candidate.UndoFor("policies")
+	candidate, commit := s.PrepareSubscription()
+	if err = commit(); err != nil {
+		t.Fatal(err)
+	}
+	restore, _ := s.PrepareSubscription()
+	if err = restore.RestoreUndo(ticket); err != nil {
+		t.Fatal(err)
+	}
+	restore.data.PolicyGroups[0].MemberRefs[0] = "changed"
+	if ticket.policies[0].MemberRefs[0] != "direct" {
+		t.Fatal("shared undo members")
+	}
+	ticket.expiresMs = model.NowMs() - 1
+	if err = restore.RestoreUndo(ticket); err == nil {
+		t.Fatal("expired undo")
+	}
+}

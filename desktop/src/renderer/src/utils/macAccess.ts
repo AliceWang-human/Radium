@@ -1,13 +1,10 @@
+import { resolvedLanguage } from '@/i18n/locale'
 import { desktopNetwork, macNetworkAuthorized, type AppSettings, type CoreStatus, type DesktopUpdateState, type PrivilegeStatus } from '@shared/types'
 import { appName, isMacDesktop, isRadium, macEdition } from '@/utils/identity'
 
 export function macText(language = 'ZH_CN') {
-  // Older profiles can have an empty language before the first settings save.
-  const locale = !language?.trim() || language === 'SYSTEM'
-    ? (typeof navigator !== 'undefined' && navigator.language) || 'zh-CN'
-    : language
-  const traditional = /^zh[-_](tw|hk|hant|mo)/i.test(locale)
-  return (cn: string, tw: string, en: string) => !/^zh/i.test(locale) ? en : traditional ? tw : cn
+  const locale = resolvedLanguage(language)
+  return (cn: string, tw: string, en: string) => locale === 'EN' ? en : locale === 'ZH_TW' ? tw : cn
 }
 
 // A missing result by itself is not an error. Only display known codes.
@@ -110,6 +107,13 @@ export function problemText(code: string, language?: string): string | null {
     case 'rule_set_stale': return t('规则集或配置已变更，请刷新后重试。', '規則集或設定已變更，請重新整理後重試。', 'The configuration or rule sets changed. Refresh before retrying.')
     case 'tailscale_exit_restore_failed': return t('出口切换后保存和恢复均失败，请核对当前出口。', '出口切換後儲存和還原均失敗，請核對目前出口。', 'Could not save or restore the exit node. Verify the active exit.')
     case 'operation_outcome_unknown': return t('操作结果尚未确认，请先刷新状态，避免重复提交。', '操作結果尚未確認，請先重新整理狀態，避免重複提交。', 'Outcome unknown. Refresh the state before trying again.')
+    case 'configuration_changed': return t('配置已变更，请刷新后重试。','設定已變更，請重新整理後重試。','Configuration changed. Refresh and try again.')
+    case 'configuration_referenced': return t('请先解除相关引用。','請先解除相關參照。','Remove or reassign dependent references first.')
+    case 'profile_no_timeouts': return t('这次测速没有可删除的超时节点。','這次測速沒有可刪除的逾時節點。','No timed-out nodes to remove from this run.')
+    case 'dashboard_unavailable': return t('请先启动内核并启用本机面板。','請先啟動核心並啟用本機面板。','Start the core and enable the local dashboard first.')
+    case 'operation_timeout': return t('操作超时，请先核对当前状态。','操作逾時，請先核對目前狀態。','Operation timed out. Check the current state before retrying.')
+    case 'local_tool_changed': return t('工具配置已变更，请检查原文件。','工具設定已變更，請檢查原檔。','The tool configuration changed. Check the original file.')
+    case 'local_tool_failed': return t('无法同步工具配置，请检查文件格式和访问权限。','無法同步工具設定，請檢查檔案格式和存取權限。','Check the tool configuration format and file permissions.')
     case 'operation_cancelled': return t('操作已取消。', '操作已取消。', 'Operation cancelled.')
     case 'mac_local_resource': return t(
     '配置引用了本机文件或额外服务。请使用内嵌证书，在工具页管理规则集和服务。',
@@ -251,7 +255,7 @@ export function macUpdateResult(result: DesktopUpdateState['macResult'], languag
 // checks the package and live connection again before it starts installation.
 export function macUpdateActions(state: DesktopUpdateState | null) {
   const enabled = macEdition === 'release' && state?.macAutomatic !== undefined
-  const available = enabled && state.hasUpdate && !!state.release?.installerAsset
+  const available = enabled && !state.macPackageReplaced && !state.macChecking && state.hasUpdate && !!state.release?.installerAsset
   const paused = enabled && isRadium && state.phase === 'PAUSED'
   return {
     download: available && (state.phase === 'IDLE' || paused || (state.phase === 'FAILED' &&

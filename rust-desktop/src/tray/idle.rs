@@ -45,6 +45,10 @@ impl Schedule {
         self.retry = None;
         self.failures = 0;
     }
+    fn defer_retry(&mut self, now: Instant) {
+        self.retry = Some(now + Duration::from_secs((3_u64 << self.failures.min(5)).min(60)));
+        self.failures = (self.failures + 1).min(5);
+    }
     fn hidden(&mut self, yes: bool, now: Instant) {
         if yes != self.hidden.is_some() {
             self.hidden = yes.then_some(now);
@@ -83,13 +87,26 @@ impl Schedule {
             && (!core || m.handoff)
             && self.deadline().is_some_and(|t| t <= now)
     }
-    fn publish(&mut self, mut next: MenuState, now: Instant) -> Option<String> {
+    // Latency labels are presentation data. All identities, access checks,
+    // selections and listener state are still compared for a parked click.
+    fn align_labels(old: &mut MenuState, next: &MenuState) {
+        old.version = next.version;
+        for (a, b) in old
+            .profiles
+            .iter_mut()
+            .zip(&next.profiles)
+            .chain(old.active.iter_mut().zip(&next.active))
+        {
+            a.latency = b.latency;
+        }
+    }
+    fn publish(&mut self, next: MenuState, now: Instant) -> Option<String> {
         let mut action = None;
         if next.enabled()
             && let Some((start, mut old, name)) = self.click.take()
             && now.saturating_duration_since(start) < Duration::from_secs(12)
         {
-            old.version = next.version;
+            Self::align_labels(&mut old, &next);
             if !name.starts_with("copy-") {
                 old.listener_ready = next.listener_ready;
             }
@@ -102,8 +119,11 @@ impl Schedule {
                 self.click = Some((start, old, name));
             }
         }
-        std::mem::swap(&mut self.current, &mut next);
-        self.invalidate();
+        Self::align_labels(&mut self.current, &next);
+        if self.current != next {
+            self.current = next;
+            self.invalidate();
+        }
         action
     }
 }
@@ -169,7 +189,7 @@ pub fn install(app: &AppHandle) {
                         continue;
                     }
                     // Retry if the document is busy, throttled or editing.
-                    s.retry = Some(Instant::now() + Duration::from_secs(3));
+                    s.defer_retry(Instant::now());
                     s.generation
                 };
                 let _ = host.emit_to("main", "lab-idle", generation);
@@ -349,10 +369,7 @@ pub async fn idle_ready(window: WebviewWindow, generation: u64, version: u64, co
         ctrl.change(|s| {
             s.attempt = false;
             if result.is_err() && s.generation == generation {
-                s.retry = Some(
-                    Instant::now() + Duration::from_secs((3_u64 << s.failures.min(5)).min(60)),
-                );
-                s.failures += 1;
+                s.defer_retry(Instant::now());
             }
         });
         result
@@ -413,6 +430,30 @@ mod tests {
         s.current.automatic = false;
         assert!(s.deadline().is_none());
     }
+    #[test]
+    fn idle_backoff_and_latency_only_updates() {
+        let mut s = example();
+        let t = Instant::now();
+        s.current.profiles.push(Node {
+            id: 7,
+            name: "test".into(),
+            latency: 10,
+        });
+        s.hidden(true, t);
+        for seconds in [3, 6, 12, 24, 48, 60, 60] {
+            s.defer_retry(t);
+            assert_eq!(s.retry, Some(t + Duration::from_secs(seconds)));
+        }
+        s.click = Some((t, s.current.clone(), "profile/7".into()));
+        let mut next = s.current.clone();
+        next.profiles[0].latency = 99;
+        next.version += 1;
+        assert_eq!(s.publish(next, t).as_deref(), Some("profile/7"));
+        assert!(s.retry.is_some());
+        s.hidden(false, t);
+        assert!(s.retry.is_none());
+    }
+
     #[test]
     fn old_tray_action_does_not_cross_sessions_or_repeat() {
         let mut s = example();

@@ -50,32 +50,21 @@ func (s *Server) addSubscription(ctx context.Context, proxyOnly bool,
 		autoUpdateIntervalHr = 720
 	}
 
-	res, err := s.fetchSubscriptionWithFallback(ctx, rawURL, route, cleanUA, mode == "FULL_CONFIG", false)
+	grp := model.ProxyGroup{
+		Name: strings.TrimSpace(customName), Type: model.GroupSubscription,
+		SubscriptionUrl: strings.TrimSpace(rawURL), UserAgent: cleanUA,
+		AutoUpdate: autoUpdate, ProxyOnly: proxyOnly, AutoUpdateIntervalHr: autoUpdateIntervalHr,
+		ImportMode: mode,
+	}
+	res, err := s.subscriptionInput(ctx, grp, route, false, &confirmed)
 	if err != nil {
 		return nil, err
 	}
-
-	name := strings.TrimSpace(customName)
-	if name == "" {
-		name = res.Title
+	if grp.Name == "" {
+		grp.Name = res.Title
 	}
-	grp := model.ProxyGroup{
-		Name:                 name,
-		Type:                 model.GroupSubscription,
-		SubscriptionUrl:      strings.TrimSpace(rawURL),
-		UserAgent:            cleanUA,
-		AutoUpdate:           autoUpdate,
-		ProxyOnly:            proxyOnly,
-		AutoUpdateIntervalHr: autoUpdateIntervalHr,
-		LastUpdatedMs:        model.NowMs(),
-		UploadBytes:          res.UserInfo.Upload,
-		DownloadBytes:        res.UserInfo.Download,
-		QuotaReported:        res.UserInfo.HasTotal, ExpiryReported: res.UserInfo.HasExpire,
-		UsageReported: res.UserInfo.HasUpload && res.UserInfo.HasDownload,
-		TotalBytes:    res.UserInfo.Total,
-		ExpireMs:      res.UserInfo.ExpireMs,
-		ImportMode:    mode,
-	}
+	grp.LastUpdatedMs = model.NowMs()
+	applySubscriptionInfo(&grp, res.UserInfo)
 
 	if mode == "FULL_CONFIG" || res.HasProviders {
 		applyCtx, applyCancel := context.WithTimeout(ctx, 20*time.Second)
@@ -194,7 +183,8 @@ func (s *Server) refreshConfirmedSubscription(ctx context.Context, grp model.Pro
 	}
 	isFullMode := reqMode == "FULL_CONFIG"
 
-	res, err := s.fetchSubscriptionWithFallback(ctx, reqURL, route, reqUA, isFullMode, isFullMode && s.hasSubscriptionPolicies(grp))
+	grp.SubscriptionUrl, grp.UserAgent = reqURL, reqUA
+	res, err := s.subscriptionInput(ctx, grp, route, isFullMode && s.hasSubscriptionPolicies(grp), &confirmed)
 	if err != nil {
 		return nil, err
 	}
@@ -228,13 +218,7 @@ func (s *Server) refreshConfirmedSubscription(ctx context.Context, grp model.Pro
 		metaGrp.SourcePending = false
 		metaGrp.LastUpdatedMs = model.NowMs()
 		// Header values are a snapshot, never merge counters across refreshes.
-		metaGrp.UploadBytes = res.UserInfo.Upload
-		metaGrp.DownloadBytes = res.UserInfo.Download
-		metaGrp.TotalBytes = res.UserInfo.Total
-		metaGrp.ExpireMs = res.UserInfo.ExpireMs
-		metaGrp.QuotaReported = res.UserInfo.HasTotal
-		metaGrp.ExpiryReported = res.UserInfo.HasExpire
-		metaGrp.UsageReported = res.UserInfo.HasUpload && res.UserInfo.HasDownload
+		applySubscriptionInfo(&metaGrp, res.UserInfo)
 		_, uErr := view.UpdateGroup(metaGrp)
 		return uErr
 	}
@@ -481,4 +465,14 @@ func (s *Server) checkAndAutoUpdateDueSubscriptions() int {
 		s.broadcast("event/stateSync", s.stateSnapshot())
 	}
 	return updated
+}
+
+func applySubscriptionInfo(g *model.ProxyGroup, info parser.SubscriptionUserInfo) {
+	g.UploadBytes = info.Upload
+	g.DownloadBytes = info.Download
+	g.TotalBytes = info.Total
+	g.ExpireMs = info.ExpireMs
+	g.QuotaReported = info.HasTotal
+	g.ExpiryReported = info.HasExpire
+	g.UsageReported = info.HasUpload && info.HasDownload
 }

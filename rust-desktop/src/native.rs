@@ -183,16 +183,14 @@ pub fn perform(
             return crate::share::run(window, cmd, text);
         }
         "quit" => crate::quit(window.app_handle()),
-        "clipboard" | "image" => {
-            let image = cmd == "image";
-            let result = main_thread(window, move || unsafe {
-                take_text(lab_clipboard(i32::from(image)))
-            })?;
-            return Ok(if image {
-                json!(result)
-            } else {
-                json!(result.unwrap_or_default())
-            });
+        "clipboard" => {
+            let text = main_thread(window, || unsafe { take_text(lab_clipboard(0)) })?;
+            return Ok(json!(text.unwrap_or_default()));
+        }
+        "image" => {
+            // perform() already runs on a blocking worker. AppKit captures only
+            // the resized bitmap synchronously, then returns to the event loop.
+            return Ok(json!(unsafe { take_text(lab_clipboard(1)) }));
         }
         #[cfg(feature = "network")]
         "copy-sensitive" if value.is_string() && text.len() <= 8 << 20 => action(window, 4, text)?,
@@ -209,7 +207,7 @@ pub fn perform(
             } else {
                 None
             };
-            let result = crate::storage::inspect(&crate::core::data_path(&home), target.as_deref())
+            let result = crate::storage::inspect_home(&home, target.as_deref())
                 .map_err(|_| "storage_unavailable")?;
             return Ok(json!(result));
         }

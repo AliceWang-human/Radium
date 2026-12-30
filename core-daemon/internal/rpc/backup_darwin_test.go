@@ -289,6 +289,38 @@ func TestMacBackupRemoteConfirmation(t *testing.T) {
 	}
 }
 
+func TestMacPreparedCloudRestoreNeedsNoSecondDownload(t *testing.T) {
+	s := backupTestServer(t)
+	ss := s.store.Snapshot()
+	payload := cloudsync.BuildPayload(ss.Settings, ss.Groups, ss.Profiles, ss.Rules, nil, ss.PolicyGroups)
+	payload.RoutingProfiles = ss.RoutingProfiles
+	payload.SharedSettings.ThemeMode = "LIGHT"
+	raw, err := cloudsync.EncodeEnvelope(payload, ss.Settings.SyncEncryptionPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, commit := s.store.PrepareSubscription()
+	resp, err := s.processMacRemoteBackup(raw, view, commit, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := resp.(*cloudsync.RemoteMeta)
+	s.keepCloudPreview(meta, raw)
+	if !meta.Prepared || s.store.Settings().ThemeMode == "LIGHT" {
+		t.Fatal("preview must not apply")
+	}
+	params := map[string]any{"token": meta.Token, "confirm": true}
+	if _, err = testBackupCall(s, "sync/pull", params); err != nil {
+		t.Fatal(err)
+	}
+	if s.store.Settings().ThemeMode != "LIGHT" || len(s.cloudPreview.prepared) != 0 {
+		t.Fatal("failed to apply once")
+	}
+	if _, err = testBackupCall(s, "sync/pull", params); !errors.Is(err, errBackupStale) {
+		t.Fatal("accepted replay", err)
+	}
+}
+
 func TestReviewMacBackupOfflineDependency(t *testing.T) {
 	source := backupTestServer(t)
 	target := backupTestServer(t)

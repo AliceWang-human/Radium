@@ -157,17 +157,14 @@ void radium_clear_private_pasteboard(void) {
 }
 #endif
 
-char *lab_clipboard(int image) {
+// Called on AppKit's main queue. Do not pass the pasteboard or the source
+// NSImage to another thread. The destination has its own bounded pixel buffer.
+static NSBitmapImageRep *clipboardBitmap(void) {
     @autoreleasepool {
         NSPasteboard *board = NSPasteboard.generalPasteboard;
 #ifdef BARIUM_NETWORK
-        // A copied MCP credential must not round-trip through the WebView.
-        if ([board.types containsObject:RadiumMCPSecret]) return NULL;
+        if ([board.types containsObject:RadiumMCPSecret]) return nil;
 #endif
-        if (!image) {
-            NSString *text = [board stringForType:NSPasteboardTypeString];
-            return radium_copy_utf8(text, 8 << 20);
-        }
         NSImage *src = [[NSImage alloc] initWithPasteboard:board];
         if (!src || src.size.width <= 0 || src.size.height <= 0) return NULL;
         CGFloat scale = MIN(1, 1800.0 / MAX(src.size.width, src.size.height));
@@ -176,10 +173,29 @@ char *lab_clipboard(int image) {
             pixelsWide:rect.size.width pixelsHigh:rect.size.height bitsPerSample:8 samplesPerPixel:4
             hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
         if (!dst) return NULL;
+        NSGraphicsContext *context = [NSGraphicsContext graphicsContextWithBitmapImageRep:dst];
+        if (!context) return NULL;
         [NSGraphicsContext saveGraphicsState];
-        NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:dst];
+        NSGraphicsContext.currentContext = context;
         [src drawInRect:rect];
         [NSGraphicsContext restoreGraphicsState];
+        return dst;
+    }
+}
+
+char *lab_clipboard(int image) {
+    @autoreleasepool {
+        if (!image) {
+            NSPasteboard *board = NSPasteboard.generalPasteboard;
+#ifdef BARIUM_NETWORK
+            if ([board.types containsObject:RadiumMCPSecret]) return NULL;
+#endif
+            return radium_copy_utf8([board stringForType:NSPasteboardTypeString], 8 << 20);
+        }
+        // Encoding and conversion to a data URL run on the native worker.
+        __block NSBitmapImageRep *dst;
+        dispatch_sync(dispatch_get_main_queue(), ^{ dst = clipboardBitmap(); });
+        if (!dst) return NULL;
         NSData *png = [dst representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
         if (!png) return NULL;
         NSString *encoded = [png base64EncodedStringWithOptions:0];
@@ -273,16 +289,21 @@ void radium_install_location_notice(void) {
     }
 }
 
+static NSDictionary *networkMessages(void) {
+    NSURL *file = [NSBundle.mainBundle URLForResource:@"network-notice" withExtension:@"json"];
+    NSData *data = file ? [NSData dataWithContentsOfURL:file] : nil;
+    NSDictionary *all = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![all isKindOfClass:NSDictionary.class]) return nil;
+    NSString *lang = NSLocale.preferredLanguages.firstObject.lowercaseString;
+    BOOL trad = [lang hasPrefix:@"zh-hant"] || [lang hasPrefix:@"zh-tw"] || [lang hasPrefix:@"zh-hk"];
+    NSDictionary *text = all[trad ? @"tw" : [lang hasPrefix:@"zh"] ? @"zh" : @"en"];
+    return [text isKindOfClass:NSDictionary.class] ? text : nil;
+}
+
 bool network_notice(void) {
     @autoreleasepool {
-        NSURL *file = [NSBundle.mainBundle URLForResource:@"network-notice" withExtension:@"json"];
-        NSData *data = file ? [NSData dataWithContentsOfURL:file] : nil;
-        if (!data) return false;
-        NSDictionary *all = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        NSString *lang = NSLocale.preferredLanguages.firstObject.lowercaseString;
-        BOOL trad = [lang hasPrefix:@"zh-hant"] || [lang hasPrefix:@"zh-tw"] || [lang hasPrefix:@"zh-hk"];
-        NSDictionary *text = all[trad ? @"tw" : [lang hasPrefix:@"zh"] ? @"zh" : @"en"];
-        if (![text[@"paragraphs"] count]) return false;
+        NSDictionary *text = networkMessages();
+        if (![text[@"paragraphs"] isKindOfClass:NSArray.class] || ![text[@"paragraphs"] count]) return false;
         NSAlert *ask = [NSAlert new];
         ask.messageText = [@"Radium · " stringByAppendingString:text[@"title"]];
         ask.informativeText = [text[@"paragraphs"] componentsJoinedByString:@"\n\n"];
@@ -295,8 +316,9 @@ bool network_notice(void) {
 void network_exit_failed(void) {
     @autoreleasepool {
         NSAlert *alert = [NSAlert new];
-        alert.messageText = @"尚未确认网络恢复，已取消退出";
-        alert.informativeText = @"请等待当前操作完成，检查网络状态，手动断开后再退出。";
+        NSDictionary *text = networkMessages();
+        alert.messageText = text[@"exitFailed"] ?: @"Network recovery is not confirmed";
+        alert.informativeText = text[@"exitHint"] ?: @"Disconnect in Radium and try quitting again.";
         [alert runModal];
     }
 }

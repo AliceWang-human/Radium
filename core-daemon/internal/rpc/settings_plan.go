@@ -54,10 +54,11 @@ func (p settingsUpdate) plan(prev model.AppSettings, rawParams json.RawMessage) 
 	if len(p.TailscaleFields) > 0 {
 		candidate.Tailscale = projectTailscaleFields(prev.Tailscale, p.Settings.Tailscale, p.TailscaleFields)
 	}
+	candidate.Tailscale = config.NormalizeTailscaleConfig(candidate.Tailscale)
 	// The desktop snapshot contains only a presence flag. Never clear a
 	// hidden key on an unrelated edit, or pass it to another control server.
 	if runtime.GOOS == "darwin" && !slices.Contains(p.TailscaleFields, "authKey") {
-		if prev.Tailscale.AuthKey != "" && prev.Tailscale.ControlUrl != candidate.Tailscale.ControlUrl {
+		if prev.Tailscale.AuthKey != "" && config.NormalizeTailscaleConfig(prev.Tailscale).ControlUrl != candidate.Tailscale.ControlUrl {
 			return nil, errors.New("tailscale_control_changed")
 		}
 		if prev.Tailscale.AuthKey != "" || !slices.Contains(p.Fields, "tailscale") {
@@ -102,7 +103,6 @@ func (p settingsUpdate) plan(prev model.AppSettings, rawParams json.RawMessage) 
 	if err := external.Validate(candidate.MixedPort); err != nil {
 		return nil, err
 	}
-	candidate.Tailscale = config.NormalizeTailscaleConfig(candidate.Tailscale)
 	if candidate.Tailscale.Enabled {
 		if err := config.ValidateTailscaleConfig(candidate.Tailscale); err != nil {
 			return nil, err

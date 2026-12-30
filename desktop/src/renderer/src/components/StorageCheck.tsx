@@ -49,6 +49,7 @@ export function StorageCheck() {
             <dt>{name}</dt><dd className="font-medium tabular-nums">{formatBytes(bytes)}</dd>
           </div>)}
         </dl>
+        {!!report.updates && <p>{t('更新暂存（不随数据迁移）','更新暫存（不隨資料移轉）','Update cache (excluded from migration)')} · {formatBytes(report.updates)}</p>}
         {!idle && <p>{t('请等写入结束并停止代理，再迁移数据。','請等寫入結束並停止代理，再移轉資料。','Finish pending writes and stop the proxy before migrating.')}</p>}
         {report.tailscale && <p>{t('检测到 Tailscale 设备状态。换机请重新登录。','找到 Tailscale 裝置狀態。換機請重新登入。','Tailscale device state detected. Sign in again on the new Mac.')}</p>}
         {report.skipped > 0 && <p>{t('跳过链接或特殊文件','略過連結或特殊檔案','Skipped links or special files')} · {report.skipped}</p>}

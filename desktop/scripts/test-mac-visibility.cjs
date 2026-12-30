@@ -68,7 +68,7 @@ function fixture(page, script, { hidden = false, mac = true, profiles = [] } = {
     'react/jsx-runtime': { jsx, jsxs: jsx },
     '@/utils/identity': { isMacDesktop: mac, isMacLab: mac },
     '@/utils/format': { formatBytes: String },
-    '@/store/useAppStore': { useAppStore: select => select(state) },
+    '@/store/useAppStore': { useAppStore: Object.assign(select => select(state), { getState: () => state }) },
     '@/i18n/strings': { resolveStrings: () => ({ connectionsActive: String }) },
     '@/prism/PrismKit': components, '@/prism/HacIcon': components, '@/prism/PrismLayout': components
   }
@@ -86,7 +86,7 @@ function fixture(page, script, { hidden = false, mac = true, profiles = [] } = {
   modules['@shared/types'] = load(sharedTypes)
   load(script)[page]({})
   return {
-    requests, commits, timers, listeners, snapshots,
+    state, requests, commits, timers, listeners, snapshots,
     hide(value) { document.hidden = value; for (const fn of listeners) fn() },
     tick(delay) {
       assert.equal(timers.size, 1)
@@ -108,6 +108,20 @@ test('traffic totals keep the labels captured before a restore that reuses the I
   const labels = f.snapshots[0].labels
   assert.deepEqual({ ...labels.get(1) }, { name: 'Old', protocol: 'SOCKS5' })
   assert.equal(labels.has(0), false)
+  f.dispose()
+})
+
+test('a restored configuration invalidates the old traffic request but the next poll uses the new labels', async () => {
+  const f = fixture('TrafficStatsPage', compile('pages/TrafficStatsPage.tsx'), { profiles: [{ id: 1, name: 'Old' }] })
+  f.state.configRevision = 9
+  f.state.profiles = [{ id: 1, name: 'Restored' }]
+  f.requests[0].resolve()
+  await flush()
+  assert.equal(f.snapshots.length, 0)
+  f.tick(5000)
+  f.requests[1].resolve()
+  await flush()
+  assert.equal(f.snapshots[0].labels.get(1).name, 'Restored')
   f.dispose()
 })
 

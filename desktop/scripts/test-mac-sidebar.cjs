@@ -49,6 +49,7 @@ function desktop(edition = 'release', width = 1120, isRadium = false) {
     return exports
   }
   modules['@shared/types'] = load('../../shared/types.ts')
+  modules['@/i18n/locale'] = load('i18n/locale.ts')
   modules['@/utils/format'] = load('utils/format.ts')
   modules['@/utils/macAccess'] = load('utils/macAccess.ts')
   modules['@/i18n/strings'] = load('i18n/strings.ts')

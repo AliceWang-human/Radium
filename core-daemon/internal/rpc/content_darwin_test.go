@@ -1,7 +1,9 @@
 package rpc
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -97,5 +99,62 @@ func TestSyncSelectedContent(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSyncContentKeepsReferencesAndInputs(t *testing.T) {
+	a, b := backupTestServer(t), backupTestServer(t)
+	migrationGroup(t, b, "https://example.invalid/other")
+	const url = "https://example.invalid/shared"
+	local, node := migrationGroup(t, b, url)
+	source, remote := migrationGroup(t, a, url)
+	payload := cloudsync.SyncPayload{Content: cloudsync.Subscriptions, Groups: []model.ProxyGroup{source}, Profiles: []model.ProxyProfile{remote}}
+	view, _ := b.store.PrepareSubscription()
+	if err := view.MergeContent(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if n, ok := view.GetProfile(node.ID); !ok || n.GroupID != local.ID {
+		t.Fatal("matching subscription lost its local ID")
+	}
+	payload.Profiles[0].Config.Server = "other.invalid"
+	view, _ = b.store.PrepareSubscription()
+	before := view.Snapshot()
+	if err := view.MergeContent(&payload); err == nil || !reflect.DeepEqual(view.Snapshot(), before) {
+		t.Fatal("rule target changed on a name-only match")
+	}
+	payload.Content = cloudsync.Routing
+	payload.PolicyGroups = a.store.PolicyGroups()
+	payload.Profiles[0].Config.Server = remote.Config.Server
+	original, _ := json.Marshal(payload)
+	for range 2 {
+		view, _ = b.store.PrepareSubscription()
+		if err := view.MergeContent(&payload); err != nil {
+			t.Fatal(err)
+		}
+		after, _ := json.Marshal(payload)
+		if !bytes.Equal(original, after) {
+			t.Fatal("rebasing mutated the input snapshot")
+		}
+	}
+}
+func TestSyncEncryptedPolicy(t *testing.T) {
+	s := backupTestServer(t)
+	initial := s.store.Snapshot()
+	doc := cloudsync.BuildPayload(initial.Settings, initial.Groups, initial.Profiles, initial.Rules, nil, initial.PolicyGroups)
+	for _, tc := range []struct {
+		pass string
+		want error
+	}{{"", cloudsync.ErrEncryptionRequired}, {"old-fixture-pass", errBackupPassword}} {
+		raw, err := cloudsync.EncodeEnvelope(doc, tc.pass)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view, commit := s.store.PrepareSubscription()
+		if _, err = s.processMacRemoteBackup(raw, view, commit, false, ""); !errors.Is(err, tc.want) {
+			t.Fatalf("unexpected format decision: %v", err)
+		}
+		if !reflect.DeepEqual(initial, s.store.Snapshot()) || s.cloudPreview.token != "" {
+			t.Fatal("invalid remote changed local state")
+		}
 	}
 }

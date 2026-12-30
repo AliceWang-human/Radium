@@ -43,7 +43,7 @@ test('a future local version updates the packages and embedded notes together', 
 
 test('release verification rejects identity, translation, channel and origin drift', t => {
   const {read, write, check} = fixture(t)
-  for (const options of [{tag:'other'},{asset:'other.dmg'},{channel:'unknown'},{qaFeed:'x'},{failBoot:1}]) {
+  for (const options of [{tag:'other'},{asset:'other.dmg'},{channel:'unknown'},{qaFeed:'x'},{failBoot:1},{failSwap:'1'}]) {
     assert.throws(()=>check(options),/Radium release/)
   }
   assert.equal(check({channel:'qa-updater',qaFeed:'a'.repeat(64)}).tag,base.tag)

@@ -1,6 +1,6 @@
 # Barium Rust Lab · 第 1 阶段
 
-> 本文记录早期 Rust 只读原型，保留原版本语境。当前 Radium v1.0.6 使用 React、WebKit、Rust/Tauri 和 Go 网络核心。请从[构建与更新](../rust-desktop/UPDATES.md)或[维护说明](../docs/maintenance.md)进入。
+> 本文记录早期 Rust 只读原型，保留原版本语境。当前 Radium v1.0.7 使用 React、WebKit、Rust/Tauri 和 Go 网络核心。请从[构建与更新](../rust-desktop/UPDATES.md)或[维护说明](../docs/maintenance.md)进入。
 
 基于 [v1.0.5](https://github.com/AliceWang-human/Barium/tree/v1.0.5) 的 Apple 芯片 macOS 只读原型。它在独立窗口中显示实验核心、合成节点与规则计数和日志级别。现有 Electron 版仍是正式应用。两者的启动、构建和安装路径分开。
 

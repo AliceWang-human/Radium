@@ -15,11 +15,17 @@ export function members(profiles: ProxyProfile[], groupId: number) {
 }
 
 // Traffic and latency updates must not discard the current selection.
-export function sameSource(group: ProxyGroup, rows: ProxyProfile[], groups: ProxyGroup[], profiles: ProxyProfile[]) {
+export function sameSource(group: ProxyGroup, rows: ProxyProfile[], groups: ProxyGroup[], profiles: ProxyProfile[],
+  scope: ShareScope = 'group', ids: ReadonlySet<number> = new Set()) {
   const live = groups.find(g => g.id === group.id)
   if (!live || live.type !== group.type || live.name !== group.name || live.subscriptionUrl !== group.subscriptionUrl) return false
-  const next = members(profiles, group.id)
-  return next.length === rows.length && rows.every((p, i) => {
+  if (scope === 'subscription') return true
+  const chosen = (list: ProxyProfile[]) => scope === 'selection' ? list.filter(p => ids.has(p.id)) : list
+  const expected = chosen(rows)
+  if (scope === 'selection' && expected.length !== ids.size) return false
+  let next: ProxyProfile[]
+  try { next = chosen(members(profiles, group.id)) } catch { return false }
+  return next.length === expected.length && expected.every((p, i) => {
     const n = next[i]
     return n.id === p.id && n.name === p.name && n.createdAt === p.createdAt && n.protocol === p.protocol &&
       (n.config === p.config || JSON.stringify(n.config) === JSON.stringify(p.config))
@@ -47,7 +53,7 @@ export async function prepareShare(
   if (!chosen.length || (scope === 'selection' && chosen.length !== selected.size)) throw new Error('selection')
   let lines: string[]
   const fields = new Set<string>()
-  if (chosen.length === all.length) {
+  if (scope === 'group') {
     const result = await api.group(group.id)
     result.fields?.forEach(f => fields.add(f))
     lines = result.links ? result.links.split('\n') : []

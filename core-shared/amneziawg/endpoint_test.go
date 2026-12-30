@@ -40,6 +40,10 @@ func TestDeviceConfigRejectsInjectedOptions(t *testing.T) {
 			t.Errorf("invalid option accepted: %v", fields)
 		}
 	}
+	opts.Amnezia = map[string]string{"i1": "<b 0XABcd><d 0XABcd>"}
+	if got, err := deviceConfig(opts, peer); err != nil || !strings.Contains(got, "<b 0xABcd><d 0XABcd>") {
+		t.Fatal("byte prefix normalization", err)
+	}
 	opts.Amnezia = map[string]string{"s3": "5", "s4": "10", "h1": "1024-1200"}
 	config, err := deviceConfig(opts, peer)
 	if err != nil || !strings.Contains(config, "h1=1024-1200\n") {

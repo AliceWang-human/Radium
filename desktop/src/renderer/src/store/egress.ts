@@ -1,4 +1,4 @@
-import type { AppSettings, CoreStatus, EgressIpInfo } from '@shared/types'
+import { resolveActiveGroupId, scopedPolicies, type AppSettings, type CoreStatus, type EgressIpInfo } from '@shared/types'
 import { isMacDesktop, isRadium, macCommands } from '@/utils/identity'
 import { macText } from '@/utils/macAccess'
 import type { AppStoreState, AppWrite } from './model'
@@ -42,6 +42,7 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
   let pendingEgressResync = false
   let lastEgressProbeKey: string | null = null
   let inFlightProbeKey: string | null = null
+  let limitedProbeKey: string | null = null
   let lastEgressSuccessMs = 0
   let egressDelayTimer: number | null = null
   let egressRetryTimer: number | null = null
@@ -100,16 +101,22 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
     return { egressIp: null, egressPreview: null, egressLoading: false, egressError: null }
   }
 
-  type PathState = Pick<AppStoreState,'runtimeGroups'|'profiles'|'policyGroups'|'egressTargetGroupTag'>
+  type PathState = Pick<AppStoreState,'runtimeGroups'|'groups'|'profiles'|'policyGroups'|'egressTargetGroupTag'>
   function route(settings: AppSettings, useProxy: boolean, state: PathState) {
     const { runtimeGroups: groups, egressTargetGroupTag: wanted } = state
-    const target = useProxy && settings.policyGroupsEnabled
-      ? (wanted && groups.some(g => g.tag === wanted) ? wanted : groups[0]?.tag || state.policyGroups[0]?.tag || '')
-      : ''
+    let target = ''
+    if (useProxy && settings.policyGroupsEnabled) {
+      const sources = state.groups ?? []
+      const id = resolveActiveGroupId(sources, state.profiles, settings)
+      const policies = scopedPolicies(sources.find(g => g.id === id), state.policyGroups).filter(g => !g.hidden)
+      target = wanted && (groups.some(g => g.tag === wanted) || policies.some(g => g.tag === wanted))
+        ? wanted : groups[0]?.tag || policies[0]?.tag || ''
+    }
     return { target, ...resolveDesktopEgressRoute(settings, useProxy, groups, state.profiles, target, hostEpoch) }
   }
 
   function signature(status: CoreStatus, state: PathState & {settings: AppSettings}, pending = false) {
+    if (isMacDesktop && status.state === 'STOPPED') return 'idle'
     const {settings} = state
     const useProxy = status.state === 'RUNNING' && settings.outboundMode !== 'DIRECT'
     // Compare the effective route even if the profile ID and core PID have
@@ -178,6 +185,10 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
         const clean = tag && tag.trim() ? tag.trim() : null
         if (get().egressTargetGroupTag !== clean) {
           const state = get()
+          if (isMacDesktop && state.status?.state === 'STOPPED') {
+            set({ egressTargetGroupTag: clean })
+            return
+          }
           routeEpoch++
           if (state.status && state.settings) lastCommittedRouteSig = signature(state.status, {
             ...state, settings: state.settings, egressTargetGroupTag: clean
@@ -219,12 +230,14 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
         const existingLoading = get().egressLoading
         const existingError = get().egressError
         const pathFlipped = existingInfo !== null && existingInfo.isDirect !== expectedDirect
+        if (probeKey === limitedProbeKey && !opts?.manual) return
+        limitedProbeKey = null
         const routeChanged = lastEgressProbeKey !== null && lastEgressProbeKey !== probeKey
 
         // Never fire non-forced background or off-tab probes; defer until Dashboard is visible
         if (!force && (!appForeground || !dashboardVisible)) {
           if (pathFlipped || (inFlightProbeKey !== null && inFlightProbeKey !== probeKey) || routeChanged) {
-            set(cancelMacEgress())
+            set(cancelMacEgress(true))
           }
           pendingEgressResync = true
           return
@@ -258,7 +271,7 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
           if (egressProbeSeq !== seq) return false
           if (epoch === epochOf() && hostEpoch === probeHostEpoch && coreEpoch === probeCore &&
               routeEpoch === probeRoute && (!idleOnce || canRefreshIdleIp(get()))) return true
-          set(cancelMacEgress())
+          set(cancelMacEgress(true))
           return false
         }
         const runProbe = async () => {
@@ -266,7 +279,7 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
           idleScheduled = false
           if (idleOnce && !appForeground) {
             idleIpDue = true
-            set(cancelMacEgress())
+            set(cancelMacEgress(true))
             return
           }
           try {
@@ -325,7 +338,7 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
             preview = null
             inFlightProbeKey = null
             if (macProbeCancelled(err)) {
-              set(cancelMacEgress())
+              set(cancelMacEgress(true))
               return
             }
             if (clearStaleInfo && cacheKey) {
@@ -338,6 +351,10 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
               egressError: (err as Error)?.message || 'Inspection failed'
             }))
             // Foreground-only backoff recheck (15s -> 45s) while Dashboard is visible
+            if (isRadium && /mac_egress_limited/.test(String(err))) {
+              limitedProbeKey = probeKey
+              return
+            }
             const nextDelay = EGRESS_RECHECK_DELAYS_MS[retryStep]
             if (nextDelay && appForeground && dashboardVisible && (!isMacDesktop || get().status?.state === 'RUNNING')) {
               egressRetryTimer = scope.later(() => {
@@ -397,6 +414,10 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
         const prev = dashboardVisible
         dashboardVisible = visible
         if (!visible) {
+          if (get().status?.state === 'RUNNING' && inFlightProbeKey) {
+            set(cancelMacEgress(true))
+            pendingEgressResync = true
+          }
           if (egressRetryTimer !== null) {
             scope.clear(egressRetryTimer)
             egressRetryTimer = null

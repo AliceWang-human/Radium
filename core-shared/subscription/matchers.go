@@ -18,16 +18,6 @@ func MatcherExpression(kind, expr string) (string, error) {
 		_, err := regexp.Compile(expr)
 		return expr, err
 	}
-	flags := ""
-	if strings.HasPrefix(expr, "(?i)") {
-		flags = "(?i)"
-		expr = strings.TrimPrefix(expr, flags)
-	}
-	start := "[^/]*"
-	if strings.HasPrefix(expr, "^") {
-		start = ""
-		expr = expr[1:]
-	}
 	tree, err := syntax.Parse(expr, syntax.Perl)
 	if err != nil {
 		return "", err
@@ -56,8 +46,27 @@ func MatcherExpression(kind, expr string) (string, error) {
 		}
 		return true
 	}
-	if !basename(tree) {
-		return "", errors.New("cannot express process name as a basename")
+	// A leading anchor belongs to its branch only. Translating after
+	// parsing keeps ^foo|bar$ distinct from ^(foo|bar)$.
+	branches := []*syntax.Regexp{tree}
+	if tree.Op == syntax.OpAlternate {
+		branches = tree.Sub
 	}
-	return flags + "(?:^|/)" + start + "(?:" + tree.String() + ")[^/]*$", nil
+	parts := make([]string, 0, len(branches))
+	for _, branch := range branches {
+		start := "[^/]*"
+		if branch.Op == syntax.OpBeginText || (branch.Op == syntax.OpConcat && branch.Sub[0].Op == syntax.OpBeginText) {
+			start = ""
+			if branch.Op == syntax.OpConcat {
+				branch.Sub = branch.Sub[1:]
+			} else {
+				branch.Op = syntax.OpEmptyMatch
+			}
+		}
+		if !basename(branch) {
+			return "", errors.New("cannot express process name as a basename")
+		}
+		parts = append(parts, start+"(?:"+branch.String()+")")
+	}
+	return "(?:^|/)(?:" + strings.Join(parts, "|") + ")[^/]*$", nil
 }

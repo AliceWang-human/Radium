@@ -104,12 +104,20 @@ plutil -lint "$app/Contents/Info.plist"
 BARIUM_FEATURES="$features" node --input-type=module -e '
   import { macNotice, MAC_NOTICE_REVISION, MAC_NETWORK_NOTICE_REVISION } from "./desktop/src/shared/mac-disclaimer.ts"
   const updates = process.env.BARIUM_FEATURES !== "network"
-  console.log(JSON.stringify({
+  const notice = {
     revision: updates ? MAC_NETWORK_NOTICE_REVISION : MAC_NOTICE_REVISION,
     en: macNotice("en", false, true, updates),
     zh: macNotice("zh-CN", false, true, updates),
     tw: macNotice("zh-TW", false, true, updates)
-  }))
+  }
+  for (const locale of ["en", "zh", "tw"]) {
+    const {title, agree, exit, exitFailed, exitHint, paragraphs} = notice[locale]
+    if (!Array.isArray(paragraphs) || !paragraphs.length ||
+        ![title, agree, exit, exitFailed, exitHint, ...paragraphs].every(s => typeof s === "string" && s.trim())) {
+      throw new Error("Invalid network notice for " + locale)
+    }
+  }
+  console.log(JSON.stringify(notice))
 ' > "$resources/network-notice.json"
 codesign --force --sign - --options runtime "$app"
 codesign --verify --deep --strict "$app"

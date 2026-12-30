@@ -94,6 +94,7 @@ type Fallback struct {
 	idleTimeout                  time.Duration
 	history                      *urltest.HistoryStorage
 	probes                       probeQueue
+	lastRecheck                  atomic.Int64
 	selectedTCP                  common.TypedValue[adapter.Outbound]
 	selectedUDP                  common.TypedValue[adapter.Outbound]
 	interruptGroup               *interrupt.Group
@@ -296,19 +297,25 @@ func (f *Fallback) checkOutbounds(ctx context.Context, force bool) {
 func (f *Fallback) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
 	run := f.probes.begin(ctx, false)
 	if run == nil {
-		return map[string]uint16{}, ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if f.closed.Load() {
+			return nil, net.ErrClosed
+		}
+		return nil, E.New("fallback probe already running")
 	}
-	return f.runProbe(run, force)
+	return f.runProbe(run, force, f.outbounds)
 }
 
-func (f *Fallback) runProbe(ctx context.Context, force bool) (map[string]uint16, error) {
-	result := group.URLTestOutbounds(ctx, f.outbound, f.history, f.logger, f.outbounds, f.link, f.interval, force)
+func (f *Fallback) runProbe(ctx context.Context, force bool, targets []adapter.Outbound) (map[string]uint16, error) {
+	result := group.URLTestOutbounds(ctx, f.outbound, f.history, f.logger, targets, f.link, f.interval, force)
 	if ctx.Err() == nil {
 		f.PerformUpdateCheck()
 	}
 	err := ctx.Err()
 	if next := f.probes.finish(); next != nil {
-		go f.runProbe(next, true)
+		go f.runProbe(next, true, f.outbounds)
 	}
 	return result, err
 }
@@ -356,15 +363,38 @@ func (f *Fallback) PerformUpdateCheck() {
 	}
 }
 
-func (f *Fallback) InterfaceUpdated(ctx context.Context) {
+func (f *Fallback) InterfaceUpdated(_ context.Context) {
 	if !f.started.Load() {
 		return
 	}
 	if f.pause != nil && (f.pause.IsDevicePaused() || f.pause.IsNetworkPaused()) {
 		return
 	}
-	if run := f.probes.begin(ctx, true); run != nil {
-		go f.runProbe(run, true)
+	if run := f.probes.begin(f.ctx, true); run != nil {
+		go f.runProbe(run, true, f.outbounds)
+	}
+}
+
+// A destination can refuse a connection while the proxy is healthy.
+// Recheck just that path against the configured URL before changing history.
+func (f *Fallback) recheck(ob adapter.Outbound, network string, err error) {
+	if E.IsClosedOrCanceled(err) || f.history == nil || f.closed.Load() {
+		return
+	}
+	if tag := group.RealTag(ob, network); tag != ob.Tag() {
+		leaf, ok := f.outbound.Outbound(tag)
+		if !ok {
+			return
+		}
+		ob = leaf
+	}
+	now := time.Now().Unix()
+	previous := f.lastRecheck.Load()
+	if now-previous < 5 || !f.lastRecheck.CompareAndSwap(previous, now) {
+		return
+	}
+	if run := f.probes.begin(f.ctx, false); run != nil {
+		go f.runProbe(run, true, []adapter.Outbound{ob})
 	}
 }
 
@@ -391,10 +421,7 @@ func (f *Fallback) DialContext(ctx context.Context, network string, destination 
 		return f.interruptGroup.NewConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
 	}
 	f.logger.ErrorContext(ctx, err)
-	if !E.IsClosedOrCanceled(err) && f.history != nil {
-		f.history.DeleteURLTestHistory(group.RealTag(ob, netName))
-		f.PerformUpdateCheck()
-	}
+	f.recheck(ob, netName, err)
 	return nil, err
 }
 
@@ -412,9 +439,6 @@ func (f *Fallback) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
 		return f.interruptGroup.NewPacketConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
 	}
 	f.logger.ErrorContext(ctx, err)
-	if !E.IsClosedOrCanceled(err) && f.history != nil {
-		f.history.DeleteURLTestHistory(group.RealTag(ob, N.NetworkUDP))
-		f.PerformUpdateCheck()
-	}
+	f.recheck(ob, N.NetworkUDP, err)
 	return nil, err
 }

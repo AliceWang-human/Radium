@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -80,8 +81,8 @@ func portProblem(code, controller string, port int, cause error) error {
 var errLocalPortNotReady = errors.New("local_port_not_ready")
 
 func publicProblem(err error) publicIssue {
-	// Preserve the successful remote write even if local persistence also failed.
-	for _, known := range []error{errUploadReceipt, errLocalPortNotReady, errMacStartCancelled, errMacProbeCancelled, engine.ErrEgressTimeout, engine.ErrEgressLimited, engine.ErrEgressUnavailable} {
+	// A failed rollback or completed remote write takes priority over its inner error.
+	for _, known := range []error{errUploadReceipt, errSelectionRecovery, errLocalPortNotReady, errMacStartCancelled, errMacProbeCancelled, engine.ErrEgressTimeout, engine.ErrEgressLimited, engine.ErrEgressUnavailable} {
 		if errors.Is(err, known) {
 			return newIssue(known.Error(), "", 0)
 		}
@@ -93,6 +94,16 @@ func publicProblem(err error) publicIssue {
 	var issue parser.ImportIssue
 	if errors.As(err, &issue) {
 		return newIssue(string(issue), "", 0)
+	}
+	switch {
+	case errors.Is(err, store.ErrStagedRevisionConflict):
+		return newIssue("configuration_changed", "", 0)
+	case errors.Is(err, store.ErrReferenced):
+		return newIssue("configuration_referenced", "", 0)
+	case errors.Is(err, context.DeadlineExceeded):
+		return newIssue("operation_timeout", "", 0)
+	case errors.Is(err, context.Canceled):
+		return newIssue("operation_cancelled", "", 0)
 	}
 	code := err.Error()
 	switch code {

@@ -43,6 +43,7 @@ cases="$cases|"'^Test(SeparateTrafficResetPreservesPendingProfileTraffic|BatchUr
 cases="$cases|"'^Test(FastSelectionFailureMatrix|StreamRegistrationAndBatchCancellation|UploadReceiptSurvivesLostCommitAndRestart|ReceiptFailureDoesNotExposeLocalFailure|AdmissionAndExpiry|CancellationBoundaryAndRetention|RefreshStopsOnlyAtBoundary)$'
 cases="$cases|"'^Test(PreviewWaitsForRulePublication|SnapshotRevisionNeverCollidesUnderConcurrentStoreUpdate|ReviewSnapshotGenerationAndBoundedRetry|UnmatchedDNSProbeCanBeDisabled|HostsRequireConfirmationOnChange|SubscriptionCompatibilityStreamPlugins)$'
 cases="$cases|"'^Test(AuthDeadline|AuthFrameKeepsPipelinedImport|RequestBudgetLeavesStopAvailable|WrappedPublicCodes|ScheduledRefreshCanStopBeforeButNotDuringPublication|InvalidLegacyStateIsNotReplaced|ProviderRace.*|ProviderSlowOrganizationForSameAddress|ProcessRegex.*)$'
+cases="$cases|"'^Test(CheckpointTraffic.*|ReviewStagedPolicyAndUndoIsolation|CampusEndpointResolverScope|Hysteria2PortableBandwidth|RouteDeferredSets|PolicyRepairUsesNestedSelection|SyncContentKeepsReferencesAndInputs|SyncEncryptedPolicy)$'
 # Stage sources and rule fixtures inside the sandbox. The installed application
 # and the user's home (including a checkout under /Users) remain inaccessible.
 mkdir -p "$scratch/src"
@@ -55,15 +56,20 @@ cp -R scripts/with_clash_names.go scripts/with_clash_names_test.go scripts/adapt
   # The local HTTP/2 echo peer must advertise extended CONNECT.
   export GODEBUG=http2xconnect=1
   packaged_go test -mod=readonly -trimpath -timeout=90s -exec "$scratch/fence" -count=3 -shuffle=on -tags "$tags" -v ./subscription ./rulematch ./transportopt ./dnsaddress ./internal/conntrack ./internal/session ./topology ./internal/destination
+  protocols='DeviceConfigRejectsInjectedOptions|RestlsPluginDuplexReconnect|ClientCertificateRenewalReusesIdentity'
+  protocols+='|JuicityDatagramDeadlineBoundaries|JuicityOutboundTCPUDPAndCertPinning|(Masque|Juicity)ResetCancelsOpenAndCloseIsFinal'
+  protocols+='|Masque(OutboundDatagramAndCapsuleModes|PacketDomainChoosesCompatibleFamily|CancelAtResponse|ShutdownUnblocksCapsuleWriter)'
+  protocols+='|Naive(UOTVersions|HTTP2InterfaceUpdatedReleasesOldTCPConn|HTTP3Lifecycle)|XHTTPHTTP(2ResetReleasesOldTCPConn|3Lifecycle)'
+  protocols+='|TrustTunnelH2AndH3TCPAndUDP|PaddingReadMakesProgress|OptionLimitsBeforeClientCreation|PacketAddrRejectsDomainsOnBothUDPPaths'
   packaged_go test -mod=readonly -trimpath -timeout=90s -exec "$scratch/fence" -count=3 -shuffle=on -tags "$tags" -v \
-    -run '^Test(NaiveUOTVersions|MasqueOutboundDatagramAndCapsuleModes|RestlsPluginDuplexReconnect|NaiveHTTP2InterfaceUpdatedReleasesOldTCPConn|XHTTPHTTP2ResetReleasesOldTCPConn|(Masque|Juicity)ResetCancelsOpenAndCloseIsFinal|PaddingReadMakesProgress|OptionLimitsBeforeClientCreation|PacketAddrRejectsDomainsOnBothUDPPaths|ClientCertificateRenewalReusesIdentity)$' \
-    ./ssplugin ./naiveoutbound ./xhttp ./masqueoutbound ./juicityoutbound
+    -run "^Test($protocols)$" \
+    ./ssplugin ./naiveoutbound ./xhttp ./masqueoutbound ./juicityoutbound ./amneziawg ./trusttunneloutbound
   packaged_go test -mod=readonly -trimpath -timeout=90s -exec "$scratch/fence" -count=3 -shuffle=on -tags "$tags" -v \
-    -run '^Test(CancelledHandshakeClosesLateResponse|StreamDeadlinesAndPartialUDP|RejectLargeDatagramBeforeBody|ReadFirstSendsAddressOnce|BoundedDeflateFrames|TicketReadsFragmentedAndCoalescedRecords|EarlySessionDataFailsCleanly|HostsPreserveExplicitBlocksAndTailscale|ProbeQueueSwitchesNetwork|Hy2.*)$' \
+    -run '^Test(CancelledHandshakeClosesLateResponse|StreamDeadlinesAndPartialUDP|RejectLargeDatagramBeforeBody|ReadFirstSendsAddressOnce|BoundedDeflateFrames|TicketReadsFragmentedAndCoalescedRecords|EarlySessionDataFailsCleanly|HostsPreserveExplicitBlocksAndTailscale|HostsUnrelatedDenyDoesNotPromoteResolver|OverridePrivateGeoIP|FallbackConfirmsFailures|ProbeQueueSwitchesNetwork|Hy2.*)$' \
     ./trusttunneloutbound ./ssroutbound ./override ./outboundgroup
   packaged_go test -mod=readonly -trimpath -timeout=90s -exec "$scratch/fence" -count=3 -shuffle=on -tags "$tags" -v \
     -run '^Test(SuppressedController|DoHFallback|NodeBootstrap|BuildDoHDestination|DoHTransport|WaitForEndpoint|ProbeStatusOK)' ./controller ./runtime
-  packaged_go vet -mod=readonly -tags "$tags" ./subscription ./controller ./topology ./override ./runtime ./dnsaddress ./internal/conntrack ./internal/session ./internal/quicutil ./internal/destination ./ssroutbound ./probehttp ./outboundgroup ./naiveoutbound ./xhttp ./trusttunneloutbound ./masqueoutbound ./juicityoutbound ./rulematch ./transportopt ./ssplugin
+  packaged_go vet -mod=readonly -tags "$tags" ./subscription ./controller ./topology ./override ./runtime ./dnsaddress ./internal/conntrack ./internal/session ./internal/quicutil ./internal/destination ./ssroutbound ./probehttp ./outboundgroup ./naiveoutbound ./xhttp ./trusttunneloutbound ./masqueoutbound ./juicityoutbound ./amneziawg ./rulematch ./transportopt ./ssplugin
 )
 (
   cd "$scratch/src/core-daemon"
@@ -105,6 +111,6 @@ cp -R scripts/with_clash_names.go scripts/with_clash_names_test.go scripts/adapt
     echo "=== desktop $run ==="
     npm --offline run typecheck
     node scripts/test-background.cjs
-    node --test --test-timeout=30000 --test-reporter=tap scripts/test-{write-replay,review-105,maintenance,config-inputs,review,subscription-ui,barium-update,mac-update-ui,release-notes,mac-disclaimer,mac-window-security,core-client,lightweight,lightweight-main,mac-lab,mac-backup,mac-local-port,mac-helper-ui,mac-sidebar,mac-per-app,mac-guide,mac-locales,mac-visibility,sysproxy,updater,local-tools}.cjs ../scripts/test_update_feed.mjs ../scripts/test-radium-release.mjs ../scripts/test-rpc-contract.mjs
+    node --test --test-timeout=30000 --test-reporter=tap scripts/test-{write-replay,review-105,maintenance,config-inputs,review,subscription-ui,barium-update,mac-update-ui,release-notes,mac-disclaimer,mac-window-security,core-client,lightweight,lightweight-main,mac-lab,mac-backup,mac-local-port,mac-helper-ui,mac-sidebar,mac-per-app,mac-guide,mac-locales,mac-visibility,sysproxy,updater,local-tools}.cjs ../scripts/test-dashboard.mjs ../scripts/test_update_feed.mjs ../scripts/test-radium-release.mjs ../scripts/test-rpc-contract.mjs
   done
 )

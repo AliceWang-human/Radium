@@ -1,6 +1,6 @@
 # 构建 Barium
 
-> 本文记录 Barium 的 Electron 打包流程，保留原版本语境。当前 Radium v1.0.6 使用 React、WebKit、Rust/Tauri 和 Go 网络核心。请从[构建与更新](../rust-desktop/UPDATES.md)或[维护说明](../docs/maintenance.md)进入。
+> 本文记录 Barium 的 Electron 打包流程，保留原版本语境。当前 Radium v1.0.7 使用 React、WebKit、Rust/Tauri 和 Go 网络核心。请从[构建与更新](../rust-desktop/UPDATES.md)或[维护说明](../docs/maintenance.md)进入。
 
 [返回首页](../README.md) · [English](README.en.md) · [安装指南](../docs/guide.md)
 

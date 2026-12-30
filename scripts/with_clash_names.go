@@ -127,7 +127,8 @@ func build() error {
 		return err
 	}
 	module := filepath.Base(wd)
-	if len(os.Args) < 3 || (module != "core-daemon" && module != "core-shared" && module != "libcore") {
+	manifest := len(os.Args) == 2 && os.Args[1] == "--manifest"
+	if (!manifest && len(os.Args) < 3) || (module != "core-daemon" && module != "core-shared" && module != "libcore") {
 		return fmt.Errorf("run with_clash_names.go from core-daemon, core-shared or libcore with a build command")
 	}
 	target := os.Getenv("HACBOX_TARGET_OS")
@@ -195,6 +196,16 @@ func build() error {
 		if err := os.CopyFS(filepath.Join(tmp, "sing-box"), extra); err != nil {
 			return err
 		}
+	}
+	if manifest {
+		// Only report a plan after the same version and source checks used by
+		// the package builder have run. Never include checkout or cache paths.
+		type entry struct{ ID, Module, Version, File, Regression, RemoveWhen string }
+		entries := make([]entry, 0, len(adapters))
+		for _, a := range adapters {
+			entries = append(entries, entry{a.ID, a.Module, copied[a.Module], a.File, a.Regression, a.RemoveWhen})
+		}
+		return json.NewEncoder(os.Stdout).Encode(entries)
 	}
 	return run(exec.Command(os.Args[1], os.Args[2:]...))
 }

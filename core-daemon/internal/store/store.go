@@ -51,6 +51,7 @@ type Store struct {
 	probeIndex          map[int64]int
 	probeRevision       uint64
 	profileTrafficDirty bool
+	profileCheckpointed bool
 	configRevision      uint64
 	stageRevision       uint64 // immutable parent revision captured by PrepareSubscription
 	stageBase           *persistedData
@@ -647,6 +648,7 @@ func (s *Store) saveLocked() error {
 		return err
 	}
 	s.profileTrafficDirty = false
+	s.profileCheckpointed = false
 	return nil
 }
 
@@ -746,6 +748,15 @@ func cloneProxyProfiles(in []model.ProxyProfile) []model.ProxyProfile {
 	return out
 }
 
+func clonePolicyGroups(in []model.PolicyGroup) []model.PolicyGroup {
+	out := slices.Clone(in)
+	for i, g := range in {
+		out[i].MemberRefs = slices.Clone(g.MemberRefs)
+		out[i].SourceGroupIds = slices.Clone(g.SourceGroupIds)
+	}
+	return out
+}
+
 func clonePersistedData(in persistedData) persistedData {
 	cp := in
 	cp.SyncBases = maps.Clone(in.SyncBases)
@@ -754,15 +765,7 @@ func clonePersistedData(in persistedData) persistedData {
 	cp.Groups = append([]model.ProxyGroup(nil), in.Groups...)
 	cp.Profiles = cloneProxyProfiles(in.Profiles)
 	cp.Rules = append([]model.RoutingRule{}, in.Rules...)
-	if in.PolicyGroups != nil {
-		cp.PolicyGroups = make([]model.PolicyGroup, len(in.PolicyGroups))
-		for i, g := range in.PolicyGroups {
-			pg := g
-			pg.MemberRefs = slices.Clone(g.MemberRefs)
-			pg.SourceGroupIds = slices.Clone(g.SourceGroupIds)
-			cp.PolicyGroups[i] = pg
-		}
-	}
+	cp.PolicyGroups = clonePolicyGroups(in.PolicyGroups)
 	if in.CustomRuleSets != nil {
 		cp.CustomRuleSets = append([]model.RuleSetEntry(nil), in.CustomRuleSets...)
 	}
@@ -2102,8 +2105,13 @@ func (s *Store) AddProfileTraffic(id int64, txDelta, rxDelta int64) error {
 func (s *Store) SnapshotProfileTraffic() map[int64][2]int64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.profileTrafficLocked()
+}
+
+func (s *Store) profileTrafficLocked() map[int64][2]int64 {
 	snap := make(map[int64][2]int64, len(s.data.Profiles))
-	for _, p := range s.data.Profiles {
+	for i := range s.data.Profiles {
+		p := &s.data.Profiles[i]
 		if p.TxBytes != 0 || p.RxBytes != 0 {
 			snap[p.ID] = [2]int64{p.TxBytes, p.RxBytes}
 		}
@@ -3213,7 +3221,7 @@ func (s *Store) PrepareDefaultPolicyGroups(language string) (*Store, func() erro
 	rev := s.configRevision
 	s.mu.RUnlock()
 
-	view := &Store{data: clonePersistedData(before), stageRevision: rev, stageBase: &before}
+	view := &Store{data: clonePersistedData(before), staged: true, stageRevision: rev, stageBase: &before}
 	applyDefaultPolicyGroups(&view.data, language)
 	commit := func() error {
 		s.mu.Lock()

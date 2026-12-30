@@ -30,24 +30,32 @@ func (s *Store) MergeContent(p *cloudsync.SyncPayload) error {
 				g.DefaultOutbound = ids.ref(g.DefaultOutbound)
 			}
 		}
-		d.Rules = p.Rules
+		// The preview and commit can reuse a payload. Rebasing must never
+		// modify its slices, including the policy members and sources.
+		copy := clonePersistedData(persistedData{Rules: p.Rules, PolicyGroups: p.PolicyGroups, RoutingProfiles: p.RoutingProfiles})
+		d.Rules = copy.Rules
 		for i := range d.Rules {
 			r := &d.Rules[i]
 			r.OriginGroupId = groups.to[r.OriginGroupId]
 			r.Outbound = ids.ref(r.Outbound)
 		}
-		d.RoutingProfiles = p.RoutingProfiles
+		d.RoutingProfiles = copy.RoutingProfiles
 		for i := range d.RoutingProfiles {
 			rp := &d.RoutingProfiles[i]
 			rp.OriginGroupId = groups.to[rp.OriginGroupId]
 			rp.DefaultOutbound = ids.ref(rp.DefaultOutbound)
 		}
-		d.PolicyGroups = p.PolicyGroups
+		d.PolicyGroups = copy.PolicyGroups
 		for i := range d.PolicyGroups {
 			ids.rebasePolicy(&d.PolicyGroups[i], groups.to)
 		}
 		d.Settings.ActiveRoutingProfileID = p.SharedSettings.ActiveRoutingProfileID
 		d.Settings.PolicyGroupsEnabled = p.SharedSettings.PolicyGroupsEnabled
+	}
+	if p.Content == cloudsync.Subscriptions {
+		if err := removalError(&before, &d); err != nil {
+			return err
+		}
 	}
 	if err := ValidateMacCollections(d.Settings, d.Groups, d.Profiles, d.Rules, d.RoutingProfiles, d.PolicyGroups); err != nil {
 		return err
@@ -154,7 +162,9 @@ func mergeCloudNodes(d *persistedData, p *cloudsync.SyncPayload, groups cloudGro
 			matched = remapProfiles(added[src], old[src], matchFull)
 		} else {
 			replaceGroup[groups.to[src]] = true
-			matched = BuildProfileIDRemap(added[src], old[src])
+			// Names and addresses alone can be reused by another account.
+			// A local rule must never inherit a new target on such a weak match.
+			matched = remapProfiles(added[src], old[src], matchFull, matchSourceEndpoint, matchProviderAccount, matchAccount)
 		}
 		for id, local := range matched {
 			ids[id], replaceNode[local] = local, true
@@ -168,6 +178,7 @@ func mergeCloudNodes(d *persistedData, p *cloudsync.SyncPayload, groups cloudGro
 	}
 	d.Profiles = slices.DeleteFunc(d.Profiles, func(n model.ProxyProfile) bool { return replaceGroup[n.GroupID] || replaceNode[n.ID] })
 	for _, n := range p.Profiles {
+		n = cloneProxyProfile(n)
 		ids.rebaseNode(&n, groups.to[n.GroupID])
 		clearPortableStats(&n)
 		d.Profiles = append(d.Profiles, n)

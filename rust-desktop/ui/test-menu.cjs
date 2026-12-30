@@ -18,6 +18,7 @@ const types = { exports: {} }
 compile('../../desktop/src/shared/types.ts').runInNewContext(types)
 const operations = { exports: {}, setTimeout, crypto: require('node:crypto').webcrypto }
 compile('../../desktop/src/shared/operations.ts').runInNewContext(operations)
+const localeFixture = require('../../desktop/scripts/test-support/locale.cjs')
 const errors = require('../../desktop/scripts/test-support/rpc-errors.cjs')
 const contracts = { exports: {}, require: id => {
   assert.equal(id, '../../../core-daemon/internal/rpc/write_contract.json')
@@ -58,7 +59,7 @@ async function fixture(smoke = false, login, network = false, hostNetwork = netw
   }
   const access = {}
   compile('../../desktop/src/renderer/src/utils/macAccess.ts').runInNewContext({
-    exports: access, require: id => id === '@shared/types' ? types.exports :
+    exports: access, require: id => id === '@/i18n/locale' ? localeFixture() : id === '@shared/types' ? types.exports :
       { isMacDesktop: true, macEdition: network ? 'release' : 'lab', isRadium: network }
   })
   const mocks = {
@@ -75,7 +76,7 @@ async function fixture(smoke = false, login, network = false, hostNetwork = netw
     } } },
     './smoke': { smoke: async () => {} }
   }
-  const window = { __TAURI__: {
+  const window = { setTimeout, clearTimeout, __TAURI__: {
     core: { invoke: async (cmd, args) => {
       if (cmd === 'idle_ready') {
         actions.push(structuredClone(args))
@@ -235,7 +236,7 @@ test('the actual Update page and store use Network Lab commands and enforce veri
     })
     return exports
   }
-  for (const name of ['utils/macAccess', 'utils/format', 'i18n/strings', 'theme/palettes']) {
+  for (const name of ['i18n/locale', 'utils/macAccess', 'utils/format', 'i18n/strings', 'theme/palettes']) {
     mocks['@/' + name] = load(name + '.ts')
   }
   const { getState: get, setState: set } = load('store/useAppStore.ts').useAppStore
@@ -429,7 +430,7 @@ test('the network renderer matches the release protocol but identifies its own a
   assert.equal(types.exports.desktopNetwork(identity.macEdition, { edition: 'lab', tun: true }).tun, false)
   const access = {}, notices = {}
   compile('../../desktop/src/renderer/src/utils/macAccess.ts').runInNewContext({
-    exports: access, require: id => id === '@shared/types' ? types.exports : identity
+    exports: access, require: id => id === '@/i18n/locale' ? localeFixture() : id === '@shared/types' ? types.exports : identity
   })
   compile('../../desktop/src/shared/mac-disclaimer.ts').runInNewContext({ exports: notices })
   assert.equal(notices.MAC_NOTICE_REVISION, 1)
@@ -947,7 +948,7 @@ test('Radium renders exactly the selected translation, including system and offl
   const notes = readFileSync(join(__dirname, '../../docs/releases/v' + version + '.md'), 'utf8')
   const access = {}
   compile('../../desktop/src/renderer/src/utils/macAccess.ts').runInNewContext({
-    exports: access, navigator: { language: 'zh-Hant-HK' }, require: () => ({})
+    exports: access, require: id => id === '@/i18n/locale' ? localeFixture({ language: 'zh-Hant-HK' }) : {}
   })
   const api = {}
   compile('../../desktop/src/renderer/src/utils/radiumNotes.ts').runInNewContext({
@@ -1066,9 +1067,25 @@ test('core generations coalesce duplicate connection events and reject late repl
   emit('coreDisconnected',2,'stdio')
   emit('coreState',2,'stdio')
   gate.resolve({old:true})
-  await assert.rejects(pending,/operation_outcome_unknown/)
+  await assert.rejects(pending,/core_disconnected/)
   emit('coreReconnected',4,'stdio')
   assert.deepEqual(received,[['event/coreReconnected',3,'background'],['event/coreReconnected',4,'stdio']])
+})
+
+test('probe bursts coalesce while a status change publishes immediately', async () => {
+  const f = await fixture(false, null, true)
+  const count = f.menus.length
+  for (let i = 1; i <= 10; i++) {
+    const profiles = f.snapshot().profiles.map(p => ({...p, latencyMs: i}))
+    f.update({profiles, probeChanges: new Set([1, 2, 3])})
+  }
+  await tick()
+  assert.equal(f.menus.length, count)
+  f.update({status: {...f.snapshot().status, state: 'STOPPED'}})
+  await tick()
+  assert.equal(f.menus.length, count + 1)
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.equal(f.menus.length, count + 1)
 })
 
 test('node menu failure names the action without exposing exception details', async () => {

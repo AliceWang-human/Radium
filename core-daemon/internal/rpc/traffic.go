@@ -100,6 +100,7 @@ type trafficWriter struct {
 	mu     sync.Mutex
 	done   chan struct{}
 	again  bool
+	full   bool
 	failed atomic.Bool
 }
 
@@ -109,9 +110,14 @@ func (s *Server) reportTrafficFailure() {
 	}
 }
 func (s *Server) queueTrafficSave() <-chan struct{} {
+	return s.enqueueTrafficWrite(false)
+}
+
+func (s *Server) enqueueTrafficWrite(full bool) <-chan struct{} {
 	w := &s.writer
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.full = w.full || full
 	if w.done != nil {
 		w.again = true
 		return w.done
@@ -120,10 +126,18 @@ func (s *Server) queueTrafficSave() <-chan struct{} {
 	w.done = done
 	go func() {
 		for {
+			w.mu.Lock()
+			final := w.full
+			w.full = false
+			w.mu.Unlock()
 			s.trafficMu.Lock()
 			s.projectLocked()
 			s.trafficMu.Unlock()
-			if s.persistTraffic(true, true) != nil {
+			var err error
+			if !final && s.store != nil {
+				err = s.store.CheckpointProfileTraffic()
+			}
+			if s.persistTraffic(final, true) != nil || err != nil {
 				s.reportTrafficFailure()
 			} else {
 				w.failed.Store(false)
@@ -143,7 +157,7 @@ func (s *Server) queueTrafficSave() <-chan struct{} {
 }
 func (s *Server) flushTrafficWithin(budget time.Duration) bool {
 	select {
-	case <-s.queueTrafficSave():
+	case <-s.enqueueTrafficWrite(true):
 		return !s.writer.failed.Load()
 	case <-time.After(budget):
 		s.reportTrafficFailure()
@@ -183,7 +197,7 @@ func (s *Server) finishDetachedTraffic() {
 	s.collectLocked(time.Now(), s.detachedTraffic)
 	s.detachedTraffic = nil
 	s.trafficMu.Unlock()
-	s.queueTrafficSave()
+	s.enqueueTrafficWrite(true)
 }
 
 // Publish node history only for a validated, committed subscription. A failed

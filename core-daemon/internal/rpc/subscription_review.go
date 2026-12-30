@@ -11,9 +11,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hacrubin/hacbox/core-daemon/internal/engine"
 	"github.com/hacrubin/hacbox/core-daemon/internal/model"
 	"github.com/hacrubin/hacbox/core-daemon/internal/operation"
 	"github.com/hacrubin/hacbox/core-daemon/internal/parser"
+	"github.com/hacrubin/hacbox/core-daemon/internal/store"
 	"github.com/hacrubin/hacbox/core-shared/subscription"
 )
 
@@ -34,8 +36,10 @@ func (r *subscriptionReview) Error() string {
 }
 
 type subscriptionConfirmation struct {
-	Warnings  []string `json:"confirmedWarnings"`
-	PreviewID string   `json:"confirmedPreviewId"`
+	Warnings    []string `json:"confirmedWarnings"`
+	PreviewID   string   `json:"confirmedPreviewId"`
+	interactive bool
+	preview     *subscriptionPreview
 }
 
 // Request tokens are local to this daemon process. Only the approval digest
@@ -70,6 +74,14 @@ func (s *Server) reviewSubscription(group model.ProxyGroup, raw string, bundle *
 		warnings = []string{"订阅内容已变化，新内容没有兼容性警告，请重新确认。"}
 		digest = ""
 	}
+	if pending := confirmation.preview; pending != nil {
+		pending.id = rand.Text()
+		pending.bundle = bundle
+		pending.approval = digest
+		pending.warnings = slices.Clone(warnings)
+		s.keepSubscriptionPreview(pending)
+		return "", &subscriptionReview{previewID: pending.id, warnings: warnings}
+	}
 	if confirmation.PreviewID != previewID || !slices.Equal(warnings, confirmation.Warnings) {
 		return "", &subscriptionReview{previewID: previewID, warnings: warnings}
 	}
@@ -97,6 +109,16 @@ func subscriptionReply(result any, err error) (any, error) {
 	}
 	// The underlying errors can include a full subscription URL or server
 	// response. Only fixed labels may be shown or logged by the desktop.
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, store.ErrStagedRevisionConflict):
+		return nil, err
+	case errors.Is(err, engine.ErrSubscriptionProxy), errors.Is(err, engine.ErrEgressUnavailable):
+		return nil, errors.New("subscription_proxy_unavailable")
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, engine.ErrEgressTimeout):
+		return nil, errors.New("subscription_timeout")
+	case errors.Is(err, parser.ErrSubscriptionDownload):
+		return nil, errors.New("subscription_download_failed")
+	}
 	if errors.Is(err, errAlreadyRefreshing) {
 		return nil, errors.New("subscription_busy")
 	}
@@ -148,6 +170,10 @@ func failedRefresh(id int64, err error) refreshGroupResult {
 	var review *subscriptionReview
 	var provider *providerFailure
 	switch {
+	case errors.Is(err, engine.ErrSubscriptionProxy), errors.Is(err, engine.ErrEgressUnavailable):
+		result.ReasonCode, result.Reason = "proxy", "代理未就绪，请先连接可用节点"
+	case errors.Is(err, parser.ErrSubscriptionDownload):
+		result.ReasonCode, result.Reason = "download", "下载失败，请检查订阅服务和网络"
 	case errors.As(err, &provider):
 		result.Reason = "提供方加载失败，已保留原配置，请稍后重试"
 		result.Warnings = provider.warnings

@@ -14,6 +14,8 @@ export function macNotice(language: string, lab: boolean, networkLab = false, up
       title: '免責聲明',
       agree: '同意並繼續',
       exit: '結束',
+      exitFailed: '尚未確認網路復原，已取消結束',
+      exitHint: '請等待目前的操作完成，檢查網路狀態，手動中斷連線後再結束。',
       close: '關閉',
       temporary: '本次同意僅在此次使用期間有效。無法儲存確認記錄，下次開啟時將再次詢問。',
       paragraphs: [
@@ -33,6 +35,8 @@ export function macNotice(language: string, lab: boolean, networkLab = false, up
       title: '免责声明',
       agree: '同意并继续',
       exit: '退出',
+      exitFailed: '尚未确认网络恢复，已取消退出',
+      exitHint: '请等待当前操作完成，检查网络状态，手动断开后再退出。',
       close: '关闭',
       temporary: '本次同意仅在当前会话有效。无法保存确认记录，下次启动时将再次询问。',
       paragraphs: [
@@ -51,6 +55,8 @@ export function macNotice(language: string, lab: boolean, networkLab = false, up
     title: 'Disclaimer',
     agree: 'Agree and continue',
     exit: 'Quit',
+    exitFailed: 'Network recovery is unconfirmed. Radium is still open.',
+    exitHint: 'Wait for the current operation to finish, check your network and disconnect before quitting.',
     close: 'Close',
     temporary: 'Your choice applies to this session. It could not be saved, so you will be asked again next time.',
     paragraphs: [

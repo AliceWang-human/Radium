@@ -14,6 +14,8 @@ export function subscriptionFailure(err: unknown, action: 'import' | 'refresh', 
   const stateError = macStateError(message, language)
   if (stateError) return stateError
   if (message.includes('subscription_policy_conflict')) return t('策略组与本地组重名，请重命名本地组后重试。', '策略群組與本機群組同名，請重新命名後重試。', 'Rename the conflicting local policy group and retry.')
+  if (message.includes('subscription_proxy_unavailable')) return t('仅经代理更新需要可用节点，请先连接后重试。', '僅經代理更新需要可用節點，請先連線後重試。', 'Connect to a working proxy before updating this subscription.')
+  if (message.includes('subscription_download_failed')) return t('订阅下载失败，请检查网络或订阅服务。', '訂閱下載失敗，請檢查網路或訂閱服務。', 'Download failed. Check the network or subscription service.')
   if (message.includes('subscription_busy')) return t('该订阅正在更新。', '該訂閱正在更新。', 'This subscription is busy.')
   if (message.includes('subscription_preserved') || message.includes('existing configuration preserved') || message.includes('existing nodes preserved')) {
     return t('无法应用新订阅，已保留原配置。', '無法套用新訂閱，已保留原設定。', 'Cannot apply this subscription. The previous configuration was kept.')

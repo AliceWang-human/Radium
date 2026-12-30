@@ -1,8 +1,9 @@
 package store
 
 import (
-	"github.com/hacrubin/hacbox/core-daemon/internal/model"
 	"maps"
+
+	"github.com/hacrubin/hacbox/core-daemon/internal/model"
 )
 
 // The staged map is immutable to the caller and is published only after a
@@ -62,7 +63,7 @@ func (s *Store) ProjectProfileTraffic(deltas map[int64][2]int64) {
 func (s *Store) FlushProfileTraffic() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.profileTrafficDirty {
+	if !s.profileTrafficDirty && !s.profileCheckpointed {
 		return nil
 	}
 	return s.saveLocked()

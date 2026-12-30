@@ -91,6 +91,7 @@ func (s *Server) importsCommands(probeCtx context.Context, method string, rawPar
 		if p.AutoUpdate != nil {
 			autoUpdate = *p.AutoUpdate
 		}
+		p.interactive = true
 		return subscriptionReply(s.addSubscription(probeCtx, p.ProxyOnly, p.URL, p.Name, p.ImportMode, p.UserAgent, autoUpdate, p.AutoUpdateIntervalHr, p.subscriptionConfirmation))
 
 	case "subscription/importRaw":
@@ -117,8 +118,8 @@ func (s *Server) importsCommands(probeCtx context.Context, method string, rawPar
 			ImportMode:    mode,
 			LastUpdatedMs: model.NowMs(),
 		}
-		applyCtx, applyCancel := context.WithTimeout(context.Background(), 20*time.Second)
-		count, pgCount, ruleCount, warnings, handled, fErr := s.applyFullSubscriptionWithPublisher(applyCtx, &grp, p.Content, 0, false, nil, nil, p.subscriptionConfirmation)
+		applyCtx, applyCancel := context.WithTimeout(probeCtx, 20*time.Second)
+		count, pgCount, ruleCount, warnings, handled, fErr := s.applyFullSubscriptionWithPublisher(applyCtx, &grp, p.Content, 0, false, applyCtx.Err, nil, p.subscriptionConfirmation)
 		applyCancel()
 		if fErr != nil {
 			return subscriptionReply(nil, fErr)
@@ -150,6 +151,7 @@ func (s *Server) importsCommands(probeCtx context.Context, method string, rawPar
 		if !ok || strings.TrimSpace(grp.SubscriptionUrl) == "" {
 			return nil, fmt.Errorf("subscription group not found")
 		}
+		p.interactive = true
 		return subscriptionReply(s.refreshConfirmedSubscription(probeCtx, grp, false, p.subscriptionConfirmation))
 
 	}

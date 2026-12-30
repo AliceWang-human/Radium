@@ -89,8 +89,63 @@ func parseSingBoxRules(bundle *ParsedBundle, raw any) error {
 	return nil
 }
 
+// A disjunction of identical matcher kinds is representable by one list.
+// Do not flatten mixed fields, inverted children or nested actions.
+func flattenRuleAlternatives(m map[string]any) (map[string]any, error) {
+	children, _ := m["rules"].([]any)
+	if m["mode"] != "or" || len(children) == 0 {
+		return nil, fmt.Errorf("unsupported logical rule")
+	}
+	merged := make(map[string]any, len(m))
+	for key, value := range m {
+		switch key {
+		case "type", "mode", "rules":
+		case "action", "outbound", "method", "no_drop", "invert":
+			merged[key] = value
+		default:
+			return nil, fmt.Errorf("unexpected condition on logical rule")
+		}
+	}
+	var field string
+	var values []any
+	for _, item := range children {
+		child, ok := item.(map[string]any)
+		if !ok || len(child) != 1 {
+			return nil, fmt.Errorf("cannot flatten compound condition")
+		}
+		for key, value := range child {
+			switch key {
+			case "domain", "domain_suffix", "domain_keyword", "domain_regex", "port", "port_range", "ip_cidr", "network", "process_name", "process_path", "process_path_regex":
+			default:
+				return nil, fmt.Errorf("cannot flatten this condition")
+			}
+			if field != "" && key != field {
+				return nil, fmt.Errorf("cannot flatten different matcher kinds")
+			}
+			field = key
+			if list, ok := value.([]any); ok {
+				if len(list) == 0 {
+					return nil, fmt.Errorf("empty logical condition")
+				}
+				values = append(values, list...)
+			} else {
+				values = append(values, value)
+			}
+		}
+	}
+	merged[field] = values
+	return merged, nil
+}
+
 func parseSingBoxRule(m map[string]any) (ParsedRule, error) {
 	var r ParsedRule
+	if m["type"] == "logical" {
+		flat, err := flattenRuleAlternatives(m)
+		if err != nil {
+			return r, err
+		}
+		m = flat
+	}
 	raw, err := json.Marshal(m)
 	if err != nil {
 		return r, err

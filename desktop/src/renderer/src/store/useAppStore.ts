@@ -423,7 +423,7 @@ export function createAppSession(host?: Window['hacbox']) {
         const nextGroups = snap.runtimePending ? [] :
           snap.runtimeGroups ?? (effectiveStatus.state === 'RUNNING' ? get().runtimeGroups : [])
         const { first, coreMoved, routeMoved } = egress.advance(effectiveStatus, {
-          settings: snap.settings, runtimeGroups: nextGroups, profiles: snap.profiles ?? [],
+          settings: snap.settings, runtimeGroups: nextGroups, groups: snap.groups ?? [], profiles: snap.profiles ?? [],
           policyGroups: snap.policyGroups ?? get().policyGroups, egressTargetGroupTag: get().egressTargetGroupTag
         }, snap.runtimePending)
 
@@ -1195,11 +1195,10 @@ export function createAppSession(host?: Window['hacbox']) {
         const multi = profileIds.length > 1
         if (!profileIds.length || coreDisconnected || (multi && get().profileBatch)) return
         const probeId = probes.begin(profileIds, get().profiles)
-        lastProfileProbe = probeId
+        if (multi) lastProfileProbe = probeId
         set({
-          latestProbeRun: undefined, retryProfileIds: [],
           testingProfileIds: testingProfiles(),
-          ...(multi && { profileBatch: { id: probeId, cancelling: false } })
+          ...(multi && { latestProbeRun: undefined, retryProfileIds: [], profileBatch: { id: probeId, cancelling: false } })
         })
         try {
           if (!pendingProbes.has(probeId) || (multi && get().profileBatch?.cancelling)) return
@@ -1218,7 +1217,14 @@ export function createAppSession(host?: Window['hacbox']) {
             await scheduleSnapshotResync(get,connectionEpoch)
           }
           if (!pendingProbes.has(probeId) || res?.cancelled || (multi && get().profileBatch?.cancelling)) return
-          if (res?.run && probeId === lastProfileProbe && profileIds.some(id => probes.valid(id, probeId))) set({ latestProbeRun: res.run })
+          if (!multi) {
+            const id = profileIds[0]
+            if (res?.tested || res?.results?.[id] !== undefined || res?.deltas?.some(d => d.profileId === id)) {
+              set(s => ({ retryProfileIds: (s.retryProfileIds ?? []).filter(item => item !== id) }))
+            }
+          } else if (res?.run && probeId === lastProfileProbe && profileIds.some(id => probes.valid(id, probeId))) {
+            set({ latestProbeRun: res.run })
+          }
           if (multi && res?.tested !== undefined && res.tested < (res.total ?? profileIds.length)) {
             const retryProfileIds = (res.incomplete ?? profileIds.filter(id => res.results?.[id] === undefined)).filter(id => probes.valid(id, probeId))
             const t = macText(get().settings?.language)
@@ -1235,6 +1241,9 @@ export function createAppSession(host?: Window['hacbox']) {
         } catch (err) {
           if (pendingProbes.has(probeId) && !macProbeCancelled(err)) get().toast((err as Error).message, 'error')
         } finally {
+          if (multi && get().profileBatch?.id === probeId && get().profileBatch?.cancelling) {
+            set({ retryProfileIds: Array.from(pendingProbes.get(probeId) ?? []) })
+          }
           if (probes.finish(probeId, set)) {
             set({
               testingProfileIds: testingProfiles(),
@@ -1271,9 +1280,10 @@ export function createAppSession(host?: Window['hacbox']) {
         const epoch = connectionEpoch
         const t = macText(get().settings?.language)
         try {
+          if (get().coreDisconnected || instance !== get().status?.serverInstanceId) throw new Error('stale rule')
           let payload: unknown = rule
           if (rule.id) {
-            if (!base || base.id !== rule.id || !instance || instance !== get().status?.serverInstanceId) {
+            if (!base || base.id !== rule.id || !instance) {
               throw new Error('stale rule')
             }
             const { changes } = ruleDelta(base, rule)

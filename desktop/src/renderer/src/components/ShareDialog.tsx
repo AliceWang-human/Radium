@@ -22,7 +22,12 @@ export function ShareDialog({target,close}:{target: ShareTarget; close:()=>void}
   const t = macText(useAppStore(s => s.settings?.language))
   const [source] = useState(() => {
     const {groups,profiles} = useAppStore.getState()
-    return {group:groups.find(g => g.id === target.groupId), rows:members(profiles,target.groupId)}
+    const group = groups.find(g => g.id === target.groupId)
+    try {
+      const rows = members(profiles,target.groupId)
+      if (group && (!target.nodeId || rows.some(p => p.id === target.nodeId))) return { group, rows }
+    } catch { /* Display the same local message as a deleted selection. */ }
+    return { group: undefined, rows: [] }
   })
   const {group,rows} = source
   const sub = group?.type === 'SUBSCRIPTION'
@@ -40,7 +45,7 @@ export function ShareDialog({target,close}:{target: ShareTarget; close:()=>void}
   const visible = useMemo(() => rows.filter(p => (p.name+' '+p.protocol).toLowerCase().includes(filter.trim().toLowerCase())),[rows,filter])
   const current = () => {
     const s = useAppStore.getState()
-    return !!group && active.current && !s.coreDisconnected && sameSource(group,rows,s.groups,s.profiles)
+    return !!group && active.current && !s.coreDisconnected && sameSource(group,rows,s.groups,s.profiles,scope,ids)
   }
   const changed = t('配置已变更，请关闭后重新选择。','設定已變更，請關閉後重新選擇。','Configuration changed. Close and reselect.')
   const failed = t('操作失败，请检查节点格式或保存位置。','操作失敗，請檢查節點格式或儲存位置。','Check the node format or save destination.')
@@ -55,7 +60,7 @@ export function ShareDialog({target,close}:{target: ShareTarget; close:()=>void}
       }
     })
     return () => { active.current=false; unsubscribe(); document.removeEventListener('visibilitychange',hide) }
-  },[])
+  },[scope,ids])
   async function run(fn:()=>Promise<void>) {
     if(lock.current) return
     if(!current()) {setError(changed);return}
@@ -72,7 +77,7 @@ export function ShareDialog({target,close}:{target: ShareTarget; close:()=>void}
       current
     })
     const state = await window.hacbox.rpc<Pick<import('@shared/types').StateSnapshot,'groups'|'profiles'>>('state/get')
-    if (!current() || !sameSource(group, rows, state.groups, state.profiles)) {
+    if (!current() || !sameSource(group, rows, state.groups, state.profiles, scope, ids)) {
       setError(changed)
       return
     }
@@ -104,6 +109,9 @@ export function ShareDialog({target,close}:{target: ShareTarget; close:()=>void}
   if(sub) modes.push(['subscription',t('订阅链接','訂閱連結','Subscription URL')])
   const sourceUrl=scope==='subscription'
   const muted={color:'var(--hb-text-muted)'}
+  if (!group) return <PrismDialog open title={t('分享','分享','Share')} onClose={close} widthClass="max-w-lg">
+    <p role="alert">{changed}</p>
+  </PrismDialog>
   return <PrismDialog open title={t('分享','分享','Share')+' · '+(group?.name??'')} onClose={close} widthClass="max-w-lg">
     <div className="space-y-3 text-[13px] leading-relaxed">
       {!output && <>

@@ -157,3 +157,25 @@ func TestPolicySelectionBackgroundRefresh(t *testing.T) {
 		})
 	}
 }
+
+func TestPolicyRepairUsesNestedSelection(t *testing.T) {
+	s, pg, _, second := newPolicySelectionServer(t, "")
+	if _, err := s.store.SavePolicyGroup(model.PolicyGroup{Tag: "nested", OrderIndex: 1, Type: "selector", MemberRefs: []string{fmt.Sprintf("node:%d", second.ID)}}); err != nil {
+		t.Fatal(err)
+	}
+	pg.MemberRefs = []string{"direct", "pg:nested"}
+	pg.IncludeAllNodes = false
+	pg.SourceGroupIds = nil
+	pg.Selected = ""
+	if _, err := s.store.SavePolicyGroup(pg); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.repairPolicySelections(s.store, 0, map[string]string{pg.Tag: "node:909"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range s.store.PolicyGroups() {
+		if p.Tag == pg.Tag && p.Selected != "pg:nested" {
+			t.Fatalf("expected nested selection, got %q", p.Selected)
+		}
+	}
+}
