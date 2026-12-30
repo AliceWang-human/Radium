@@ -209,9 +209,9 @@ export function buildDesktopPolicyModels(
   const nameForTag = (tag: string): string => {
     const low = tag.toLowerCase()
     if (low === 'direct' || low === 'block') return displayTag(tag)
-    if (tag.startsWith('node_')) {
+    if (/^node[_:]\d+$/.test(tag)) {
       const p = profileById.get(Number(tag.slice(5)))
-      if (p) return stripLeadingGroupEmoji(p.name, stripEmojis)
+      return p ? stripLeadingGroupEmoji(p.name, stripEmojis) : isEnglish ? 'Missing node' : '已失效节点'
     }
     return displayTag(tag)
   }
@@ -263,7 +263,8 @@ export function buildDesktopPolicyModels(
     if (depth > 5) return { chain: [startTag], delay: -1 }
     const rt = runtimeByTag.get(startTag)
     if (rt) {
-      const chain = rt.chain?.length ? rt.chain : rt.selected ? [rt.selected] : []
+      const resolved = rt.resolved || rt.selected
+      const chain = rt.chain?.length ? rt.chain : resolved ? [resolved] : []
       const leaf = chain[chain.length - 1] || ''
       const delay = rt.delayMs >= 0 ? rt.delayMs : cachedMemberDelay(leaf)
       return { chain, delay }
@@ -856,7 +857,7 @@ export const PolicyGroupsPanel: React.FC<{
 }
 
 export const PolicyGroupEditorDialog: React.FC<{
-  initial: PolicyGroup | null
+  initial: PolicyGroup
   allPolicyGroups: PolicyGroup[]
   subscriptionGroups: ProxyGroup[]
   profiles: ProxyProfile[]
@@ -866,59 +867,37 @@ export const PolicyGroupEditorDialog: React.FC<{
   onClose: () => void
   onSave: (group: PolicyGroup, boundRuleIds: number[]) => Promise<boolean>
 }> = ({ initial, allPolicyGroups, subscriptionGroups, profiles, rules = [], stripEmojis, isEnglish, onClose, onSave }) => {
-  const [form, setForm] = useState<PolicyGroup | null>(initial)
-  const [sourceMode, setSourceMode] = useState<'active' | 'subs' | 'all' | 'manual'>('active')
-  const [selectedSubIds, setSelectedSubIds] = useState<number[]>([])
-  const [selectedRuleIds, setSelectedRuleIds] = useState<number[]>([])
+  // This dialog is mounted once per edit. Incoming snapshots can update the
+  // available choices without replacing the draft or its original bindings.
+  const [form, setForm] = useState(() => {
+    const copy = structuredClone(initial)
+    copy.memberRefs = (copy.memberRefs || []).map(ref => ref.replace(/^node_(\d+)$/, 'node:$1'))
+    if (!copy.id && !copy.excludeRegex) copy.excludeRegex = DEFAULT_INFO_EXCLUDE_REGEX
+    return copy
+  })
+  const [sourceMode, setSourceMode] = useState<'active' | 'subs' | 'all' | 'manual'>(() => {
+    const ids = initial.sourceGroupIds || []
+    if (!initial.includeAllNodes && !ids.length) return 'manual'
+    if (ids.includes(-1)) return 'active'
+    if (ids.some(id => id > 0)) return 'subs'
+    return initial.id ? 'all' : 'active'
+  })
+  const [selectedSubIds, setSelectedSubIds] = useState(() => (initial.sourceGroupIds || []).filter(id => id > 0))
+  const [selectedRuleIds, setSelectedRuleIds] = useState(() => {
+    const tag = initial.tag.trim()
+    if (!tag) return []
+    const primary = allPolicyGroups[0]
+    const isPrimary = primary && (primary.id === initial.id || primary.tag === tag)
+    return rules.filter(r => {
+      const ob = (r.outbound || '').trim()
+      return ob === `pg:${tag}` || ob === tag || (isPrimary && ob.toLowerCase() === 'proxy')
+    }).map(r => r.id)
+  })
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [nodePickerOpen, setNodePickerOpen] = useState(false)
   const [rulePickerOpen, setRulePickerOpen] = useState(false)
   const [nodeFilter, setNodeFilter] = useState('')
-
-  useEffect(() => {
-    if (!initial) {
-      setForm(null)
-      return
-    }
-    const copy = structuredClone(initial)
-    copy.memberRefs = (copy.memberRefs || []).map(ref => ref.replace(/^node_(\d+)$/, 'node:$1'))
-    if (!copy.id && !copy.excludeRegex) {
-      copy.excludeRegex = DEFAULT_INFO_EXCLUDE_REGEX
-    }
-    setForm(copy)
-    const sids = copy.sourceGroupIds || []
-    if (!copy.includeAllNodes && sids.length === 0) {
-      setSourceMode('manual')
-    } else if (sids.includes(-1)) {
-      setSourceMode('active')
-    } else if (sids.some((id) => id > 0)) {
-      setSourceMode('subs')
-    } else if (!copy.id) {
-      setSourceMode('active')
-    } else {
-      setSourceMode('all')
-    }
-    setSelectedSubIds(sids.filter((id) => id > 0))
-    const initTag = (copy.tag || '').trim()
-    const primary = allPolicyGroups[0]
-    const isPrimary = Boolean(initTag && primary && (primary.id === copy.id || primary.tag === initTag))
-    setSelectedRuleIds(
-      initTag
-        ? rules
-            .filter((r) => {
-              const ob = (r.outbound || '').trim()
-              return ob === `pg:${initTag}` || ob === initTag || (isPrimary && ob.toLowerCase() === 'proxy')
-            })
-            .map((r) => r.id)
-        : []
-    )
-    setAdvancedOpen(false)
-    setNodePickerOpen(false)
-    setRulePickerOpen(false)
-    setNodeFilter('')
-  }, [initial, rules, allPolicyGroups])
-
-  if (!form) return null
+  const [saving, setSaving] = useState(false)
 
   const missing = missingPolicyNodes(form, new Set(profiles.map(p => p.id)))
   const toggleRef = (ref: string) => {
@@ -949,16 +928,16 @@ export const PolicyGroupEditorDialog: React.FC<{
   return (
     <>
       <PrismDialog
-        open={Boolean(initial)}
+        open
         title={form.id ? (isEnglish ? 'Edit Group' : '编辑策略组') : isEnglish ? 'New Group' : '新建策略组'}
-        onClose={onClose}
+        onClose={() => { if (!saving) onClose() }}
         widthClass="max-w-md"
       >
         <form
           className="space-y-4 max-h-[72vh] overflow-y-auto pr-0.5"
           onSubmit={async (e) => {
             e.preventDefault()
-            if (!form.tag.trim()) return
+            if (saving || !form.tag.trim()) return
             const includeAllNodes = sourceMode !== 'manual'
             const sourceGroupIds =
               sourceMode === 'active'
@@ -968,18 +947,23 @@ export const PolicyGroupEditorDialog: React.FC<{
                     ? selectedSubIds
                     : [-1]
                   : []
-            const ok = await onSave(
-              {
-                ...form,
-                tag: form.tag.trim(),
-                includeAllNodes,
-                sourceGroupIds,
-                includeRegex: includeAllNodes ? form.includeRegex.trim() : '',
-                excludeRegex: includeAllNodes ? form.excludeRegex.trim() : ''
-              },
-              selectedRuleIds
-            )
-            if (ok) onClose()
+            setSaving(true)
+            try {
+              const ok = await onSave(
+                {
+                  ...form,
+                  tag: form.tag.trim(),
+                  includeAllNodes,
+                  sourceGroupIds,
+                  includeRegex: includeAllNodes ? form.includeRegex.trim() : '',
+                  excludeRegex: includeAllNodes ? form.excludeRegex.trim() : ''
+                },
+                selectedRuleIds
+              )
+              if (ok) onClose()
+            } finally {
+              setSaving(false)
+            }
           }}
         >
           {/* 1. Name, Type & Node Source (dropdowns aligned with Node Editor) */}
@@ -1231,11 +1215,11 @@ export const PolicyGroupEditorDialog: React.FC<{
           </div>
 
           <div className="flex justify-end gap-2 pt-1">
-            <PrismPillButton variant="ghost" onClick={onClose}>
+            <PrismPillButton variant="ghost" disabled={saving} onClick={onClose}>
               {isEnglish ? 'Cancel' : '取消'}
             </PrismPillButton>
-            <PrismPillButton type="submit" variant="primary">
-              {isEnglish ? 'Save' : '保存'}
+            <PrismPillButton type="submit" variant="primary" disabled={saving || !form.tag.trim()}>
+              {saving ? (isEnglish ? 'Saving…' : '保存中…') : (isEnglish ? 'Save' : '保存')}
             </PrismPillButton>
           </div>
         </form>

@@ -368,3 +368,15 @@ func TestMacVerifyPrimaryServices(t *testing.T) {
 		})
 	}
 }
+
+func TestMacVerifyIgnoresDisconnectedServiceOnly(t *testing.T) {
+	f := newVerificationFixture(t, 17891)
+	f.store[serviceProxiesKey("unused")] = verificationEndpoints(2080)
+	if !f.verifyTarget(f.before, 17891, true) {
+		t.Fatal("unrelated service rejected")
+	}
+	f.store[serviceProxiesKey("wired")] = verificationEndpoints(2080)
+	if f.verifyTarget(f.before, 17891, true) {
+		t.Fatal("missed conflicting primary service")
+	}
+}

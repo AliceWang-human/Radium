@@ -20,9 +20,10 @@ import (
 // Keep the preview an error internally. Scheduled and batch refreshes must
 // never interpret an uncommitted group as a successful refresh.
 type subscriptionReview struct {
-	previewID string
-	blocked   bool
-	warnings  []string
+	firstBlock string
+	previewID  string
+	blocked    bool
+	warnings   []string
 }
 
 func (r *subscriptionReview) Error() string {
@@ -43,7 +44,7 @@ var subscriptionPreviewKey = []byte(rand.Text())
 
 func (s *Server) reviewSubscription(group model.ProxyGroup, raw string, bundle *subscription.ParsedBundle, confirmation subscriptionConfirmation) (string, error) {
 	if bundle.BlocksFullImport {
-		return "", &subscriptionReview{blocked: true, warnings: bundle.Warnings}
+		return "", &subscriptionReview{blocked: true, warnings: bundle.Warnings, firstBlock: bundle.FirstBlockingWarning}
 	}
 	requested := confirmation.PreviewID != "" || len(confirmation.Warnings) != 0
 	if len(bundle.Warnings) == 0 && !requested {
@@ -60,7 +61,7 @@ func (s *Server) reviewSubscription(group model.ProxyGroup, raw string, bundle *
 		return digest, nil
 	}
 	token := hmac.New(sha256.New, subscriptionPreviewKey)
-	if err := json.NewEncoder(token).Encode([]any{digest, group.ID, group.Type, group.Name, group.AutoUpdate, group.AutoUpdateIntervalHr}); err != nil {
+	if err := json.NewEncoder(token).Encode([]any{digest, group.ID, group.Type, group.Name, group.ProxyOnly, group.AutoUpdate, group.AutoUpdateIntervalHr}); err != nil {
 		return "", err
 	}
 	previewID := hex.EncodeToString(token.Sum(nil))
@@ -84,7 +85,11 @@ func (e *providerFailure) Error() string {
 func subscriptionReply(result any, err error) (any, error) {
 	var review *subscriptionReview
 	if errors.As(err, &review) {
-		return map[string]any{"warnings": review.warnings, "blocked": review.blocked, "needsConfirmation": !review.blocked, "previewId": review.previewID}, nil
+		decision := "confirm"
+		if review.blocked {
+			decision = "nodesOnly"
+		}
+		return map[string]any{"conversion": decision, "firstBlock": review.firstBlock, "warnings": review.warnings, "blocked": review.blocked, "needsConfirmation": !review.blocked, "previewId": review.previewID}, nil
 	}
 	var issue parser.ImportIssue
 	if errors.As(err, &issue) {
@@ -120,6 +125,9 @@ func subscriptionReply(result any, err error) (any, error) {
 			}
 		}
 		return nil, errors.New("subscription_invalid")
+	}
+	if applied, ok := result.(map[string]any); ok {
+		applied["conversion"] = "compatible"
 	}
 	return result, err
 }
@@ -196,7 +204,7 @@ func (s *Server) refreshSubscriptions(ctx context.Context, raw json.RawMessage) 
 			results = append(results, refreshGroupResult{GroupID: group.ID, Status: "skipped", ReasonCode: "missingURL", Reason: "未设置订阅地址"})
 			continue
 		}
-		res, err := s.refreshSubscriptionGroup(group)
+		res, err := s.refreshConfirmedSubscription(ctx, group, false, subscriptionConfirmation{})
 		if err != nil {
 			results = append(results, failedRefresh(group.ID, err))
 			continue

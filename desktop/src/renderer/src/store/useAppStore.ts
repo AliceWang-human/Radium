@@ -12,7 +12,7 @@ import { canSelectMacProfile, desktopNetwork, macGrantNeeded, macNetworkAuthoriz
 import { SessionResources } from './session'
 import { createLogFeed } from './logFeed'
 import { createNavigation } from './navigation'
-import { createEgressSession } from './egress'
+import { createEgressSession, type EgressPreview } from './egress'
 import { createAppInventory } from './appInventory'
 import { createUpdates } from './updates'
 import type { ActiveConnection, AppSettings, CoreLogEntry, CoreStatsSnapshot, CoreStatus, SystemProxyCheck, PolicyGroup, ProxyProfile, PrivilegeStatus, RoutingProfile, RuleSetEntry, RuleSetsListResponse, StateSnapshot, TailscaleConfig, TailscalePingResult, TailscaleStatusSnapshot, TrafficStatsResponse } from '@shared/types'
@@ -78,7 +78,7 @@ export function createAppSession(host?: Window['hacbox']) {
   let connectionsReqSeq = 0
   const MAX_SNAPSHOT_RESYNC_ATTEMPTS = 5
   let coreDisconnectNotified = false
-  const snapshotGuard = new SnapshotVersionGuard()
+  const snapshotGuard = new SnapshotVersionGuard(isMacDesktop)
   function macRouteBusy(state: AppStoreState) {
     return isMacDesktop && (state.coreDisconnected || !!state.macNetworkAction || !!state.status?.macStopDeferred ||
       state.status?.state === 'STARTING' || state.status?.state === 'STOPPING')
@@ -217,6 +217,8 @@ export function createAppSession(host?: Window['hacbox']) {
       if (!res.warnings?.length) throw new Error('Missing subscription review')
       return {
         blocked: !!res.blocked,
+        firstBlock: res.firstBlock,
+        conversion: res.conversion,
         warnings: res.warnings,
         previewId: res.previewId,
         changed: !!confirmed && res.previewId !== confirmed.previewId
@@ -234,7 +236,7 @@ export function createAppSession(host?: Window['hacbox']) {
         `Saved with ${n} compatibility warnings. Check policies and rules.`
       ), 'info')
     }
-    return { count: res.count, pgCount: res.pgCount ?? 0, ruleCount: res.ruleCount ?? 0 }
+    return { count: res.count, pgCount: res.pgCount ?? 0, ruleCount: res.ruleCount ?? 0, ...(res.impact ? { impact: res.impact } : {}) }
   }
 
   const clearRuleSetStatus = (tag: string) => (prev: AppStoreState) => ({
@@ -245,6 +247,31 @@ export function createAppSession(host?: Window['hacbox']) {
   const useAppStore = create<AppStoreState>((write, get) => {
     const set: AppWrite = update => { if (!scope.disposed) write(update) }
     const logs = createLogFeed(scope, set)
+    // The transport can replace a session without first emitting disconnect.
+    // Drop operation ownership and its visible state in the same store update.
+    function resetSession(disconnected: boolean) {
+      logs.invalidate()
+      scope.unbindOperations()
+      connectionEpoch++
+      coreDisconnected = disconnected
+      connectionSnapshotSynced = false
+      snapshotResyncPromise = null
+      snapshotResyncNeedsRetry = false
+      snapshotGuard.reset()
+      if (isMacDesktop) egress.disconnected()
+      probes.reset()
+      lastProfileProbe = 0
+      return {
+        connectionEpoch, runtimeSync: 'ready' as const, coreDisconnected: true,
+        profileBatch: null, testingProfileIds: {}, testingGroupTags: {},
+        latestProbeRun: undefined, retryProfileIds: [], probeChanges: undefined,
+        mcpEndpoint: null, mcpBusy: false, macNetworkAction: null, macServiceAction: null,
+        ruleSetUpdating: false, coreWritePending: false, operationProtocol: undefined,
+        refreshProgress: undefined, undoToken: undefined, undoKind: undefined,
+        ...(isMacDesktop && { ...resetMacLiveData(), tunPromptOpen: false, tunPromptTarget: null })
+      }
+    }
+
     return {
       runtimeSync: 'ready',
       retryRuntime: async () => {
@@ -302,6 +329,7 @@ export function createAppSession(host?: Window['hacbox']) {
       meta: null,
       settings: null,
       syncEncryptionPasswordSet: false,
+      tailscaleAuthKeySet: false,
       webdavPasswordSet: false,
       groups: [],
       deferredSubscriptionIds: [],
@@ -407,6 +435,7 @@ export function createAppSession(host?: Window['hacbox']) {
           macStateIssue: null,
           connectionEpoch,
           syncEncryptionPasswordSet: !!snap.syncEncryptionPasswordSet,
+          tailscaleAuthKeySet: !!snap.tailscaleAuthKeySet,
           webdavPasswordSet: !!snap.webdavPasswordSet,
           settings: isMacDesktop ? { ...snap.settings, syncEncryptionPassword: '', webdavPassword: '' } : snap.settings,
           groups: snap.groups || [],
@@ -417,7 +446,8 @@ export function createAppSession(host?: Window['hacbox']) {
           policyGroups: snap.policyGroups ?? get().policyGroups,
           runtimeSync: snap.runtimePending ? 'pending' : 'ready',
           runtimeGroups: nextGroups,
-          ...((coreMoved || routeMoved) && effectiveStatus.state === 'RUNNING' && egress.clear()),
+          ...((coreMoved || routeMoved) && effectiveStatus.state === 'RUNNING' &&
+            (coreMoved ? egress.clear() : egress.moveRoute())),
           status: effectiveStatus,
           tailscaleStatus: snap.tailscaleStatus ?? get().tailscaleStatus,
           privilege: snap.privilege,
@@ -450,6 +480,8 @@ export function createAppSession(host?: Window['hacbox']) {
             const summary = ruleSetResult(result, t)
             set({ruleSetFailedTags: summary.failed, ruleSetSkippedTags: summary.skipped})
             get().toast(summary.message, summary.tone)
+          } else if (method === 'backup/import' || method === 'sync/pull') {
+            get().toast(t('已确认上次恢复完成。','已確認上次還原完成。','Previous restore confirmed.'), 'success')
           } else {
             get().toast(cloudResult(result, t), 'info')
           }
@@ -559,34 +591,14 @@ export function createAppSession(host?: Window['hacbox']) {
             } else if (ev.method === 'event/log') {
               if (!coreDisconnected) logs.push(ev.params as CoreLogEntry)
             } else if (ev.method === 'event/coreDisconnected') {
-              logs.invalidate()
-              scope.unbindOperations()
               const detail = (ev.params as { message?: string } | undefined)?.message
               const macStateIssue = macStateError(detail, get().settings?.language)
-              connectionEpoch += 1
-              coreDisconnected = true
-              connectionSnapshotSynced = false
-              snapshotResyncPromise = null
-              snapshotResyncNeedsRetry = false
-              snapshotGuard.reset()
-              if (isMacDesktop) egress.disconnected()
-              probes.reset()
+              const reset = resetSession(true)
               set((prev) => ({
-                profileBatch: null,
-                testingProfileIds: {},
-                testingGroupTags: {},
-                coreDisconnected: true, runtimeSync: 'ready',
-                mcpEndpoint: null, mcpBusy: false,
-                macStateIssue,
-                ruleSetUpdating: false, ruleSetListStale: true, ruleSetFailedTags: [], ruleSetSkippedTags: [],
-                coreWritePending: false, operationProtocol: undefined, refreshProgress: undefined, undoToken: undefined, undoKind: undefined, latestProbeRun: undefined, retryProfileIds: [],
-                macNetworkAction: null,
-                macServiceAction: null,
-                macServiceIssue: null,
-                ...(isMacDesktop && { ...resetMacLiveData(), tunPromptOpen: false, tunPromptTarget: null }),
-                syncEncryptionPasswordSet: false,
-                webdavPasswordSet: false,
-                connectionEpoch,
+                ...reset,
+                macStateIssue, macServiceIssue: null,
+                ruleSetListStale: true, ruleSetFailedTags: [], ruleSetSkippedTags: [],
+                syncEncryptionPasswordSet: false, webdavPasswordSet: false, tailscaleAuthKeySet: false,
                 status: prev.status
                   ? {
                       ...prev.status,
@@ -601,22 +613,14 @@ export function createAppSession(host?: Window['hacbox']) {
                 get().toast(detail ? `Core disconnected: ${detail}` : 'Core disconnected', 'error')
               }
             } else if (ev.method === 'event/coreReconnected') {
-              logs.invalidate()
-              scope.unbindOperations()
-              probes.reset()
-              connectionEpoch += 1
-              coreDisconnected = false
-              connectionSnapshotSynced = false
-              snapshotResyncPromise = null
-              snapshotResyncNeedsRetry = false
-              snapshotGuard.reset()
               coreDisconnectNotified = false
-              // Keep coreDisconnected=true in store until the authoritative post-reconnect
-              // snapshot/status lands so embedded surfaces never race ahead of main's guard.
-              set({ connectionEpoch, runtimeSync: 'ready', coreDisconnected: true, macNetworkAction: null, mcpEndpoint: null, mcpBusy: false, ruleSetUpdating: false, coreWritePending: false, operationProtocol: undefined, refreshProgress: undefined })
+              // Keep the visible store disconnected until the new snapshot lands.
+              set(resetSession(false))
               // Actively hydrate the newly connected daemon's full state even if it stays idle.
               void scheduleSnapshotResync(get, connectionEpoch)
               logs.resume()
+            } else if (ev.method === 'event/egressPreview') {
+              if (isRadium && !coreDisconnected && ev.params) egress.preview(ev.params as EgressPreview)
             } else if (ev.method === 'event/urlTestResult') {
               if (coreDisconnected) return
               probes.progress(ev.params as ProbeDelta, set,
@@ -924,12 +928,21 @@ export function createAppSession(host?: Window['hacbox']) {
 
       importText: async (text, groupId, groupName) => {
         const epoch = connectionEpoch
-        const res = await scope.host.rpc<{ count: number; warnings?: string[]; state: StateSnapshot }>('import/text', {
+        const res = await scope.host.rpc<{ count: number; warnings?: string[]; state: StateSnapshot; incompatible?: number; field?: string }>('import/text', {
+          review: true,
           text,
           groupId: groupId ?? 0,
           groupName: groupName || ''
         })
         if (epoch !== connectionEpoch) throw new Error("disconnected")
+        if (res.incompatible) {
+          const field = res.field || 'protocol'
+          throw new Error(macText(get().settings?.language)(
+            '第 ' + res.incompatible + ' 个节点与内核不兼容，请检查 ' + field + '。本次未导入。',
+            '第 ' + res.incompatible + ' 個節點與核心不相容，請檢查 ' + field + '。本次未匯入。',
+            'Node ' + res.incompatible + ' is incompatible. Check ' + field + '. Nothing was imported.'
+          ))
+        }
         get().applySnapshot(res.state)
         if (res.warnings?.includes('import_skipped_lines')) {
           get().toast(macNetworkError('import_skipped_lines', get().settings?.language), 'info')
@@ -943,6 +956,7 @@ export function createAppSession(host?: Window['hacbox']) {
           name: name || '',
           importMode,
           ...(options?.userAgent !== undefined ? { userAgent: options.userAgent } : {}),
+          ...(options?.proxyOnly ? { proxyOnly: true } : {}),
           ...(options?.autoUpdate !== undefined ? { autoUpdate: options.autoUpdate } : {}),
           ...(options?.autoUpdateIntervalHr !== undefined ? { autoUpdateIntervalHr: options.autoUpdateIntervalHr } : {})
         }, options?.confirmed)
@@ -952,8 +966,9 @@ export function createAppSession(host?: Window['hacbox']) {
       importRawFullConfig: (name, content, importMode, confirmed) =>
         requestSubscription(get(), 'subscription/importRaw', { name, content, importMode }, confirmed),
 
-      refreshSubscription: async (groupId, confirmed) => {
+      refreshSubscription: async (groupId, confirmed, onImpact) => {
         const res = await requestSubscription(get(), 'subscription/refresh', { groupId }, confirmed)
+        if ('count' in res && res.impact) onImpact?.(res.impact)
         return 'count' in res ? res.count : res
       },
 
@@ -967,7 +982,7 @@ export function createAppSession(host?: Window['hacbox']) {
         if (base?.id !== group.id || !base.editRevision) throw new Error('Missing group edit revision')
         const changes: Record<string, string | boolean | number> = {}
         for (const key of ['name', 'routingProfileId', 'subscriptionUrl', 'userAgent',
-          'autoUpdate', 'autoUpdateIntervalHr', 'importMode'] as const) {
+          'autoUpdate', 'autoUpdateIntervalHr', 'proxyOnly', 'importMode'] as const) {
           const value = group[key] ?? ''
           if (value !== (base[key] ?? '')) changes[key] = value
         }
@@ -1138,7 +1153,7 @@ export function createAppSession(host?: Window['hacbox']) {
         if (!Number.isInteger(groupId) || groupId <= 0) {
           throw new Error('Invalid groupId')
         }
-        return scope.host.rpc<{ links: string; exported: number; skipped: number }>('profiles/exportLinks', {
+        return scope.host.rpc<{ links: string; exported: number; skipped: number; fields?: string[] }>('profiles/exportLinks', {
           groupId
         })
       },
@@ -1276,6 +1291,18 @@ export function createAppSession(host?: Window['hacbox']) {
             '未确认保存，请核对最新规则后再试。', '未確認儲存，請核對最新規則後再試。',
             'Save not confirmed. Check the latest rules before retrying.'), 'error')
           return false
+        }
+      },
+
+      swapRuleOrder: async (first, second, revision, instance) => {
+        const epoch = connectionEpoch
+        try {
+          const snap = await scope.host.rpc<StateSnapshot>('rule/swapOrder', { first, second, revision, instance })
+          if (epoch === connectionEpoch) get().applySnapshot(snap)
+        } catch (err) {
+          if (epoch !== connectionEpoch) return
+          void scheduleSnapshotResync(get, epoch)
+          get().toast((err as Error).message, 'error')
         }
       },
 

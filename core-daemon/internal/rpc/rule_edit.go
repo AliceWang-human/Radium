@@ -45,6 +45,8 @@ func ruleValue(rule *model.RoutingRule, base model.RoutingRule, key string, raw 
 		return mergeRuleValue(&rule.DomainSuffixes, base.DomainSuffixes, raw)
 	case "domainKeywords":
 		return mergeRuleValue(&rule.DomainKeywords, base.DomainKeywords, raw)
+	case "domainRegexes":
+		return mergeRuleValue(&rule.DomainRegexes, base.DomainRegexes, raw)
 	case "ipCidrs":
 		return mergeRuleValue(&rule.IpCidrs, base.IpCidrs, raw)
 	case "ruleSets":

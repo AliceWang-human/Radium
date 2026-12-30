@@ -2,15 +2,13 @@ package rpc
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
-	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -313,6 +311,8 @@ func (s *Server) serveListener(ln net.Listener, stopCh <-chan struct{}, backgrou
 		}()
 	}
 
+	// A desktop, status probes, and overlapping reconnects share this local endpoint.
+	slots := make(chan struct{}, 8)
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -328,15 +328,26 @@ func (s *Server) serveListener(ln net.Listener, stopCh <-chan struct{}, backgrou
 				return err
 			}
 		}
+		select {
+		case slots <- struct{}{}:
+		default:
+			_ = conn.Close()
+			continue
+		}
 		go func(c net.Conn) {
+			defer func() { <-slots }()
 			defer c.Close()
 			cc := &clientConn{writer: c, closer: c, authed: false}
 			if background {
 				cc.exitBackground = s.Shutdown
 			}
+			reader := bufio.NewReaderSize(c, authFrameSize)
+			if !s.authenticateLocal(cc, c, reader) {
+				return
+			}
 			s.addClient(cc)
 			defer s.removeClient(cc)
-			_ = s.serveStream(cc, c)
+			_ = s.serveStream(cc, reader)
 		}(conn)
 	}
 }
@@ -435,6 +446,25 @@ func (s *Server) broadcast(method string, params any) {
 	}
 }
 
+// Bound the work retained by concurrent authenticated requests. Charge a
+// minimum per handler and leave small shutdown/cancellation requests usable.
+const requestBudget = 66 << 20
+
+func (s *Server) reserveRequest(method string, size int) (int64, bool) {
+	if size <= 16<<10 {
+		switch method {
+		case "core/stop", "core/freezeWrites", "core/thawWrites", "operation/cancel", "urltest/cancel":
+			return 0, true
+		}
+	}
+	cost := int64(max(size, 1<<20))
+	if s.requestBytes.Add(cost) > requestBudget {
+		s.requestBytes.Add(-cost)
+		return 0, false
+	}
+	return cost, true
+}
+
 func (s *Server) serveStream(cc *clientConn, r io.Reader) error {
 	scanner := bufio.NewScanner(r)
 	limit := 16 << 20
@@ -447,56 +477,21 @@ func (s *Server) serveStream(cc *clientConn, r io.Reader) error {
 	defer s.operations.Release(cc)
 	defer wg.Wait()
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
 			continue
 		}
 		var req Request
-		if err := json.Unmarshal([]byte(line), &req); err != nil {
+		if err := json.Unmarshal(line, &req); err != nil {
 			_ = cc.send(Response{JSONRPC: "2.0", Error: &RPCError{Code: -32700, Message: "parse error"}})
 			continue
 		}
 		if req.Method == "core/probeStatus" {
-			var p struct {
-				Token string `json:"token"`
+			if s.requireAuth && !s.validToken(req) {
+				return errors.New("unauthorized probe")
 			}
-			_ = json.Unmarshal(req.Params, &p)
-			if !s.requireAuth || p.Token == s.authToken || req.Token == s.authToken {
-				// Read-only status probe for login/startup stale-proxy recovery:
-				// never authenticates the client or cancels detached wake workers.
-				_ = cc.send(Response{JSONRPC: "2.0", ID: req.ID, Result: s.probeStatusSnapshot()})
-				continue
-			}
-			_ = cc.send(Response{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32001, Message: "unauthorized"}})
-			if cc.closer != nil {
-				_ = cc.closer.Close()
-			}
-			return fmt.Errorf("unauthorized client")
-		}
-		if s.requireAuth && !cc.authed {
-			if req.Method == "auth" {
-				var p struct {
-					Token string `json:"token"`
-				}
-				_ = json.Unmarshal(req.Params, &p)
-				if p.Token == s.authToken || req.Token == s.authToken {
-					s.clientsMu.Lock()
-					cc.authed = true
-					s.clientsMu.Unlock()
-					s.cancelBackgroundProxy()
-					_ = cc.send(Response{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{
-						"ok":         true,
-						"background": cc.exitBackground != nil,
-						"pid":        os.Getpid(),
-					}})
-					continue
-				}
-			}
-			_ = cc.send(Response{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32001, Message: "unauthorized"}})
-			if cc.closer != nil {
-				_ = cc.closer.Close()
-			}
-			return fmt.Errorf("unauthorized client")
+			_ = cc.send(Response{JSONRPC: "2.0", ID: req.ID, Result: s.probeStatusSnapshot()})
+			continue
 		}
 
 		if req.Method == "core/prepareBackground" && cc.prepareBackground != nil {
@@ -547,11 +542,19 @@ func (s *Server) serveStream(cc *clientConn, r io.Reader) error {
 			continue
 		}
 
+		cost, admitted := s.reserveRequest(req.Method, len(line))
+		if !admitted {
+			if err := cc.send(Response{JSONRPC: "2.0", ID: req.ID, Error: rpcFailure(errors.New("core_queue_full"))}); err != nil {
+				return err
+			}
+			continue
+		}
 		// Commit stop intent in authenticated wire order, not goroutine order.
 		dispatch := s.scheduleRequest(cc, req)
 		wg.Add(1)
 		go func(rq Request) {
 			defer wg.Done()
+			defer s.requestBytes.Add(-cost)
 			res, err := dispatch()
 			resp := Response{JSONRPC: "2.0", ID: rq.ID}
 			if err != nil {

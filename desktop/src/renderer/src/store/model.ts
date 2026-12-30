@@ -25,6 +25,8 @@ export interface ToastItem {
 }
 
 export interface SubscriptionReview {
+  firstBlock?: string
+  conversion?: 'compatible' | 'confirm' | 'nodesOnly'
   blocked: boolean
   warnings: string[]
   previewId?: string
@@ -32,6 +34,7 @@ export interface SubscriptionReview {
 }
 
 export interface SubscriptionCounts {
+  impact?: string
   count: number
   pgCount: number
   ruleCount: number
@@ -82,6 +85,7 @@ export interface AppStoreState {
   systemProxyCheck?: SystemProxyCheck
   settings: AppSettings | null
   syncEncryptionPasswordSet: boolean
+  tailscaleAuthKeySet: boolean
   webdavPasswordSet: boolean
   groups: ProxyGroup[]
   deferredSubscriptionIds: number[]
@@ -111,6 +115,7 @@ export interface AppStoreState {
   logs: CoreLogEntry[]
   logCount: number
   egressIp: EgressIpInfo | null
+  egressPreview: EgressIpInfo | null
   egressLoading: boolean
   egressError: string | null
   refreshIdleIp: boolean
@@ -177,12 +182,12 @@ export interface AppStoreState {
     url: string,
     name?: string,
     importMode?: 'NODES_ONLY' | 'FULL_CONFIG',
-    options?: { autoUpdate?: boolean; autoUpdateIntervalHr?: number; userAgent?: string; confirmed?: SubscriptionReview }
+    options?: { proxyOnly?: boolean; autoUpdate?: boolean; autoUpdateIntervalHr?: number; userAgent?: string; confirmed?: SubscriptionReview }
   ) => Promise<number | SubscriptionReview>
   importRawFullConfig: (
     name: string, content: string, importMode: 'NODES_ONLY' | 'FULL_CONFIG', confirmed?: SubscriptionReview
   ) => Promise<SubscriptionCounts | SubscriptionReview>
-  refreshSubscription: (groupId: number, confirmed?: SubscriptionReview) => Promise<number | SubscriptionReview>
+  refreshSubscription: (groupId: number, confirmed?: SubscriptionReview, onImpact?: (impact: string) => void) => Promise<number | SubscriptionReview>
   saveGroup: (group: ProxyGroup, base?: ProxyGroup, review?: { revision: number; discardCustom: boolean }) => Promise<void>
   deleteGroup: (group: ProxyGroup, revision: number) => Promise<void>
   refreshProgress?: {done: number; total: number; stopping: boolean}
@@ -194,7 +199,7 @@ export interface AppStoreState {
   resetTraffic: (scope: TrafficReset) => Promise<boolean>
   deleteTimedOut: (groupId: number, profileIds: number[], run: string, revision?: number) => Promise<number>
   deduplicateProfiles: (groupId: number) => Promise<number>
-  exportGroupLinks: (groupId: number) => Promise<{ links: string; exported: number; skipped: number }>
+  exportGroupLinks: (groupId: number) => Promise<{ links: string; exported: number; skipped: number; fields?: string[] }>
   refreshTailscaleStatus: () => Promise<TailscaleStatusSnapshot>
   setTailscaleExitNode: (stableId: string, exitNode: string) => Promise<void>
   pingTailscalePeer: (peerIp: string, timeoutMs?: number) => Promise<TailscalePingResult>
@@ -202,6 +207,7 @@ export interface AppStoreState {
   testProfiles: (profileIds: number[]) => Promise<void>
   cancelProfileTests: (probeId: number) => Promise<void>
   saveRule: (rule: RoutingRule, base?: RoutingRule | null, instance?: string) => Promise<boolean>
+  swapRuleOrder: (first: number, second: number, revision: number, instance: string) => Promise<void>
   deleteRule: (ruleId: number) => Promise<void>
   resetDefaultRules: (profileId?: string, revision?: number) => Promise<void>
   saveRoutingProfile: (profile: RoutingProfile, seedDefaultRules?: boolean) => Promise<RoutingProfile>

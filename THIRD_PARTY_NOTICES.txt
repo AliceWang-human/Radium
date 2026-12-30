@@ -1,10 +1,15 @@
 Radium for macOS — Third-party notices
 
 See LICENSE and NOTICE for Barium and its HacBox base. The bundled sing-box
-includes changes to the Clash API, macOS process lookup and TCP stream
-lifecycle. The bundled sing-tun has a Darwin dispatcher cleanup fix,
-and sing-quic preserves Hysteria2 replies after TCP half-close.
+includes changes to the Clash API, macOS process lookup, URL tests, rule set
+decoding and TCP stream lifecycle. The bundled sing-tun has a Darwin dispatcher
+cleanup fix, and sing-quic preserves Hysteria2 replies after TCP half-close.
+The macOS restls-client-go adapter removes debug reads of shared counters.
 Rust entries include target-specific build dependencies. See icon-source.md for the artwork.
+
+sing-box-dashboard — https://github.com/SagerNet/sing-box-dashboard/tree/bec64e5eed3044d9e651babe8314c72b160f73b9
+Radium adapts the entry page for temporary local sign-in and disables the service worker.
+See sing-box-dashboard.txt and sb-dashboard/licenses/NotoColorEmoji-OFL.txt.
 
 Prebuilt rule sets inherited from Barium v1.0.8 (app/src/main/assets/rulesets).
 Update projects: https://github.com/SagerNet/sing-geoip and https://github.com/SagerNet/sing-geosite

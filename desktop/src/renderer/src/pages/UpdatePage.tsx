@@ -663,6 +663,16 @@ function macUpdateMessage(code: string, t: ReturnType<typeof macText>) {
     case 'mac_update_download_failed':
       return t('下载失败，请检查网络和可用磁盘空间。', '下載失敗，請檢查網路和可用磁碟空間。',
         'Download failed. Check your connection and free disk space.')
+    case 'mac_update_storage':
+      return t('无法创建下载文件，请检查可用空间和数据目录权限。','無法建立下載檔案，請檢查可用空間和目錄權限。','Could not create the download. Check disk space and data folder permissions.')
+    case 'mac_update_recovered':
+      return t('已确认安装包信息与上次一致，可以继续下载。','已確認安裝檔資訊與上次相同，可以繼續下載。','The latest release matches your saved download. Resume when ready.')
+    case 'mac_update_cache_invalid':
+      return t('下载缓存不可用，需重新下载。','下載快取無法使用，請重新下載。','The partial file is unavailable. Download again.')
+    case 'mac_update_interrupted':
+      return t('下载中断，已保留进度。网络恢复后可点「继续下载」。重启后检查更新即可找回匹配的进度。',
+        '下載中斷，已保留進度。網路復原後可按「繼續下載」。重新啟動後，檢查更新即可找回相符的進度。',
+        'Download interrupted. Resume when you’re back online. After relaunch, check for updates to recover a matching download.')
     case 'mac_update_invalid':
       return t('安装包未通过验证，请重新下载。', '安裝檔未通過驗證，請重新下載。', 'Verification failed. Download the update again.')
     case 'mac_update_restore_failed':
@@ -674,6 +684,9 @@ function macUpdateMessage(code: string, t: ReturnType<typeof macText>) {
         'A network change is in progress or the core is unavailable. Try again shortly.')
       return t(`请先断开 ${appName}，等网络设置恢复后再安装。`, `請先中斷 ${appName} 連線，等網路設定復原後再安裝。`,
         `Disconnect ${appName} and wait for network settings to be restored before installing.`)
+    case 'mac_update_mount_busy':
+      return t('安装卷仍在使用，安装包已保留。请推出安装卷后重试。', '安裝卷仍在使用，安裝檔已保留。請退出安裝卷後重試。',
+        'The installer volume is busy. Eject it and retry. Your download has been kept.')
     case 'mac_update_location':
       return t(`请从 /Applications/${appName}.app 打开，并确认你有写入权限。`, `請從 /Applications/${appName}.app 開啟，並確認你有寫入權限。`,
         `Open /Applications/${appName}.app and make sure you have write access.`)
@@ -746,9 +759,14 @@ function MacSoftwareUpdate({ currentVersion, language, onCheck, palette }: {
       case 'VERIFYING': return t('正在验证安装包…', '正在驗證安裝檔…', 'Verifying update…')
       // The updater reserves this state before opening the confirmation sheet.
       // Radium exits before the separate installer replaces the application.
-      case 'INSTALLING': return radium
-        ? t('正在准备更新 Radium…', '正在準備更新 Radium…', 'Preparing to update Radium…')
-        : t(`正在安装并重启 ${appName}…`, `正在安裝並重新啟動 ${appName}…`, `Installing and restarting ${appName}…`)
+      case 'INSTALLING':
+        if (!radium) return t(`正在安装并重启 ${appName}…`, `正在安裝並重新啟動 ${appName}…`, `Installing and restarting ${appName}…`)
+        switch (state.macInstallStep) {
+          case 'checkingApp': return t('正在检查新版应用…', '正在檢查新版應用程式…', 'Checking the new app…')
+          case 'restoringNetwork': return t('正在恢复网络设置…', '正在復原網路設定…', 'Restoring network settings…')
+          case 'preparingRestart': return t('正在准备重启 Radium…', '正在準備重新啟動 Radium…', 'Preparing to restart Radium…')
+          default: return t('正在准备更新 Radium…', '正在準備更新 Radium…', 'Preparing to update Radium…')
+        }
       case 'READY': return ready ? t('更新已验证', '更新已驗證', 'Update verified') : t('无法安装', '無法安裝', 'Cannot install')
       case 'FAILED': return t('未完成更新', '未完成更新', 'Update incomplete')
       default: return !release && radium ? t('尚未检查更新', '尚未檢查更新', 'Not checked yet')

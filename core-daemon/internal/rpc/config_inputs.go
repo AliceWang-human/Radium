@@ -48,6 +48,9 @@ func validateDNSEdit(prev model.AppSettings, next *model.AppSettings, fields []s
 			return errors.New("invalid override config JSON")
 		}
 		if cfg.Enabled {
+			if err := cfg.ValidateMatchers(); err != nil {
+				return err
+			}
 			return dnsaddress.ValidateOptional(cfg.DirectDns, cfg.RemoteDns)
 		}
 	}
@@ -63,9 +66,15 @@ func (s *Server) validateCustomProfile(p model.ProxyProfile, settings model.AppS
 		return errors.New("inconsistent CUSTOM profile protocol")
 	}
 	raw := p.Config.RawSingBoxJson
-	if s.engine == nil || s.validateProxyListener(raw, settings) != nil ||
-		s.engine.CheckConfigWithNetworkMode(raw, settings.ExternalController, settings.TunEnabled) != nil {
-		return errors.New("invalid CUSTOM profile: check the sing-box configuration and current network mode")
+	invalid := errors.New("invalid CUSTOM profile: check the sing-box configuration and current network mode")
+	if s.engine == nil || s.validateProxyListener(raw, settings) != nil {
+		return invalid
+	}
+	if err := s.engine.CheckConfigWithNetworkMode(raw, settings.ExternalController, settings.TunEnabled); err != nil {
+		if errors.Is(err, model.ErrMacLocalResource) {
+			return err
+		}
+		return invalid
 	}
 	return nil
 }

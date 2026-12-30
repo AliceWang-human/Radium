@@ -77,12 +77,12 @@ export function resolveDesktopEgressRoute(
     if (leafTag.toLowerCase() === 'direct') {
       return { cacheKey: `direct:h${probeHostEpoch}`, expectedDirect: true, resolvedLeafTag: 'direct' }
     }
-    if (leafTag.startsWith('node_')) {
+    if (/^node[_:]\d+$/.test(leafTag)) {
       const pid = Number(leafTag.slice(5))
       const profile = Number.isFinite(pid) ? profiles.find((p) => p.id === pid) : undefined
       if (profile) {
         return {
-          cacheKey: `proxy:${settings.outboundMode}:node:${hashProfileConfig(profile)}:h${probeHostEpoch}`,
+          cacheKey: `proxy:${settings.outboundMode}:group:${JSON.stringify([targetGroupTag, chain])}:node:${hashProfileConfig(profile)}:h${probeHostEpoch}`,
           expectedDirect: false,
           resolvedLeafTag: leafTag
         }

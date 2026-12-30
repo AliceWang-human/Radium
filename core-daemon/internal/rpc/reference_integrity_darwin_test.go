@@ -117,7 +117,7 @@ func TestMacLegacyMissingNodeExportAndRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	params := json.RawMessage(`{"password":"local-fixture-123"}`)
-	if _, err := s.macBackupRPC("backup/export", params); err == nil || err.Error() != "backup_missing_node" {
+	if _, err := s.dispatch("backup/export", params); err == nil || err.Error() != "backup_missing_node" {
 		t.Fatalf("expected fixed error code, got %v", err)
 	}
 	pg.MemberRefs = []string{fmt.Sprintf("node:%d", first.ID)}
@@ -128,7 +128,7 @@ func TestMacLegacyMissingNodeExportAndRepair(t *testing.T) {
 	if _, err := s.dispatch("policy/save", request); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.macBackupRPC("backup/export", params); err != nil {
+	if _, err := s.dispatch("backup/export", params); err != nil {
 		t.Fatal(err)
 	}
 }

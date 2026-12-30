@@ -292,7 +292,7 @@ func (h *Outbound) dialSession(ctx context.Context) (*quicSession, error) {
 
 	quicutil.SetCongestionControl(quicConn, h.congestionControl)
 
-	if err := h.sendAuthenticate(quicConn); err != nil {
+	if err := h.sendAuthenticate(ctx, quicConn); err != nil {
 		_ = quicConn.CloseWithError(0, "auth failed")
 		_ = rawConn.Close()
 		return nil, E.Cause(err, "juicity: authenticate")
@@ -311,8 +311,10 @@ func (h *Outbound) dialSession(ctx context.Context) (*quicSession, error) {
 	return sess, nil
 }
 
-func (h *Outbound) sendAuthenticate(quicConn *quic.Conn) error {
-	uni, err := quicConn.OpenUniStream()
+func (h *Outbound) sendAuthenticate(ctx context.Context, quicConn *quic.Conn) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	uni, err := quicConn.OpenUniStreamSync(ctx)
 	if err != nil {
 		return err
 	}
@@ -328,7 +330,11 @@ func (h *Outbound) sendAuthenticate(quicConn *quic.Conn) error {
 	frame[1] = cmdAuthenticate
 	copy(frame[2:18], h.uuid[:])
 	copy(frame[18:50], token)
+	stop := context.AfterFunc(ctx, func() { _ = uni.SetWriteDeadline(time.Now()) })
 	_, err = uni.Write(frame[:])
+	if !stop() || ctx.Err() != nil {
+		return ctx.Err()
+	}
 	return err
 }
 

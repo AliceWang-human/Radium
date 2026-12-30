@@ -1,10 +1,22 @@
-# Radium v1.0.5 维护说明
+# Radium v1.0.6 维护说明
 
-本版基于正式标签 `v1.0.4`（`f9ed01e7`）。桌面版使用 React、WebKit、Rust/Tauri 桌面进程和 Go/sing-box 网络核心。沿用 v1.0.4 的应用标识、数据目录、助手名称和图标。
+本版基于正式标签 `v1.0.5`（`0aee646c`）。桌面版使用 React、WebKit、Rust/Tauri 桌面进程和 Go/sing-box 网络核心。沿用 v1.0.5 的应用标识、数据目录、助手名称和图标。
 
-[更新日志](releases/v1.0.5.md#简体中文) · [从 v1.0.4 升级](../RADIUM.md#从-v104-升级) · [手动覆盖安装](../RADIUM.md#手动覆盖安装) · [构建与更新](../rust-desktop/UPDATES.md)
+[更新日志](releases/v1.0.6.md#简体中文) · [从 v1.0.5 升级](../RADIUM.md#从-v105-升级) · [手动覆盖安装](../RADIUM.md#手动覆盖安装) · [构建与更新](../rust-desktop/UPDATES.md)
 
-## 回归重点
+[本轮 30 项功能对照、责任边界与回归入口](client-compatibility.md)
+
+## v1.0.6 回归重点
+
+| 场景 | 判定依据 | 代码入口 |
+| --- | --- | --- |
+| 完全退出后关机 | 先用 Safari 发起新搜索，再打开 Radium。检查系统代理、监听端口、DNS 和路由，并核对原节点可重连。 | [退出](../rust-desktop/src/lifecycle.rs) · [助手记录](../core-daemon/internal/sysproxy/sysproxy_darwin.go) |
+| 异常中断与旧记录 | 控制通道关闭后恢复当前会话，旧会话不会清掉新接管。旧记录迁移保留原件。 | [助手](../core-daemon/cmd/boreal-network/main_darwin.go) · [迁移](../core-daemon/internal/sysproxy/upgrade_darwin.go) |
+| 应用内安装 | 取消和校验失败保留现有连接。确认后按同一核心的两次状态判断，再交换应用。区分旧版发起与新版发起的演练。 | [安装流程](../rust-desktop/src/update_flow.rs) · [下载与续传](../rust-desktop/src/updater.rs) |
+| 出口信息 | 同一地址可采用稍后返回的完整结果。不要用另一个出口的组织填空。分别测系统代理和 TUN。 | [出口测试](../core-daemon/internal/rpc/) |
+| 订阅与分流 | 核对静态域名映射、二级来源与规则集大小限制，保留旧节点及草稿。 | [订阅](../core-shared/subscription/) · [路由](../core-daemon/internal/config/) |
+
+## 沿用的回归用例
 
 | 场景 | 需要保留的行为 | 代码入口 |
 | --- | --- | --- |

@@ -1,9 +1,11 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,6 +17,7 @@ import (
 // RuntimeBuildOutput carries the compiled sing-box JSON together with resolved group metadata
 // needed by core-daemon after starting the instance.
 type RuntimeBuildOutput struct {
+	outboundMode      string // Used again when subscription and local overrides are layered on the final JSON.
 	ConfigJSON        string
 	PrimaryTag        string
 	DesiredSelections map[string]string
@@ -253,8 +256,9 @@ func BuildRuntimeConfigWithScopedTopology(
 					return nil, fmt.Errorf("profile %d: %w", p.ID, err)
 				}
 				return &RuntimeBuildOutput{
-					ConfigJSON: p.Config.RawSingBoxJson,
-					PrimaryTag: "proxy",
+					outboundMode: settings.OutboundMode,
+					ConfigJSON:   p.Config.RawSingBoxJson,
+					PrimaryTag:   "proxy",
 				}, nil
 			}
 		}
@@ -277,6 +281,9 @@ func BuildRuntimeConfigWithScopedTopology(
 		for _, r := range rules {
 			if !r.Enabled {
 				continue
+			}
+			if err := r.ValidateMatchers(); err != nil {
+				return nil, err
 			}
 			if strings.EqualFold(strings.TrimSpace(r.Outbound), TailscaleEndpointTag) && !settings.Tailscale.Enabled {
 				continue
@@ -337,13 +344,21 @@ func BuildRuntimeConfigWithScopedTopology(
 	}
 	activeRuleSetTags := make(map[string]bool)
 	activeRuleSetOrder := make([]string, 0, len(normalizedPaths))
+	activateSet := func(raw string) {
+		tag := strings.ToLower(strings.TrimSpace(raw))
+		if normalizedPaths[tag] != "" && !activeRuleSetTags[tag] {
+			activeRuleSetTags[tag] = true
+			activeRuleSetOrder = append(activeRuleSetOrder, tag)
+		}
+	}
 	for _, r := range enabledRules {
-		for _, rawTag := range SplitTokens(r.RuleSets) {
-			tag := strings.ToLower(strings.TrimSpace(rawTag))
-			if _, ok := normalizedPaths[tag]; ok && !activeRuleSetTags[tag] {
-				activeRuleSetTags[tag] = true
-				activeRuleSetOrder = append(activeRuleSetOrder, tag)
-			}
+		for _, tag := range SplitTokens(r.RuleSets) {
+			activateSet(tag)
+		}
+	}
+	if settings.PolicyGroupsEnabled && strings.EqualFold(settings.OutboundMode, "RULE") {
+		for _, tag := range ovCfg.RuleSetTags() {
+			activateSet(tag)
 		}
 	}
 
@@ -428,6 +443,16 @@ func BuildRuntimeConfigWithScopedTopology(
 	if err != nil {
 		return nil, err
 	}
+	intranet, err := settings.IntranetRules()
+	if err != nil {
+		return nil, err
+	}
+	if len(intranet.Suffixes) > 0 {
+		existing, _ := dns["rules"].([]any)
+		// Before FakeIP and remote DNS. A suffix includes its apex, never
+		// similarly named public hosts such as "notoffice.example".
+		dns["rules"] = append([]any{map[string]any{"domain_suffix": intranet.Suffixes, "action": "route", "server": "dns-local"}}, existing...)
+	}
 	root["dns"] = dns
 
 	inbounds := []any{}
@@ -474,6 +499,20 @@ func BuildRuntimeConfigWithScopedTopology(
 				excludes = append(excludes, "fe80::/10", "ff00::/8")
 			}
 			tunObj["route_exclude_address"] = excludes
+		}
+		if len(intranet.Prefixes) > 0 {
+			excludes, _ := tunObj["route_exclude_address"].([]string)
+			for _, cidr := range intranet.Prefixes {
+				if !tunIPv6 && strings.Contains(cidr, ":") {
+					continue
+				}
+				if !slices.Contains(excludes, cidr) {
+					excludes = append(excludes, cidr)
+				}
+			}
+			if len(excludes) > 0 {
+				tunObj["route_exclude_address"] = excludes
+			}
 		}
 		inbounds = append(inbounds, tunObj)
 	}
@@ -589,6 +628,12 @@ func BuildRuntimeConfigWithScopedTopology(
 		routeRules = append(routeRules, buildTailscaleRouteRules(resolvedTsTag)...)
 	}
 
+	if len(intranet.Suffixes) > 0 {
+		routeRules = append(routeRules, map[string]any{"domain_suffix": intranet.Suffixes, "action": "route", "outbound": "direct"})
+	}
+	if len(intranet.Prefixes) > 0 {
+		routeRules = append(routeRules, map[string]any{"ip_cidr": intranet.Prefixes, "action": "route", "outbound": "direct"})
+	}
 	if settings.TunEnabled && settings.PerAppEnabled && !isDirectOnly {
 		routeRules = append(routeRules, buildPerAppRouteRules(settings)...)
 	}
@@ -723,6 +768,7 @@ func BuildRuntimeConfigWithScopedTopology(
 		return nil, err
 	}
 	return &RuntimeBuildOutput{
+		outboundMode:      settings.OutboundMode,
 		ConfigJSON:        string(raw),
 		PrimaryTag:        compiled.PrimaryTag,
 		DesiredSelections: compiled.DesiredSelections,
@@ -748,7 +794,7 @@ func ApplyOverridesToRuntimeBuild(built *RuntimeBuildOutput, overrideJson string
 	if strings.TrimSpace(subHostsJson) != "" {
 		_ = json.Unmarshal([]byte(subHostsJson), &subHosts)
 	}
-	patched, warns, err := override.ApplyToSingBoxJSON(built.ConfigJSON, cfg, subHosts, built.PrimaryTag)
+	patched, warns, err := override.ApplyForMode(built.ConfigJSON, cfg, subHosts, built.PrimaryTag, built.outboundMode)
 	if err != nil {
 		return err
 	}
@@ -777,6 +823,18 @@ func BuildBatchUrlTestConfigWithTopologyDetailed(
 	policyGroups []model.PolicyGroup,
 	settings model.AppSettings,
 ) (string, map[int64]error, error) {
+	return BuildProbeBatch(context.Background(), targets, allProfiles, policyGroups, settings)
+}
+
+func BuildProbeBatch(ctx context.Context,
+	targets []model.ProxyProfile,
+	allProfiles []model.ProxyProfile,
+	policyGroups []model.PolicyGroup,
+	settings model.AppSettings,
+) (string, map[int64]error, error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
 	hasChainOrDetour := false
 	for _, p := range targets {
 		if p.Protocol == model.ProtocolChain || p.Config.Protocol == model.ProtocolChain || strings.TrimSpace(p.Config.DetourRef) != "" {
@@ -833,7 +891,10 @@ func BuildBatchUrlTestConfigWithTopologyDetailed(
 			targetSubID = resolvedTestGroupID
 		}
 		tag := fmt.Sprintf("node-%d", p.ID)
-		res, err := batchCompiler.CompileTarget(p.ID, tag, targetSubID)
+		res, err := batchCompiler.CompileTargetContext(ctx, p.ID, tag, targetSubID)
+		if ctx.Err() != nil {
+			return "", nil, ctx.Err()
+		}
 		if err != nil {
 			compileErrors[p.ID] = err
 			if firstErr == nil {

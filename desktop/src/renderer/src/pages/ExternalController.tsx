@@ -232,6 +232,11 @@ const ApiSection: React.FC<{
 }> = ({ settings, native, saving, save }) => {
   const strings = resolveStrings(settings.language)
   const toast = useAppStore((s) => s.toast)
+  const panelReady = useAppStore(({ status, coreDisconnected }) => native && !coreDisconnected &&
+    status?.state === 'RUNNING' && status.nativeDashboardReady && status.activeNativePort === settings.externalController.native.port)
+  const panel = settings.language === 'EN' ? ['Local dashboard', 'Open in browser', 'Reopen from here after refreshing the page']
+    : settings.language === 'ZH_TW' ? ['本機儀表板', '在瀏覽器中開啟', '重新整理頁面後，請從這裡再次開啟']
+      : ['本机仪表盘', '在浏览器中打开', '刷新页面后，请从这里重新打开']
   const [editor, setEditor] = useState<Editor | null>(null)
   const [draft, setDraft] = useState('')
   const [hostDraft, setHostDraft] = useState(defaultHost)
@@ -338,9 +343,9 @@ const ApiSection: React.FC<{
     return true
   }
 
-  const copy = async (value: string) => {
+  const copy = async (value: string, sensitive = false) => {
     try {
-      await window.hacbox.writeClipboard(value)
+      await window.hacbox.writeClipboard(value, sensitive)
       if (editor === 'secret') setCopied(true)
       toast(strings.copied, 'success')
     } catch (err) {
@@ -412,19 +417,25 @@ const ApiSection: React.FC<{
               onClick={() => edit('secret')}
             />
             <PrismHairlineDivider startIndent={18} />
-            {native && isRadium ? (
-              <p className="p-4 text-sm" role="note">
-                {settings.language === 'EN' ? 'Embedded dashboard unavailable in this build. Use Connections or the native API.'
-                  : settings.language === 'ZH_TW' ? '此版本不支援內嵌面板，請使用連線頁或原生 API。'
-                    : '此版本不支持内嵌面板，请使用连接页或原生 API。'}
-              </p>
-            ) : native ? (
-              <PrismSwitchRow
-                title={strings.controllerNativePanel}
-                checked={control.native.dashboard}
-                disabled={saving}
-                onChange={(dashboard) => void apply({ dashboard })}
-              />
+            {native ? (
+              <>
+                <PrismSwitchRow
+                  title={isRadium ? panel[0] : strings.controllerNativePanel}
+                  checked={control.native.dashboard}
+                  disabled={saving}
+                  onChange={(dashboard) => void apply({ dashboard })}
+                />
+                {isRadium && panelReady && control.native.dashboard && window.hacbox.macDashboard && (
+                  <>
+                    <PrismHairlineDivider startIndent={18} />
+                    <PrismSettingRow
+                      title={panel[1]}
+                      subtitle={panel[2]}
+                      onClick={() => void window.hacbox.macDashboard?.().catch(() => toast(strings.controllerOpenError, 'error'))}
+                    />
+                  </>
+                )}
+              </>
             ) : (
               <PrismSettingRow
                 title={strings.controllerPanel}
@@ -590,7 +601,7 @@ const ApiSection: React.FC<{
                               return
                             }
                           }
-                          await copy(submittedSecret)
+                          await copy(submittedSecret, true)
                         })()
                       }}
                     >

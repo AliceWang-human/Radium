@@ -202,3 +202,20 @@ rules:
 		t.Fatalf("expected warnings for prepend MATCH and unmounted RULE-SET, got: %v", warns)
 	}
 }
+
+func TestHostsPreserveExplicitBlocksAndTailscale(t *testing.T) {
+	dns := map[string]any{"rules": []any{
+		map[string]any{"preferred_by": "dns-tailscale"},
+		map[string]any{"action": "predefined", "domain": []string{"blocked.example"}},
+		map[string]any{"action": "evaluate", "server": "dns-direct"},
+		map[string]any{"action": "respond", "match_response": true},
+	}}
+	hosts := map[string][]string{"office.example": {"192.0.2.2"}}
+	var warnings []string
+	addHostMap(hosts, map[string][]string{"OFFICE.EXAMPLE.": {"192.0.2.4"}}, &warnings)
+	injectHostsDNS(map[string]any{"dns": dns}, hosts)
+	rules := dns["rules"].([]any)
+	if len(rules) != 5 || rules[2].(map[string]any)["server"] != "dns-hosts" || len(hosts) != 1 || hosts["office.example"][0] != "192.0.2.4" {
+		t.Fatal("unexpected hosts precedence")
+	}
+}

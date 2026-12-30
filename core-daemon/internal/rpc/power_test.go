@@ -1259,7 +1259,13 @@ func TestSnapshotRevisionNeverCollidesUnderConcurrentStoreUpdate(t *testing.T) {
 	}
 
 	readCh := make(chan model.StateSnapshot, 1)
-	go func() { readCh <- s.stateSnapshot() }()
+	// Test the first capture. stateSnapshot retries a pending capture,
+	// which is tested separately by TestReviewSnapshotGenerationAndBoundedRetry.
+	go func() {
+		readCh <- s.captureSnapshot(func() ([]model.OutboundGroupSnapshot, model.TailscaleStatusSnapshot) {
+			return nil, model.TailscaleStatusSnapshot{}
+		})
+	}()
 
 	<-entered
 	if _, err := db.UpdateSettings(func(st *model.AppSettings) { *field(st) = true }); err != nil {
@@ -1270,6 +1276,9 @@ func TestSnapshotRevisionNeverCollidesUnderConcurrentStoreUpdate(t *testing.T) {
 
 	earlier := <-readCh
 	later := s.stateSnapshot()
+	if !earlier.RuntimePending || later.RuntimePending {
+		t.Fatal("missed change during first capture")
+	}
 	if *field(&earlier.Settings) || !*field(&later.Settings) {
 		t.Fatalf("unexpected settings pair: earlier=%v later=%v", *field(&earlier.Settings), *field(&later.Settings))
 	}

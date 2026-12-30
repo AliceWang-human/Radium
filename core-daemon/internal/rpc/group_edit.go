@@ -18,7 +18,7 @@ import (
 // Generate it on the snapshot copy, never in the store or its backup.
 func groupEditRevision(instance string, g model.ProxyGroup) string {
 	raw, _ := json.Marshal([]any{instance, g.ID, g.Type, g.Name, g.SubscriptionUrl,
-		g.UserAgent, g.AutoUpdate, g.AutoUpdateIntervalHr, g.ImportMode, g.RoutingProfileID})
+		g.UserAgent, g.ProxyOnly, g.AutoUpdate, g.AutoUpdateIntervalHr, g.ImportMode, g.RoutingProfileID})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
@@ -50,6 +50,8 @@ func (patch groupEdit) apply(g *model.ProxyGroup) error {
 				dst = &g.SubscriptionUrl
 			case "userAgent":
 				dst = &g.UserAgent
+			case "proxyOnly":
+				dst = &g.ProxyOnly
 			case "autoUpdate":
 				dst = &g.AutoUpdate
 			case "autoUpdateIntervalHr":

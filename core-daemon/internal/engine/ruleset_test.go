@@ -175,3 +175,30 @@ func TestRuleSetManagerCustomSrsAndJson(t *testing.T) {
 		t.Fatalf("expected custom-srs to be deleted")
 	}
 }
+
+func TestMacRuleSetPayloadLimits(t *testing.T) {
+	valid := buildTestSrsBytes(t, "office.example")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := validateRuleSetPayload(ctx, "binary", valid); err != context.Canceled {
+		t.Fatal(err)
+	}
+	many := []byte(`{"version":2,"rules":[` + strings.Repeat("{},", 32768) + `{}]}`)
+	if err := ValidateRuleSetPayload("source", many); err == nil || !strings.Contains(err.Error(), "too many objects") {
+		t.Fatalf("object count %v", err)
+	}
+	if err := ValidateRuleSetPayload("source", []byte("//"+strings.Repeat("{", 32770)+"\n"+`{"version":2,"rules":[{"domain":"unit.example"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if root := os.Getenv("BARIUM_TEST_RULESETS"); root != "" {
+		paths, _ := filepath.Glob(filepath.Join(root, "*.srs"))
+		if len(paths) == 0 {
+			t.Fatal("no bundled fixtures")
+		}
+		for _, path := range paths {
+			if !isValidSrsFile(path) {
+				t.Errorf("invalid bundled rule set %s", filepath.Base(path))
+			}
+		}
+	}
+}

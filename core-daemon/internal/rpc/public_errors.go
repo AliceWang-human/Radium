@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/hacrubin/hacbox/core-daemon/internal/engine"
 	"github.com/hacrubin/hacbox/core-daemon/internal/parser"
 	"github.com/hacrubin/hacbox/core-daemon/internal/store"
 )
@@ -76,7 +77,15 @@ func portProblem(code, controller string, port int, cause error) error {
 	return &issueError{newIssue(code, controller, port), cause}
 }
 
+var errLocalPortNotReady = errors.New("local_port_not_ready")
+
 func publicProblem(err error) publicIssue {
+	// Preserve the successful remote write even if local persistence also failed.
+	for _, known := range []error{errUploadReceipt, errLocalPortNotReady, errMacStartCancelled, errMacProbeCancelled, engine.ErrEgressTimeout, engine.ErrEgressLimited, engine.ErrEgressUnavailable} {
+		if errors.Is(err, known) {
+			return newIssue(known.Error(), "", 0)
+		}
+	}
 	var typed *issueError
 	if errors.As(err, &typed) {
 		return typed.detail

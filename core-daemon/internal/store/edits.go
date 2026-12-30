@@ -240,6 +240,10 @@ func (s *Store) ProbeTargets(ids []int64, run string) map[int64]model.ProxyProfi
 }
 
 func (s *Store) RecordProbe(expected model.ProxyProfile, ms int, run, reason string) (model.Measurement, bool) {
+	return s.RecordTimedProbe(expected, ms, run, reason, model.ProbeTiming{})
+}
+
+func (s *Store) RecordTimedProbe(expected model.ProxyProfile, ms int, run, reason string, timing model.ProbeTiming) (model.Measurement, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if run == "" || s.probeRuns[expected.ID] != run {
@@ -260,7 +264,7 @@ func (s *Store) RecordProbe(expected model.ProxyProfile, ms int, run, reason str
 			reason = ""
 		}
 		p.LatencyMs = ms
-		p.Measurement = model.Measurement{At: model.NowMs(), Run: run, Reason: reason, LastSuccess: previous}
+		p.Measurement = model.Measurement{At: model.NowMs(), Run: run, Reason: reason, LastSuccess: previous, Timing: timing}
 		if s.onMutate != nil {
 			s.onMutate()
 		}

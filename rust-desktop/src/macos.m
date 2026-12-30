@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import "native_text.h"
 #import <ServiceManagement/ServiceManagement.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
@@ -140,12 +141,20 @@ char *lab_choose(int action) {
         }
         if (action <= 1) panel.allowedContentTypes = @[UTTypeJSON];
         if ([panel runModal] != NSModalResponseOK || !panel.URL.fileURL) return NULL;
-        return strdup(panel.URL.path.UTF8String);
+        return radium_copy_utf8(panel.URL.path, PATH_MAX);
     }
 }
 
 #ifdef BARIUM_NETWORK
 static NSString *const RadiumMCPSecret = @"io.github.radium.mcp-secret";
+static NSInteger privateRevision = -1;
+
+void radium_clear_private_pasteboard(void) {
+    if (privateRevision < 0) return;
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+    if (board.changeCount == privateRevision) [board clearContents];
+    privateRevision = -1;
+}
 #endif
 
 char *lab_clipboard(int image) {
@@ -157,7 +166,7 @@ char *lab_clipboard(int image) {
 #endif
         if (!image) {
             NSString *text = [board stringForType:NSPasteboardTypeString];
-            return text && text.length <= (8 << 20) ? strdup(text.UTF8String) : NULL;
+            return radium_copy_utf8(text, 8 << 20);
         }
         NSImage *src = [[NSImage alloc] initWithPasteboard:board];
         if (!src || src.size.width <= 0 || src.size.height <= 0) return NULL;
@@ -173,8 +182,8 @@ char *lab_clipboard(int image) {
         [NSGraphicsContext restoreGraphicsState];
         NSData *png = [dst representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
         if (!png) return NULL;
-        return strdup([[@"data:image/png;base64," stringByAppendingString:
-            [png base64EncodedStringWithOptions:0]] UTF8String]);
+        NSString *encoded = [png base64EncodedStringWithOptions:0];
+        return encoded ? radium_copy_utf8([@"data:image/png;base64," stringByAppendingString:encoded], 24 << 20) : NULL;
     }
 }
 
@@ -225,16 +234,18 @@ int lab_action(int action, const char *value) {
             return [NSWorkspace.sharedWorkspace openURL:url];
         }
 #ifdef BARIUM_NETWORK
-        case 3: {
+        case 3: // MCP credential
+        case 4: { // Sensitive exports remain pasteable into Radium.
             NSPasteboard *board = NSPasteboard.generalPasteboard;
             [board prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
-            if (![board setData:[NSData data] forType:RadiumMCPSecret] ||
+            if ((action == 3 && ![board setData:[NSData data] forType:RadiumMCPSecret]) ||
                 ![board setData:[NSData data] forType:@"org.nspasteboard.ConcealedType"]) return 0;
             if (![board setString:text forType:NSPasteboardTypeString]) return 0;
             NSInteger revision = board.changeCount;
+            privateRevision = revision;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC),
                            dispatch_get_main_queue(), ^{
-                if (board.changeCount == revision) [board clearContents];
+                if (privateRevision == revision) radium_clear_private_pasteboard();
             });
             return 1;
         }
@@ -320,12 +331,16 @@ void observe_idle(void (*notify)(int)) {
 // version has no should-terminate handler. AppKit quit does not deliver the
 // cancellable Tauri ExitRequested event. Add the optional delegate method to
 // our own process only. Never replace an existing implementation.
-static bool (*beginNetworkQuit)(void);
+static uint8_t (*beginNetworkQuit)(void);
 static NSApplicationTerminateReply radiumShouldTerminate(id delegate, SEL command, NSApplication *sender) {
     (void)delegate; (void)command; (void)sender;
-    return beginNetworkQuit && beginNetworkQuit() ? NSTerminateLater : NSTerminateCancel;
+    switch (beginNetworkQuit ? beginNetworkQuit() : 0) {
+        case 1: return NSTerminateNow;
+        case 2: return NSTerminateLater;
+        default: return NSTerminateCancel;
+    }
 }
-bool network_quit_handler(bool (*begin)(void)) {
+bool network_quit_handler(uint8_t (*begin)(void)) {
     id delegate = NSApp.delegate;
     SEL selector = @selector(applicationShouldTerminate:);
     if (!delegate || ![delegate respondsToSelector:@selector(applicationWillTerminate:)] ||

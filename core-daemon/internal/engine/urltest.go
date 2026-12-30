@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	coreruntime "github.com/hacrubin/hacbox/core-shared/runtime"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
 	C "github.com/sagernet/sing-box/constant"
@@ -21,14 +20,19 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/common/ntp"
+
+	"github.com/hacrubin/hacbox/core-daemon/internal/model"
+	"github.com/hacrubin/hacbox/core-shared/probehttp"
+	coreruntime "github.com/hacrubin/hacbox/core-shared/runtime"
 )
 
 var errNoOutbound = E.New("no outbound found")
 
 type UrlTestBatchResult struct {
-	Tag       string `json:"tag"`
-	LatencyMs int    `json:"latencyMs"`
-	Error     string `json:"error,omitempty"`
+	Timing    model.ProbeTiming `json:"timing,omitzero"`
+	Tag       string            `json:"tag"`
+	LatencyMs int               `json:"latencyMs"`
+	Error     string            `json:"error,omitempty"`
 }
 
 func (e *Engine) UrlTestBatch(
@@ -71,6 +75,7 @@ func (e *Engine) UrlTestBatch(
 		}
 	}()
 
+	start := time.Now()
 	opts, err := parseSingBoxOptions(batchCtx, configJson)
 	if err != nil {
 		return probeFailure("configuration", err)
@@ -79,28 +84,37 @@ func (e *Engine) UrlTestBatch(
 		opts.Route.AutoDetectInterface = false
 	}
 
-	instance, _, err := construct(box.Options{
+	instance, pending, err := construct(box.Options{
 		Context: batchCtx,
 		Options: opts,
 	})
 	if err != nil {
 		return probeFailure("core setup", err)
 	}
-	defer instance.Close()
-
+	if err := batchCtx.Err(); err != nil {
+		// Before Start the constructor still owns unregistered stacks.
+		_ = pending.discard()
+		_ = instance.Close()
+		return err
+	}
 	if err := instance.Start(); err != nil {
+		// sing-box closes the scope itself on a failed Start.
 		return probeFailure("core startup", err)
 	}
+	defer instance.Close()
+	startup := time.Since(start).Microseconds()
 
 	if concurrency > len(tags) {
 		concurrency = len(tags)
 	}
 
 	type failedTag struct {
-		tag string
-		err error
+		timing model.ProbeTiming
+		tag    string
+		err    error
 	}
 
+	var previous map[string]model.ProbeTiming // read-only during the retry pass
 	runPass := func(passTags []string, workers int, passTimeoutMs int, collectRetry bool) []failedTag {
 		jobs := make(chan string, len(passTags))
 		for _, t := range passTags {
@@ -134,22 +148,25 @@ func (e *Engine) UrlTestBatch(
 						continue
 					}
 					reqCtx, reqCancel := context.WithTimeout(batchCtx, time.Duration(passTimeoutMs)*time.Millisecond)
-					ms, testErr := measureHttpRttBounded(reqCtx, testUrl, dialer)
+					var progress probeTrace
+					since := time.Now()
+					ms, testErr := measureHttpRttBounded(reqCtx, testUrl, dialer, &progress)
+					timing := progress.snapshot(startup, time.Since(since).Microseconds(), previous[tag])
 					reqCancel()
 					if testErr != nil {
-						if collectRetry && batchCtx.Err() == nil {
+						if collectRetry && batchCtx.Err() == nil && retryProbe(testErr) {
 							retryMu.Lock()
-							failed = append(failed, failedTag{tag: tag, err: testErr})
+							failed = append(failed, failedTag{tag: tag, err: testErr, timing: timing})
 							retryMu.Unlock()
 						} else if onResult != nil && batchCtx.Err() == nil {
-							onResult(UrlTestBatchResult{Tag: tag, LatencyMs: 0, Error: SanitizeProbeError(testErr)})
+							onResult(UrlTestBatchResult{Tag: tag, LatencyMs: 0, Error: SanitizeProbeError(testErr), Timing: timing})
 						}
 					} else {
 						if ms < 1 {
 							ms = 1
 						}
 						if onResult != nil {
-							onResult(UrlTestBatchResult{Tag: tag, LatencyMs: int(ms)})
+							onResult(UrlTestBatchResult{Tag: tag, LatencyMs: int(ms), Timing: timing})
 						}
 					}
 				}
@@ -169,13 +186,15 @@ func (e *Engine) UrlTestBatch(
 		if len(retryList) > 8 {
 			if onResult != nil {
 				for _, f := range retryList {
-					onResult(UrlTestBatchResult{Tag: f.tag, LatencyMs: 0, Error: SanitizeProbeError(f.err)})
+					onResult(UrlTestBatchResult{Tag: f.tag, LatencyMs: 0, Error: SanitizeProbeError(f.err), Timing: f.timing})
 				}
 			}
 		} else {
+			previous = make(map[string]model.ProbeTiming, len(retryList))
 			retryTags := make([]string, len(retryList))
 			for i, f := range retryList {
 				retryTags[i] = f.tag
+				previous[f.tag] = f.timing
 			}
 			retryTimeout := timeoutMs
 			if retryTimeout > 3500 {
@@ -187,17 +206,16 @@ func (e *Engine) UrlTestBatch(
 	return nil
 }
 
-func measureHttpRttBounded(ctx context.Context, link string, detour N.Dialer) (int32, error) {
-	var progress probeTrace
+func measureHttpRttBounded(ctx context.Context, link string, detour N.Dialer, progress *probeTrace) (int32, error) {
 	progress.stage.Store("test URL")
-	ctx = context.WithValue(ctx, probeTraceKey{}, &progress)
+	ctx = context.WithValue(ctx, probeTraceKey{}, progress)
 	type res struct {
 		ms  int32
 		err error
 	}
 	ch := make(chan res, 1)
 	go func() {
-		ms, err := measureHttpRtt(ctx, link, detour, &progress)
+		ms, err := measureHttpRtt(ctx, link, detour, progress)
 		ch <- res{ms: ms, err: err}
 	}()
 	select {
@@ -209,6 +227,18 @@ func measureHttpRttBounded(ctx context.Context, link string, detour N.Dialer) (i
 		}
 		return -1, progress.failure(ctx.Err())
 	}
+}
+
+func retryProbe(err error) bool {
+	failure, ok := err.(*ProbeStageError)
+	if !ok {
+		return false
+	}
+	switch failure.Reason {
+	case "timeout", "connection closed", "unreachable", "unexpected status 408", "unexpected status 502", "unexpected status 503", "unexpected status 504":
+		return true
+	}
+	return false
 }
 
 func lookupDialer(instance *box.Box, outboundTag string) N.Dialer {
@@ -246,6 +276,8 @@ func measureHttpRtt(ctx context.Context, link string, detour N.Dialer, progress 
 	transport := &http.Transport{
 		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
 			progress.stage.Store(setupStage)
+			began := time.Now()
+			defer func() { progress.setup.Add(time.Since(began).Microseconds()) }()
 			dialChildCtx, dialChildCancel := context.WithCancel(ctx)
 			stop := context.AfterFunc(dialCtx, dialChildCancel)
 			defer stop()
@@ -294,13 +326,27 @@ func measureHttpRtt(ctx context.Context, link string, detour N.Dialer, progress 
 
 		var (
 			traceMu      sync.Mutex
+			tlsStart     time.Time
+			reused       bool
 			wroteHeaders time.Time
 			firstByte    time.Time
 			reqStart     = time.Now()
 		)
 		trace := &httptrace.ClientTrace{
-			TLSHandshakeStart: func() { progress.stage.Store("target TLS") },
-			GotConn:           func(httptrace.GotConnInfo) { progress.stage.Store("HTTP request") },
+			TLSHandshakeStart: func() { progress.stage.Store("target TLS"); traceMu.Lock(); tlsStart = time.Now(); traceMu.Unlock() },
+			TLSHandshakeDone: func(_ tls.ConnectionState, _ error) {
+				traceMu.Lock()
+				if !tlsStart.IsZero() {
+					progress.tls.Add(time.Since(tlsStart).Microseconds())
+				}
+				traceMu.Unlock()
+			},
+			GotConn: func(info httptrace.GotConnInfo) {
+				traceMu.Lock()
+				reused = info.Reused
+				traceMu.Unlock()
+				progress.stage.Store("HTTP request")
+			},
 			WroteRequest: func(info httptrace.WroteRequestInfo) {
 				if info.Err == nil {
 					progress.stage.Store("HTTP response")
@@ -331,7 +377,7 @@ func measureHttpRtt(ctx context.Context, link string, detour N.Dialer, progress 
 			return -1, progress.failure(doErr)
 		}
 
-		if !coreruntime.ProbeStatusOK(req.URL.Path, resp.StatusCode) {
+		if !probehttp.StatusOK(req.URL.Path, resp.StatusCode) {
 			_ = resp.Body.Close()
 			return -1, &ProbeStageError{Stage: "HTTP response", Reason: fmt.Sprintf("unexpected status %d", resp.StatusCode)}
 		}
@@ -340,7 +386,7 @@ func measureHttpRtt(ctx context.Context, link string, detour N.Dialer, progress 
 			_ = resp.Body.Close()
 		}
 		traceMu.Lock()
-		start, end := wroteHeaders, firstByte
+		start, end, warm := wroteHeaders, firstByte, reused
 		traceMu.Unlock()
 		if end.IsZero() {
 			end = time.Now()
@@ -351,6 +397,11 @@ func measureHttpRtt(ctx context.Context, link string, detour N.Dialer, progress 
 		rtt := end.Sub(start)
 		if rtt < 0 {
 			rtt = time.Since(reqStart)
+		}
+		if attempt == 0 {
+			progress.firstByte.Store(end.Sub(reqStart).Microseconds())
+		} else if warm {
+			progress.warm.Store(rtt.Microseconds())
 		}
 		lastRtt = rtt
 		if !haveResult {

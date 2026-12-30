@@ -80,15 +80,12 @@ func FetchSubscriptionForGroup(
 	preferredUserAgent string,
 	allowFullConfig, requirePolicies bool,
 ) (*SubscriptionFetchResult, error) {
-	transport := &http.Transport{
-		Proxy: nil,
-	}
+	return FetchSubscriptionVia(ctx, rawURL, subscription.Route{ProxyPort: proxyPort}, preferredUserAgent, allowFullConfig, requirePolicies)
+}
+
+func FetchSubscriptionVia(ctx context.Context, rawURL string, route subscription.Route, preferredUserAgent string, allowFullConfig, requirePolicies bool) (*SubscriptionFetchResult, error) {
+	transport := route.Transport()
 	defer transport.CloseIdleConnections()
-	if proxyPort > 0 {
-		if pu, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", proxyPort)); err == nil {
-			transport.Proxy = http.ProxyURL(pu)
-		}
-	}
 	client := &http.Client{
 		Transport: transport,
 		Timeout:   12 * time.Second,

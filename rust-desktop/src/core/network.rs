@@ -71,6 +71,42 @@ impl Endpoint {
                 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
         }
     }
+    // The Go daemon publishes startedAt in Unix milliseconds after
+    // starting. A newer process occupying this PID cannot own that record.
+    // Also require a refused socket before retiring a reused PID.
+    fn stale(&self, dir: &Path) -> bool {
+        if self.dead() {
+            return true;
+        }
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of_val(&info) as i32;
+        let read = unsafe {
+            libc::proc_pidinfo(
+                self.pid as i32,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&mut info as *mut libc::proc_bsdinfo).cast(),
+                size,
+            )
+        };
+        if read != size || info.pbi_pid != self.pid {
+            return false;
+        }
+        let birth = info.pbi_start_tvsec * 1000 + info.pbi_start_tvusec / 1000;
+        let Ok(meta) = fs::symlink_metadata(dir.join(RECORD)) else {
+            return false;
+        };
+        if meta.mtime() < 0 {
+            return false;
+        }
+        let written = (meta.mtime() as u64)
+            .saturating_mul(1000)
+            .saturating_add(meta.mtime_nsec() as u64 / 1_000_000);
+        birth > self.started_at
+            && birth > written
+            && TcpStream::connect_timeout(&self.addr.into(), Duration::from_millis(250))
+                .is_err_and(|e| e.kind() == ErrorKind::ConnectionRefused)
+    }
     fn wait_for_exit(&self, dir: &Path, core: &Path, require_exit: bool) -> Result<(), String> {
         let until = Instant::now() + Duration::from_secs(8);
         let path = dir.join(RECORD);
@@ -150,9 +186,9 @@ pub(super) fn connect(dir: &Path, core: &Path) -> Result<Option<(TcpStream, Endp
     let Some(ep) = Endpoint::load(dir, core)? else {
         return Ok(None);
     };
-    if ep.dead() {
+    if ep.stale(dir) {
         // Only retire our unchanged record while holding the desktop home lock.
-        if Endpoint::load(dir, core)?.as_ref() != Some(&ep) || !ep.dead() {
+        if Endpoint::load(dir, core)?.as_ref() != Some(&ep) || !ep.stale(dir) {
             return Err(BAD.into());
         }
         fs::remove_file(dir.join(RECORD)).map_err(|_| BAD)?;
@@ -195,7 +231,10 @@ impl Transition {
 
     fn blocked_by(self, request: &Waiting) -> bool {
         !matches!(self, Self::Stop)
-            || (request.method != "egress/inspect" && !Self::poll(&request.method))
+            || (!matches!(
+                request.method.as_str(),
+                "egress/inspect" | "urltest/batch" | "policy/testGroup" | "tailscale/ping"
+            ) && !Self::poll(&request.method))
     }
 }
 
@@ -253,6 +292,13 @@ fn stopped(s: &Value) -> bool {
         && st.get("coreCleanupPending").is_none_or(|v| v == false)
 }
 impl Session {
+    pub fn has_background_record(home: &Path) -> Result<bool, String> {
+        match fs::symlink_metadata(data_path(home).join(RECORD)) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(_) => Err(BAD.into()),
+        }
+    }
     #[cfg(feature = "updater")]
     pub fn update_idle(&self) -> Result<(), String> {
         if self.detached || !update_idle(&self.client.request("state/get", json!({}))?) {
@@ -266,21 +312,6 @@ impl Session {
 
     #[cfg(feature = "updater")]
     pub fn shutdown_for_update(&mut self) -> Result<(), String> {
-        // Staging already verified the package and blocked new UI commands.
-        // Let outstanding requests drain, without racing a start or privilege change.
-        let end = Instant::now() + Duration::from_secs(5);
-        while self
-            .client
-            .shared
-            .pending
-            .lock()
-            .unwrap()
-            .values()
-            .any(|request| Transition::Stop.blocked_by(request))
-            && Instant::now() < end
-        {
-            thread::sleep(Duration::from_millis(25));
-        }
         self.shutdown_inner(true).map_err(|reason| {
             if reason == BUSY {
                 "mac_update_busy"
@@ -289,6 +320,21 @@ impl Session {
             }
             .into()
         })
+    }
+    fn drain_changes(&self) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while self
+            .client
+            .shared
+            .pending
+            .lock()
+            .unwrap()
+            .values()
+            .any(|r| Transition::Stop.blocked_by(r))
+            && Instant::now() < end
+        {
+            thread::sleep(Duration::from_millis(25));
+        }
     }
 
     pub fn background(&self) -> bool {
@@ -385,6 +431,7 @@ impl Session {
         if self.detached {
             return if updating { Err(BUSY.into()) } else { Ok(()) };
         }
+        self.drain_changes();
         self.client.shared.freeze(Transition::Stop)?;
         let result = (|| {
             self.freeze_core()?;
@@ -504,6 +551,28 @@ mod tests {
         assert!(Endpoint::load(dir, legacy).unwrap().is_some());
         save(dir, &record(radium));
         assert!(Endpoint::load(dir, radium).unwrap().is_some());
+    }
+    #[test]
+    fn newer_process_cannot_own_an_older_endpoint_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let core = dir.join("boreal-core");
+        let mut r = record(&core);
+        let unused = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        r["addr"] = json!(unused.local_addr().unwrap().to_string());
+        save(dir, &r);
+        let path = dir.join(RECORD);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(10))
+            .unwrap();
+        assert!(connect(dir, &core).is_err());
+        assert!(path.exists());
+        drop(unused);
+        assert!(connect(dir, &core).unwrap().is_none());
+        assert!(!path.exists());
     }
     #[test]
     fn acknowledged_exit_never_accepts_a_replacement_or_dangling_link() {

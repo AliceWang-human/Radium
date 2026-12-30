@@ -178,7 +178,7 @@ proxy-groups:
 	if err != nil {
 		t.Fatalf("ParseFullConfig failed: %v", err)
 	}
-	FetchAndMergeProxyProviders(context.Background(), bundle, 0, "")
+	FetchAndMergeProxyProviders(context.Background(), bundle, 0, "", srv.URL)
 	if len(bundle.ProviderFetchFailures) != 1 || bundle.ProviderFetchFailures[0] != "brokenSub" {
 		t.Fatalf("expected ProviderFetchFailures=[brokenSub], got %v (warnings=%v)", bundle.ProviderFetchFailures, bundle.Warnings)
 	}
@@ -517,7 +517,7 @@ func TestFetchAndMergeProxyProvidersStreamingAndCancelLifecycle(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			FetchAndMergeProxyProviders(context.Background(), bundle, 0, "")
+			FetchAndMergeProxyProviders(context.Background(), bundle, 0, "", srv.URL)
 			if len(bundle.ProviderFetchFailures) != 0 || len(bundle.Proxies) != 1 || bundle.Proxies[0].Config.Server != "ok.example" {
 				t.Fatalf("%s failed: failures=%v warnings=%v proxies=%+v", tc.name, bundle.ProviderFetchFailures, bundle.Warnings, bundle.Proxies)
 			}
@@ -542,7 +542,7 @@ func TestFetchAndMergeProxyProvidersStreamingAndCancelLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		FetchAndMergeProxyProviders(context.Background(), bundle, 0, "")
+		FetchAndMergeProxyProviders(context.Background(), bundle, 0, "", srv.URL)
 		if len(bundle.ProviderFetchFailures) != 1 || bundle.ProviderFetchFailures[0] != "p" {
 			t.Fatalf("expected provider failure on truncated read, got failures=%v warnings=%v", bundle.ProviderFetchFailures, bundle.Warnings)
 		}
@@ -566,7 +566,7 @@ func TestFetchAndMergeProxyProvidersStreamingAndCancelLifecycle(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
 		defer cancel()
-		FetchAndMergeProxyProviders(ctx, bundle, 0, "")
+		FetchAndMergeProxyProviders(ctx, bundle, 0, "", srv.URL)
 		if len(bundle.ProviderFetchFailures) != 1 || bundle.ProviderFetchFailures[0] != "p" {
 			t.Fatalf("expected timeout failure, got failures=%v warnings=%v", bundle.ProviderFetchFailures, bundle.Warnings)
 		}
@@ -593,7 +593,7 @@ proxy-groups:
 	if err != nil {
 		t.Fatal(err)
 	}
-	FetchAndMergeProxyProviders(context.Background(), bundle, 0, "")
+	FetchAndMergeProxyProviders(context.Background(), bundle, 0, "", srv.URL)
 	if err := ValidateBundleDependencies(bundle); err != nil {
 		t.Fatalf("ValidateBundleDependencies failed: %v", err)
 	}
@@ -623,7 +623,7 @@ proxy-groups:
 	if err != nil {
 		t.Fatal(err)
 	}
-	FetchAndMergeProxyProviders(context.Background(), bundle2, 0, "")
+	FetchAndMergeProxyProviders(context.Background(), bundle2, 0, "", srv.URL)
 	if err := ValidateBundleDependencies(bundle2); err != nil {
 		t.Fatalf("ValidateBundleDependencies(noGroup) failed: %v", err)
 	}
@@ -638,5 +638,34 @@ proxy-groups:
 	}
 	if got := bundle2.Proxies[*office2.DialerProxyIndex].Config.Server; got != "new.example" {
 		t.Fatalf("expected same-provider gateway new.example, got %q", got)
+	}
+}
+
+func TestSharedGroupDependenciesAndDynamicExit(t *testing.T) {
+	b := &ParsedBundle{Proxies: []ParsedProxy{{Name: "office", DialerProxyName: "pg:g0"}}}
+	for i := 0; i < 80; i++ {
+		next := fmt.Sprintf("pg:g%d", i+1)
+		b.PolicyGroups = append(b.PolicyGroups, ParsedPolicyGroup{Tag: fmt.Sprintf("g%d", i), Members: []string{next, next}})
+	}
+	b.PolicyGroups = append(b.PolicyGroups, ParsedPolicyGroup{Tag: "g80", IncludeAllNodes: true})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := ValidateBundleDependenciesContext(ctx, b); err != context.Canceled {
+		t.Fatalf("cancel: %v", err)
+	}
+	if err := ValidateBundleDependencies(b); err == nil {
+		t.Fatal("cycle without independent exit")
+	}
+	b.Proxies = append(b.Proxies, ParsedProxy{Name: "entry"})
+	if err := ValidateBundleDependencies(b); err != nil {
+		t.Fatal(err)
+	}
+	b.PolicyGroups[80].ExcludeRegex = "entry"
+	if err := ValidateBundleDependencies(b); err == nil {
+		t.Fatal("reused result from a different filter")
+	}
+	b.PolicyGroups[80].Members = []string{"DIRECT", "pg:g0"}
+	if err := ValidateBundleDependencies(b); err == nil || !strings.Contains(err.Error(), "circular") {
+		t.Fatalf("sibling masked explicit cycle: %v", err)
 	}
 }

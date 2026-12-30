@@ -201,6 +201,7 @@ func previous(path string) ([]byte, error) {
 type grantOps struct {
 	lock    func() (*os.File, error)
 	pending func(string) (bool, error)
+	restore func(string, uint32) error
 	read    func(string) ([]byte, error)
 	stop    func() error
 	write   func(string, []byte, os.FileMode) error
@@ -210,7 +211,8 @@ type grantOps struct {
 func systemOps() grantOps {
 	return grantOps{
 		lock: lockService, pending: sysproxy.PendingRecovery, read: previous,
-		stop: stopLegacy, write: replace, remove: os.Remove,
+		restore: sysproxy.RecoverForUpgrade,
+		stop:    stopLegacy, write: replace, remove: os.Remove,
 	}
 }
 
@@ -244,7 +246,8 @@ func updateGrant(owner uint32, hash, exe string, revoke bool, ops grantOps) erro
 		return err
 	}
 	defer lease.Close()
-	if pending, err := ops.pending(stateDir); err != nil || pending {
+	pending, err := ops.pending(stateDir)
+	if err != nil || pending && revoke {
 		return macnet.ErrPending
 	}
 	binary, err := ops.read(exe)
@@ -264,12 +267,20 @@ func updateGrant(owner uint32, hash, exe string, revoke bool, ops grantOps) erro
 		return macnet.ErrUnavailable
 	}
 
+	if pending && grant == nil {
+		return macnet.ErrPending
+	}
 	// Do not claim a foreign, mismatched or partial installation.
 	switch {
 	case grant != nil:
 		g, err := macnet.ParseGrant(grant)
 		if err != nil || prior != nil || len(old) == 0 || g.UID != owner || !bytes.Equal(grant, macnet.EncodeGrant(owner, g.CoreHash, old)) {
 			return macnet.ErrUnavailable
+		}
+		// Only the same, verified installation may finish an interrupted
+		// disconnect. The service lock excludes both old and new sessions.
+		if pending && ops.restore(stateDir, g.UID) != nil {
+			return macnet.ErrPending
 		}
 		if revoke {
 			if g.CoreHash != hash || !bytes.Equal(old, binary) {

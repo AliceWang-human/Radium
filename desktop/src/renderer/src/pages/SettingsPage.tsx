@@ -1,4 +1,6 @@
 import { ConfigDisclosure } from '@/components/SensitiveContent'
+import { IntranetRow, ChangeHistoryRow } from '@/components/LocalChanges'
+import { StorageCheck } from '@/components/StorageCheck'
 import { MacBackupRows } from '@/components/MacBackup'
 import { MacPortDialog } from '@/components/MacLocalPort'
 import { MacNetworkService } from '@/components/MacNetworkService'
@@ -15,6 +17,7 @@ import {
   FlClashColorSwatch,
   PrismCard,
   PrismDialog,
+  PrismConfirmDialog,
   PrismGroupLabel,
   PrismGroupedCard,
   PrismHairlineDivider,
@@ -72,6 +75,8 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
   const [portOpen, setPortOpen] = useState(false)
   const [textEditor, setTextEditor] = useState<TextEditorState | null>(null)
   const editorError = textEditor?.validate?.(textEditor.value)
+  const [networkReset, setNetworkReset] = useState(false)
+  const [resetting, setResetting] = useState(false)
   const [previewJson, setPreviewJson] = useState<string | null>(null)
   const [importOpen, setImportOpen] = useState(false)
   const [importRaw, setImportRaw] = useState('')
@@ -88,6 +93,19 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
 
   const strings = resolveStrings(settings.language || 'ZH_CN')
   const t = macText(settings.language)
+  const resetTitle = t('刷新核心网络', '重新整理核心網路', 'Refresh core network')
+  async function resetCoreNetwork() {
+    setNetworkReset(false)
+    if (resetting || networkBusy) return
+    setResetting(true)
+    try {
+      const res = await window.hacbox.rpc<{ok: boolean}>('core/resetNetwork')
+      if (!res.ok) throw new Error('not running')
+      toast(t('已通知核心刷新网络并清理 DNS 缓存', '已通知核心重新整理網路並清理 DNS 快取', 'Core network refreshed and DNS cache cleared'), 'success')
+    } catch {
+      toast(t('刷新未确认，请检查核心运行状态。', '未能確認重新整理，請檢查核心執行狀態。', 'Refresh unconfirmed. Check the running core.'), 'error')
+    } finally { setResetting(false) }
+  }
   const validateDns = (value: string) => validDnsAddress(value) ? undefined : t(
     '请输入有效的 DNS 地址，检查协议、主机和端口（1–65535）。',
     '請輸入有效的 DNS 位址，檢查協定、主機和連接埠（1–65535）。',
@@ -105,7 +123,7 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
     if (isMacDesktop) return
     try {
       const res = await window.hacbox.rpc<{ json: string }>('backup/export')
-      await window.hacbox.writeClipboard(res.json)
+      await window.hacbox.writeClipboard(res.json, true)
       toast(strings.backupCopiedMsg, 'success')
     } catch (err) {
       toast((err as Error).message, 'error')
@@ -480,12 +498,18 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
             onClick={() => void window.hacbox.openDataDir()}
           />
           <PrismHairlineDivider startIndent={52} />
+          {isMacDesktop && <StorageCheck />}
           <PrismSettingRow
             glyph="Code"
             title={strings.previewConfigBtn}
             onClick={() => void handlePreviewConfig()}
           />
           <PrismHairlineDivider startIndent={52} />
+          {isMacDesktop && status?.state === 'RUNNING' && <>
+            <PrismSettingRow glyph="Sync" title={resetTitle} onClick={networkBusy || resetting ? undefined : () => setNetworkReset(true)} />
+            <PrismHairlineDivider startIndent={52} />
+          </>}
+          {isMacDesktop && <ChangeHistoryRow />}
           {isMacDesktop ? <MacBackupRows /> : (
             <>
               <PrismSettingRow
@@ -634,6 +658,7 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
             onChange={(v) => void updateSettings({ bypassLan: v, bypassLanInCore: v }, true)}
           />
           <PrismHairlineDivider startIndent={52} />
+          {isMacDesktop && <IntranetRow />}
           <PrismSettingRow
             glyph="Traffic"
             title={strings.ipv6ModeLabel}
@@ -682,6 +707,23 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
             checked={settings.enableDnsRouting}
             onChange={(v) => void updateSettings({ enableDnsRouting: v }, true)}
           />
+          {settings.enableDnsRouting && (
+            <>
+              <PrismHairlineDivider startIndent={52} />
+              <PrismSwitchRow
+                glyph="Cloud"
+                title={t('未匹配域名直连预查', '未匹配網域直連預查', 'Direct DNS pre-check')}
+                checked={!settings.skipDirectDnsProbe}
+                disabled={networkBusy}
+                onChange={(v) => void updateSettings({ skipDirectDnsProbe: !v }, true)}
+              />
+              <p className="pl-[52px] pr-4 pb-3 text-[12px] leading-normal" style={{ color: 'var(--hb-text-muted)' }}>
+                {t('规则模式下，直连 DNS 可能先查询未匹配的域名，用于判断局域网和地区。关闭后跳过这一步，明确的直连规则仍生效。',
+                  '規則模式下，直連 DNS 可能先查詢未匹配的網域，用於判斷區域網路和地區。關閉後跳過這一步，明確的直連規則仍生效。',
+                  'In Rule mode, direct DNS may check unmatched names for local or regional routes. Turn off to skip this check. Explicit direct rules will still apply.')}
+              </p>
+            </>
+          )}
           <PrismHairlineDivider startIndent={52} />
           <PrismSwitchRow
             glyph="Bolt"
@@ -845,6 +887,13 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
         )}
       </PrismDialog>
 
+      {networkReset && <PrismConfirmDialog open title={resetTitle}
+        confirmText={resetTitle} cancelText={strings.cancel} onClose={() => setNetworkReset(false)}
+        onConfirm={() => void resetCoreNetwork()}>
+        <p>{t('清理核心 DNS 缓存和空闲连接，部分连接可能需要重建。macOS 网络设置保持不变。',
+          '清理核心 DNS 快取和閒置連線，部分連線可能需要重建。macOS 網路設定保持不變。',
+          'Clear core DNS cache and idle connections. Some connections may reconnect. macOS settings are unchanged.')}</p>
+      </PrismConfirmDialog>}
       <PrismDialog
         open={Boolean(previewJson)}
         title={strings.previewConfigTitle}
@@ -865,7 +914,7 @@ export const SettingsPage: React.FC<{ embedded?: boolean }> = ({ embedded = fals
                 glyph="Copy"
                 onClick={async () => {
                   if (previewJson) {
-                    await window.hacbox.writeClipboard(previewJson)
+                    await window.hacbox.writeClipboard(previewJson, true)
                     toast(strings.copied, 'success')
                   }
                 }}

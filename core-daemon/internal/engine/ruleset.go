@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -513,7 +514,7 @@ func fetchValidatedRuleSet(ctx context.Context, client *http.Client, urls []stri
 			lastErr = fmt.Errorf("rule-set exceeds 32 MB limit")
 			continue
 		}
-		if err := ValidateRuleSetPayload(format, body); err != nil {
+		if err := validateRuleSetPayload(ctx, format, body); err != nil {
 			lastErr = err
 			continue
 		}
@@ -529,33 +530,23 @@ func fetchValidatedRuleSet(ctx context.Context, client *http.Client, urls []stri
 // rule-set decoder (common/srs.Read for binary .srs, option.PlainRuleSetCompat for JSON)
 // plus headless rule compilation so corrupted or unsupported versions can never poison cache.
 func ValidateRuleSetPayload(format string, data []byte) error {
-	if len(data) == 0 || len(data) > maxRuleSetBytes {
-		return fmt.Errorf("invalid rule-set size (%d bytes)", len(data))
+	return validateRuleSetPayload(context.Background(), format, data)
+}
+
+func validateRuleSetPayload(ctx context.Context, format string, data []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	var (
-		compat option.PlainRuleSetCompat
-		err    error
-	)
-	if NormalizeRuleSetFormat(format, "") == "source" {
-		compat, err = sjson.UnmarshalExtended[option.PlainRuleSetCompat](data)
-		if err != nil {
-			return fmt.Errorf("invalid sing-box JSON rule-set: %w", err)
-		}
-	} else {
-		compat, err = srs.Read(bytes.NewReader(data), false)
-		if err != nil {
-			return fmt.Errorf("invalid sing-box binary (.srs) rule-set: %w", err)
-		}
-	}
-	plain, err := compat.Upgrade()
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	rules, err := decodeRuleSet(ctx, format, data)
 	if err != nil {
-		return fmt.Errorf("unsupported sing-box rule-set version: %w", err)
+		return err
 	}
-	if len(plain.Rules) == 0 {
-		return fmt.Errorf("empty sing-box rule-set")
-	}
-	ctx := context.Background()
-	for i, r := range plain.Rules {
+	for i, r := range rules {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if _, err := sbrule.NewHeadlessRule(ctx, r); err != nil {
 			return fmt.Errorf("invalid rule-set rule[%d]: %w", i, err)
 		}
@@ -563,26 +554,111 @@ func ValidateRuleSetPayload(format string, data []byte) error {
 	return nil
 }
 
-func isValidSrsFile(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() || info.Size() < 8 || info.Size() > maxRuleSetBytes {
-		return false
+// Only large object counts need a token pass. Ignore braces inside
+// comments, patterns and strings. Limit nested objects before allocating rules.
+func checkRuleSetJSON(ctx context.Context, data []byte) error {
+	const maxObjects = 32768 + 1 // document plus rules
+	if bytes.Count(data, []byte("{")) <= maxObjects && bytes.Count(data, []byte(",")) < 524288 {
+		return nil
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return false
+	dec := json.NewDecoder(sjson.NewCommentFilter(bytes.NewReader(data)))
+	objects := 0
+	for tokens := 0; tokens < 1048576; tokens++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("invalid rule-set JSON")
+		}
+		if tok == json.Delim('{') {
+			objects++
+			if objects > maxObjects {
+				return fmt.Errorf("rule-set JSON contains too many objects")
+			}
+		}
 	}
-	return ValidateRuleSetPayload("binary", raw) == nil
+	return fmt.Errorf("rule-set JSON contains too many values")
 }
 
-func isValidJsonRuleSetFile(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() || info.Size() < 2 || info.Size() > maxRuleSetBytes {
+func isValidSrsFile(path string) bool         { return validRuleFile(path, "binary") }
+func isValidJsonRuleSetFile(path string) bool { return validRuleFile(path, "source") }
+
+func validRuleFile(path, format string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 2 || info.Size() > maxRuleSetBytes {
 		return false
 	}
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return false
 	}
-	return ValidateRuleSetPayload("source", raw) == nil
+	defer f.Close()
+	if after, err := f.Stat(); err != nil || !os.SameFile(info, after) {
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxRuleSetBytes+1))
+	return err == nil && ValidateRuleSetPayload(format, raw) == nil
+}
+
+func decodeRuleSet(ctx context.Context, format string, data []byte) ([]option.HeadlessRule, error) {
+	if len(data) == 0 || len(data) > maxRuleSetBytes {
+		return nil, fmt.Errorf("invalid rule-set size (%d bytes)", len(data))
+	}
+	var (
+		compat option.PlainRuleSetCompat
+		err    error
+	)
+	if NormalizeRuleSetFormat(format, "") == "source" {
+		if err := checkRuleSetJSON(ctx, data); err != nil {
+			return nil, err
+		}
+		compat, err = sjson.UnmarshalExtendedContext[option.PlainRuleSetCompat](ctx, data)
+		if err != nil {
+			return nil, fmt.Errorf("invalid sing-box JSON rule-set: %w", err)
+		}
+	} else {
+		compat, err = srs.Read(bytes.NewReader(data), false)
+		if err != nil {
+			return nil, fmt.Errorf("invalid sing-box binary (.srs) rule-set: %w", err)
+		}
+	}
+	plain, err := compat.Upgrade()
+	if err != nil {
+		return nil, fmt.Errorf("unsupported sing-box rule-set version: %w", err)
+	}
+	if len(plain.Rules) == 0 {
+		return nil, fmt.Errorf("empty sing-box rule-set")
+	}
+
+	return plain.Rules, nil
+}
+
+// LocalRules reads the managed file already referenced by a compiled rule.
+// It never follows a remote URL or an arbitrary path from a custom config.
+func (m *RuleSetManager) LocalRules(ctx context.Context, tag, path, format string) ([]option.HeadlessRule, error) {
+	name, err := ValidateRuleSetTag(tag)
+	if err != nil {
+		return nil, err
+	}
+	ext := ".srs"
+	if format == "source" {
+		ext = ".json"
+	}
+	file := filepath.Join(m.dataDir, name+ext)
+	if file != path {
+		return nil, fmt.Errorf("not a managed rule set")
+	}
+	info, err := os.Lstat(file)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxRuleSetBytes {
+		return nil, fmt.Errorf("local rule set unavailable")
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	return decodeRuleSet(ctx, format, raw)
 }

@@ -75,17 +75,16 @@ func (s *Server) tailscaleCommands(probeCtx context.Context, method string, rawP
 		if s.engine == nil {
 			return nil, fmt.Errorf("core is not running")
 		}
-		s.settingsMu.Lock()
-		defer s.settingsMu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		revision := s.store.ConfigRevision()
+		ctx, cancel := context.WithTimeout(probeCtx, 20*time.Second)
 		defer cancel()
 		if err := s.engine.LogoutTailscale(ctx); err != nil {
 			return nil, err
 		}
-		if _, err := s.store.UpdateSettings(func(st *model.AppSettings) {
-			st.Tailscale.AuthKey = ""
-			st.Tailscale.ExitNode = ""
-		}); err != nil {
+		s.settingsMu.Lock()
+		err := s.store.ClearTailscaleCredentials(revision)
+		s.settingsMu.Unlock()
+		if err != nil {
 			return nil, err
 		}
 		snap := s.stateSnapshot()

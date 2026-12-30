@@ -50,7 +50,7 @@ func (s *Server) backupsCommands(probeCtx context.Context, method string, rawPar
 		}
 		s.backupMu.Lock()
 		defer s.backupMu.Unlock()
-		return s.handleSyncPushContext(probeCtx, p.Token)
+		return s.handleSyncPushContext(probeCtx, p.Token, "")
 
 	case "sync/pull":
 		return s.handleSyncPull()

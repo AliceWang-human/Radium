@@ -1,6 +1,7 @@
 package topology
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+
+	"github.com/hacrubin/hacbox/core-shared/transportopt"
 )
 
 const (
@@ -91,6 +94,7 @@ type ProxyConfig struct {
 	MuxPadding               bool                `json:"muxPadding,omitempty"`
 	NaiveQuic                bool                `json:"naiveQuic,omitempty"`
 	NaiveUot                 bool                `json:"naiveUot,omitempty"`
+	NaiveUotVersion          int                 `json:"naiveUotVersion,omitempty"`
 	NaiveInsecureConcurrency int                 `json:"naiveInsecureConcurrency,omitempty"`
 	SocksVersion             string              `json:"socksVersion,omitempty"`
 	// Hysteria2 / Hysteria v1 port hopping & obfs
@@ -156,6 +160,7 @@ type ProxyConfig struct {
 	MasqueLocalAddresses []string `json:"masqueLocalAddresses,omitempty"`
 	MasqueUri            string   `json:"masqueUri,omitempty"`
 	MasqueMtu            int      `json:"masqueMtu,omitempty"`
+	MasqueNetwork        string   `json:"masqueNetwork,omitempty"`
 	// OpenVPN (pure-Go openvpn-client endpoint)
 	OvpnMode             string   `json:"ovpnMode,omitempty"`
 	OvpnNetwork          string   `json:"ovpnNetwork,omitempty"`
@@ -357,6 +362,9 @@ func StripLeadingEmoji(raw string) string {
 }
 
 type compilerState struct {
+	ctx             context.Context
+	fallbackVisits  int
+	dynamicIDs      map[groupScope][]int64
 	req             CompileRequest
 	profilesByID    map[int64]ProfileInput
 	orderedProfiles []ProfileInput
@@ -615,6 +623,13 @@ func NewBatchUrlTestCompiler(
 
 // CompileTarget compiles a single profile under targetTag using the shared read-only snapshot.
 func (b *BatchUrlTestCompiler) CompileTarget(profileID int64, targetTag string, activeGroupID int64) (*CompileResult, error) {
+	return b.CompileTargetContext(context.Background(), profileID, targetTag, activeGroupID)
+}
+
+func (b *BatchUrlTestCompiler) CompileTargetContext(ctx context.Context, profileID int64, targetTag string, activeGroupID int64) (*CompileResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(targetTag) == "" {
 		targetTag = "proxy"
 	}
@@ -623,6 +638,7 @@ func (b *BatchUrlTestCompiler) CompileTarget(profileID int64, targetTag string, 
 		return nil, fmt.Errorf("profile %d not found", profileID)
 	}
 	st := &compilerState{
+		ctx: ctx,
 		req: CompileRequest{
 			ActiveProfileID:      profileID,
 			ActiveGroupID:        activeGroupID,
@@ -735,11 +751,22 @@ func dynamicFilterName(pg PolicyGroupInput, p ProfileInput) string {
 	return p.Name
 }
 
+type groupScope struct {
+	origin int64
+	tag    string
+}
+
 // Keep cycle detection, emitted policy groups and standalone probes on
 // the same interpretation of source groups and original provider names.
 func (st *compilerState) dynamicProfileIDs(pg PolicyGroupInput) ([]int64, error) {
 	if !pg.IncludeAllNodes && len(pg.SourceGroupIds) == 0 {
 		return nil, nil
+	}
+	// Source filters depend on this snapshot and group scope, not on the
+	// ancestor stack. Cycle checks and the selected member still do.
+	key := groupScope{pg.OriginGroupID, pg.Tag}
+	if ids, ok := st.dynamicIDs[key]; ok {
+		return ids, nil
 	}
 	compile := func(raw, kind string) (*regexp.Regexp, error) {
 		if expr := strings.TrimSpace(raw); expr != "" {
@@ -778,6 +805,9 @@ func (st *compilerState) dynamicProfileIDs(pg PolicyGroupInput) ([]int64, error)
 	}
 	var ids []int64
 	for i := range st.orderedProfiles {
+		if st.ctx != nil && st.ctx.Err() != nil {
+			return nil, st.ctx.Err()
+		}
 		p := &st.orderedProfiles[i]
 		if (len(pg.SourceGroupIds) > 0 && !allowed[p.GroupID]) || isCustomProtocol(*p) {
 			continue
@@ -788,6 +818,10 @@ func (st *compilerState) dynamicProfileIDs(pg PolicyGroupInput) ([]int64, error)
 		}
 		ids = append(ids, p.ID)
 	}
+	if st.dynamicIDs == nil {
+		st.dynamicIDs = map[groupScope][]int64{}
+	}
+	st.dynamicIDs[key] = ids
 	return ids, nil
 }
 
@@ -813,6 +847,9 @@ func (st *compilerState) ensureGroundedDynamic() {
 	}
 	st.groundedDynamic = map[string][]int64{}
 	st.computeGroundedDynamic()
+	if st.ctx != nil && st.ctx.Err() != nil {
+		return
+	}
 	if st.groundedCache != nil {
 		if st.groundedCacheMu != nil {
 			st.groundedCacheMu.Lock()
@@ -1663,10 +1700,26 @@ func (st *compilerState) resolveOrCompileDetourRef(ref string, ownerGroupID int6
 	return "", fmt.Errorf("detour target %q not found", ref)
 }
 
+func (st *compilerState) fallbackError() error {
+	if st.fallbackVisits > 65536 {
+		return fmt.Errorf("policy group fallback traversal limit exceeded")
+	}
+	if st.ctx != nil {
+		return st.ctx.Err()
+	}
+	return nil
+}
+
 // compileGroupFallbackNode resolves a policy group entry hop to its selected (or first) leaf profile
 // when compiling outside multi-group mode (e.g. single-node connection, standalone URLTest, or
 // cross-subscription routing rule/chain detour). A lost node still requires a proxy entry hop.
 func (st *compilerState) compileGroupFallbackNode(pg PolicyGroupInput, stack []string) (string, error) {
+	// Failed alternatives can share subgroups, but their eligibility changes
+	// with the current ancestors. Bound traversal per compilation, not globally.
+	st.fallbackVisits++
+	if err := st.fallbackError(); err != nil {
+		return "", err
+	}
 	key := pgStackKey(pg)
 	if idx := indexOf(stack, key); idx >= 0 {
 		cycle := append(append([]string{}, stack[idx:]...), key)
@@ -1726,6 +1779,7 @@ func (st *compilerState) compileGroupFallbackNode(pg PolicyGroupInput, stack []s
 	}
 
 	// 3. Honor pg.Selected ONLY if it still belongs to pg's current effective member set.
+	tried := ""
 	if sel := strings.TrimSpace(pg.Selected); sel != "" {
 		switch {
 		case strings.EqualFold(sel, "direct"):
@@ -1739,6 +1793,7 @@ func (st *compilerState) compileGroupFallbackNode(pg PolicyGroupInput, stack []s
 					if err := CompatibilityError(st.profilesByID[pid].Config); err != nil {
 						return "", fmt.Errorf("selected node %d: %w", pid, err)
 					}
+					tried = norm
 					if tag, err := st.resolveOrCompileDetourRef(norm, pg.OriginGroupID, nextStack); err == nil {
 						return tag, nil
 					}
@@ -1750,6 +1805,7 @@ func (st *compilerState) compileGroupFallbackNode(pg PolicyGroupInput, stack []s
 				}
 				norm := "pg:" + subTag
 				if validExplicit[norm] {
+					tried = norm
 					if tag, err := st.resolveOrCompileDetourRef(norm, pg.OriginGroupID, nextStack); err == nil {
 						return tag, nil
 					}
@@ -1762,6 +1818,12 @@ func (st *compilerState) compileGroupFallbackNode(pg PolicyGroupInput, stack []s
 	// replace a saved node when this group has no live selector.
 	_, selectedNode := parseNodeRefOrTag(pg.Selected)
 	for _, ref := range explicitCandidates {
+		if err := st.fallbackError(); err != nil {
+			return "", err
+		}
+		if ref == tried {
+			continue
+		}
 		tag, err := st.resolveOrCompileDetourRef(ref, pg.OriginGroupID, nextStack)
 		if err != nil {
 			continue
@@ -1772,7 +1834,10 @@ func (st *compilerState) compileGroupFallbackNode(pg PolicyGroupInput, stack []s
 		return tag, nil
 	}
 	for _, id := range ids {
-		if !validDynamic[id] {
+		if err := st.fallbackError(); err != nil {
+			return "", err
+		}
+		if !validDynamic[id] || tried != "" && tried == fmt.Sprintf("node:%d", id) {
 			continue
 		}
 		p := st.profilesByID[id]
@@ -1787,6 +1852,9 @@ func (st *compilerState) compileGroupFallbackNode(pg PolicyGroupInput, stack []s
 			return "", err
 		}
 		return tag, nil
+	}
+	if err := st.fallbackError(); err != nil {
+		return "", err
 	}
 	return "", fmt.Errorf("policy group %q has no available entry node", pg.Tag)
 }
@@ -2155,9 +2223,9 @@ func BuildProxyOutbound(c ProxyConfig, protocol ProxyProtocol, tag, domainResolv
 		if c.DownMbps > 0 {
 			ob["down_mbps"] = c.DownMbps
 		}
-		if c.ObfsType != "" {
+		if kind := Hysteria2Obfs(c.ObfsType); kind != "" {
 			ob["obfs"] = map[string]any{
-				"type":     c.ObfsType,
+				"type":     kind,
 				"password": c.ObfsPassword,
 			}
 		}
@@ -2352,7 +2420,11 @@ func BuildProxyOutbound(c ProxyConfig, protocol ProxyProtocol, tag, domainResolv
 			ob["insecure_concurrency"] = c.NaiveInsecureConcurrency
 		}
 		if c.NaiveUot {
-			ob["udp_over_tcp"] = map[string]any{"enabled": true}
+			version := c.NaiveUotVersion
+			if version == 0 {
+				version = 2
+			} // old Radium profiles used sing-box defaults
+			ob["udp_over_tcp"] = map[string]any{"enabled": true, "version": version}
 		}
 		putTlsIfEnabled(ob, c, true)
 	case "SHADOWSOCKSR":
@@ -2462,6 +2534,9 @@ func BuildProxyOutbound(c ProxyConfig, protocol ProxyProtocol, tag, domainResolv
 		putTlsIfEnabled(ob, c, true, c.TrustTunnelQuic)
 	case "MASQUE":
 		ob["type"] = "masque"
+		if c.MasqueNetwork != "" {
+			ob["transport"] = transportopt.Masque(c.MasqueNetwork)
+		}
 		ob["server"] = c.Server
 		port := c.ServerPort
 		if port <= 0 {

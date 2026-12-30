@@ -13,9 +13,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/hacrubin/hacbox/core-daemon/internal/macnet"
 	"go4.org/netipx"
 	"golang.org/x/sys/unix"
+
+	"github.com/hacrubin/hacbox/core-daemon/internal/macnet"
+	"github.com/hacrubin/hacbox/core-daemon/internal/tunpolicy"
 )
 
 const (
@@ -27,7 +29,7 @@ const (
 // Recheck the engine's policy at the privilege boundary. Split the default
 // routes like sing-tun on Darwin, leaving the physical default routes intact.
 func routePlan(cfg macnet.TunConfig) ([]netip.Prefix, error) {
-	if cfg.MTU < 1280 || cfg.MTU > 9000 || len(cfg.Exclude) > 11 {
+	if cfg.MTU < 1280 || cfg.MTU > 9000 || len(cfg.Exclude) > tunpolicy.MaxExclusions {
 		return nil, errors.New("invalid managed TUN options")
 	}
 	var ranges netipx.IPSetBuilder
@@ -39,18 +41,15 @@ func routePlan(cfg macnet.TunConfig) ([]netip.Prefix, error) {
 	}
 	seen := make(map[string]bool)
 	for _, value := range cfg.Exclude {
-		switch value {
-		case "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/15",
-			"172.18.0.0/16", "172.20.0.0/14", "172.24.0.0/13", "192.168.0.0/16",
-			"224.0.0.0/4", "fe80::/10", "ff00::/8":
-		default:
+		p, err := netip.ParsePrefix(value)
+		if err != nil || p.String() != value || !tunpolicy.Allowed(p) {
 			return nil, errors.New("unexpected managed TUN exclusion")
 		}
 		if seen[value] {
 			return nil, errors.New("duplicate managed TUN exclusion")
 		}
 		seen[value] = true
-		ranges.RemovePrefix(netip.MustParsePrefix(value))
+		ranges.RemovePrefix(p)
 	}
 	set, err := ranges.IPSet()
 	if err != nil {

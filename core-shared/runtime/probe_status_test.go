@@ -3,6 +3,7 @@ package coreruntime
 import (
 	"context"
 	"errors"
+	"github.com/hacrubin/hacbox/core-shared/probehttp"
 	"io"
 	"net"
 	"sync"
@@ -31,7 +32,7 @@ func TestProbeStatusOK(t *testing.T) {
 		{"/", 301, true},
 		{"/", 503, false},
 	} {
-		if got := ProbeStatusOK(tc.path, tc.status); got != tc.want {
+		if got := probehttp.StatusOK(tc.path, tc.status); got != tc.want {
 			t.Errorf("ProbeStatusOK(%q, %d) = %v, want %v", tc.path, tc.status, got, tc.want)
 		}
 	}

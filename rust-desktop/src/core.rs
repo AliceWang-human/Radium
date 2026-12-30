@@ -1,5 +1,6 @@
 //! One desktop owner per private home. The default Lab is strictly stdio-only.
 mod commands;
+mod write;
 pub use commands::{allowed, during_trial};
 mod issues;
 #[cfg(feature = "network")]
@@ -141,6 +142,7 @@ impl Origin {
             }
             "event/stats"
             | "event/log"
+            | "event/egressPreview"
             | "event/urlTestResult"
             | "event/tailscaleStatus"
             | "event/systemProxyCheck"
@@ -283,7 +285,14 @@ impl Client {
             .map_err(CommandFailure::legacy)
     }
     pub fn desktop_request(&self, method: &str, params: Value) -> DetailedReply {
-        self.send_detailed(method, params, false)
+        if !write::request(method, &params) {
+            return Err("invalid_command_fields".into());
+        }
+        let reply = self.send_detailed(method, params, false)?;
+        if !write::result(method, &reply) {
+            return Err("operation_outcome_unknown".into());
+        }
+        Ok(reply)
     }
     fn send_detailed(&self, method: &str, params: Value, lifecycle: bool) -> DetailedReply {
         let id = self.shared.next.fetch_add(1, Ordering::Relaxed) + 1;
@@ -369,6 +378,28 @@ impl Client {
             }
         }
     }
+}
+
+// Only stdout carries protocol frames. Ignore oversized diagnostic
+// lines through their delimiter and keep reading later startup markers.
+fn drain_diagnostics(r: &mut impl BufRead, mut publish: impl FnMut(&[u8])) -> usize {
+    const LIMIT: usize = 64 << 10;
+    let mut buf = Vec::new();
+    let mut truncated = 0;
+    loop {
+        buf.clear();
+        match r.take((LIMIT + 1) as u64).read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) if n > LIMIT => {
+                truncated += 1;
+                if !buf.ends_with(b"\n") && r.skip_until(b'\n').is_err() {
+                    break;
+                }
+            }
+            Ok(_) => publish(buf.trim_ascii_end()),
+        }
+    }
+    truncated
 }
 
 fn line(r: &mut impl BufRead, max: usize) -> Result<Vec<u8>, String> {
@@ -588,9 +619,7 @@ impl Session {
             let mut errors = BufReader::new(errors);
             let watcher = shared.clone();
             session.workers.push(thread::spawn(move || {
-                while let Ok(b) = line(&mut errors, 64 << 10) {
-                    watcher.stderr(&b);
-                }
+                drain_diagnostics(&mut errors, |b| watcher.stderr(b));
             }));
         }
         session.workers.push(thread::spawn(move || {
@@ -771,6 +800,54 @@ mod tests {
         }
     }
     #[test]
+    fn egress_preview_requires_an_initialized_origin() {
+        let mut origin = Origin::default();
+        let preview = json!({"previewId": 8, "info": {"ip": "192.0.2.1"}});
+        assert!(!origin.accepts("event/egressPreview", &preview).unwrap());
+        assert!(origin.snapshot(&snapshot(1), true).unwrap());
+        assert!(origin.accepts("event/egressPreview", &preview).unwrap());
+        assert!(!origin.accepts("event/egressIp", &preview).unwrap());
+        assert_eq!(origin.revision, 1);
+    }
+
+    #[test]
+    fn shared_order_replay() {
+        let rows: Vec<(String, String, u64, bool)> = serde_json::from_str(include_str!(
+            "../../core-daemon/internal/rpc/testdata/state_order.json"
+        ))
+        .unwrap();
+        let mut o = Origin::default();
+        for (kind, id, n, ok) in rows {
+            let mut snap = snapshot(n);
+            snap["serverInstanceId"] = json!(id.repeat(32));
+            snap["status"]["serverInstanceId"] = snap["serverInstanceId"].clone();
+            let got = match kind.as_str() {
+                "init" => {
+                    o = Origin::default();
+                    o.snapshot(&snap, true)
+                }
+                "status" => o.accepts("event/coreState", &snap["status"]),
+                _ => o.accepts("event/stateSync", &snap),
+            };
+            assert_eq!(got.unwrap(), ok, "{kind} {id} {n}");
+        }
+    }
+    #[test]
+    fn shared_write_replay() {
+        let rows: Vec<(String, bool, Value, bool)> = serde_json::from_str(include_str!(
+            "../../core-daemon/internal/rpc/testdata/write_cases.json"
+        ))
+        .unwrap();
+        for (method, reply, value, ok) in rows {
+            let got = if reply {
+                write::result(&method, &value)
+            } else {
+                write::request(&method, &value)
+            };
+            assert_eq!(got, ok, "{method}");
+        }
+    }
+    #[test]
     fn state_and_status_never_regress() {
         let mut o = Origin::default();
         assert!(!o.accepts("event/stateSync", &snapshot(10)).unwrap());
@@ -936,6 +1013,17 @@ mod tests {
             assert_eq!(safe_error(code), code);
             assert!(!safe_error(&format!("{code}: /private/example")).contains("private"));
         }
+    }
+    #[test]
+    fn long_diagnostics_do_not_hide_later_failures() {
+        let mut data = vec![b'x'; 2 << 16];
+        data.extend_from_slice(b"\nmac_state_busy\r\n");
+        let mut seen = vec![];
+        assert_eq!(
+            drain_diagnostics(&mut &data[..], |b| seen.push(b.to_vec())),
+            1
+        );
+        assert_eq!(seen, vec![b"mac_state_busy".to_vec()]);
     }
     #[test]
     fn line_bounds_and_startup_errors() {

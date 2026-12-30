@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/hacrubin/hacbox/core-shared/dnsaddress"
+	"github.com/hacrubin/hacbox/core-shared/rulematch"
 	"github.com/hacrubin/hacbox/core-shared/subscription"
 	"github.com/hacrubin/hacbox/core-shared/topology"
 )
@@ -196,6 +198,18 @@ func ApplyToSingBoxJSON(
 	subHosts map[string][]string,
 	primaryTag string,
 ) (string, []string, error) {
+	return ApplyForMode(configJSON, cfg, subHosts, primaryTag, "RULE")
+}
+
+// ApplyForMode keeps the selected mode authoritative even for a merge patch.
+// Hosts, DNS and other unrelated preferences still apply in every mode.
+func ApplyForMode(configJSON string, cfg Config, subHosts map[string][]string, primaryTag, mode string) (string, []string, error) {
+	allowRouting := strings.EqualFold(mode, "RULE") || mode == ""
+	if allowRouting {
+		if err := cfg.ValidateMatchers(); err != nil {
+			return "", nil, err
+		}
+	}
 	needHosts := len(subHosts) > 0 || (cfg.Enabled && len(cfg.Hosts) > 0)
 	if !needHosts && !cfg.HasActiveChanges() {
 		return configJSON, nil, nil
@@ -236,7 +250,7 @@ func ApplyToSingBoxJSON(
 	}
 
 	// 1. Prepend / Append Mihomo rule lines
-	if cfg.Enabled && (len(cfg.PrependRules) > 0 || len(cfg.AppendRules) > 0) {
+	if allowRouting && cfg.Enabled && (len(cfg.PrependRules) > 0 || len(cfg.AppendRules) > 0) {
 		routeObj, _ := root["route"].(map[string]any)
 		if routeObj == nil {
 			routeObj = map[string]any{}
@@ -326,9 +340,23 @@ func ApplyToSingBoxJSON(
 		if !ok {
 			return "", warnings, fmt.Errorf("override JSON patch must be a JSON object")
 		}
+		if !allowRouting {
+			for key := range pm {
+				switch strings.ToLower(key) {
+				case "route", "outbounds", "endpoints":
+					delete(pm, key)
+				}
+			}
+		}
 		root = mergePatchObject(root, pm)
 	}
 
+	if allowRouting {
+		route, _ := root["route"].(map[string]any)
+		if needsProcessLookup(route["rules"]) {
+			route["find_process"] = true
+		}
+	}
 	encoded, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
 		return "", warnings, err
@@ -462,18 +490,30 @@ func compileRuleLines(
 			ruleObj["domain_suffix"] = []string{strings.TrimPrefix(atom.Value, ".")}
 		case "DOMAIN-KEYWORD":
 			ruleObj["domain_keyword"] = []string{atom.Value}
-		case "DOMAIN-REGEX":
-			ruleObj["domain_regex"] = []string{atom.Value}
+		case "DOMAIN-REGEX", "PROCESS-PATH-REGEX", "PROCESS-NAME-REGEX":
+			expr, err := subscription.MatcherExpression(atom.Kind, atom.Value)
+			if err != nil {
+				*warnings = append(*warnings, "invalid "+atom.Kind)
+				continue
+			}
+			key := "process_path_regex"
+			if atom.Kind == "DOMAIN-REGEX" {
+				key = "domain_regex"
+			}
+			ruleObj[key] = []string{expr}
+		case "PROCESS-PATH":
+			ruleObj["process_path"] = []string{atom.Value}
 		case "IP-CIDR", "IP-CIDR6":
 			ruleObj["ip_cidr"] = []string{atom.Value}
 		case "SRC-IP-CIDR":
 			ruleObj["source_ip_cidr"] = []string{atom.Value}
 		case "DST-PORT":
-			if p, err := strconv.Atoi(atom.Value); err == nil && p > 0 && p <= 65535 {
-				ruleObj["port"] = []int{p}
-			} else {
-				ruleObj["port_range"] = []string{strings.ReplaceAll(atom.Value, "-", ":")}
+			ports, err := rulematch.ParsePorts(atom.Value)
+			if err != nil {
+				*warnings = append(*warnings, err.Error())
+				continue
 			}
+			ports.Apply(ruleObj)
 		case "PROCESS-NAME":
 			ruleObj["process_name"] = []string{atom.Value}
 		case "PACKAGE-NAME":
@@ -492,6 +532,7 @@ func compileRuleLines(
 			}
 			ruleObj["rule_set"] = []string{tag}
 		case "RULE-SET":
+			atom.Value = strings.ToLower(atom.Value)
 			if !knownRuleSets[atom.Value] {
 				*warnings = append(*warnings, fmt.Sprintf("override rule %q: rule-set %q is not loaded in active config", line, atom.Value))
 				continue
@@ -534,7 +575,7 @@ func compileRuleLines(
 
 func addHostMap(dst, src map[string][]string, warnings *[]string) {
 	for rawHost, vals := range src {
-		host := strings.TrimSpace(rawHost)
+		host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rawHost)), ".")
 		if host == "" {
 			continue
 		}
@@ -578,7 +619,18 @@ func injectHostsDNS(root map[string]any, hosts map[string][]string) {
 		"domain": domains,
 		"server": "dns-hosts",
 	}
-	dnsObj["rules"] = append([]any{hostRule}, existingRules...)
+	// Preserve denials and special resolvers in their original order. Do
+	// not move an evaluate/response pair ahead of a higher-priority rule.
+	pos := 0
+	for i, existing := range existingRules {
+		rule, _ := existing.(map[string]any)
+		switch {
+		case rule["preferred_by"] != nil, rule["action"] == "reject",
+			rule["action"] == "predefined" && rule["query_type"] == nil:
+			pos = i + 1
+		}
+	}
+	dnsObj["rules"] = slices.Insert(existingRules, pos, any(hostRule))
 }
 
 func replaceOrPrependDnsServer(dnsObj map[string]any, tag string, srv map[string]any) {

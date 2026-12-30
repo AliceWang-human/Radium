@@ -150,8 +150,13 @@ func RecoverStaleProxy(ctx context.Context, dataDir string, _ bool) error {
 		}
 		return err
 	}
-	if pending, err := PendingRecovery(dir); err != nil || !pending {
+	if pending, err := PendingRecovery(dir); err != nil {
 		return err
+	} else if !pending {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return macnet.RecoverOnLaunch()
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -224,4 +229,31 @@ func confirmLegacyRepair(before map[string]macProxy, current map[string]macServi
 // Status polling peeks only at the existing lease without writing.
 func IsActive() bool {
 	return releaseProxy.active.Load() && releaseProxy.alive()
+}
+
+// AppliedState only reads the current dynamic store. Missing or malformed
+// settings are not evidence of a handoff and never authorize a write.
+func AppliedState(port int) string {
+	a, err := loadPreferencesAPI()
+	if err != nil {
+		return ""
+	}
+	reader := &livePreferences{&nativePreferences{preferencesAPI: a, readOnly: true}}
+	matched, protected := true, false
+	if !reader.checkDynamicProxies([]string{globalProxiesKey}, func(p macProxy) bool {
+		if !matchesProxyTarget(p, port, true) {
+			matched = false
+			protected = protected || p.protected()
+		}
+		return true
+	}) {
+		return ""
+	}
+	if matched {
+		return "ours"
+	}
+	if protected {
+		return "external"
+	}
+	return "disabled"
 }

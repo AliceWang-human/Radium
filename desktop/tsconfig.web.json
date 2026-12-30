@@ -19,6 +19,7 @@
   "include": [
     "src/renderer/src/**/*",
     "../core-daemon/internal/rpc/public_errors.json",
+    "../core-daemon/internal/rpc/write_contract.json",
     "src/shared/**/*",
     "src/preload/index.d.ts"
   ]

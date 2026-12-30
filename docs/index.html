@@ -150,64 +150,64 @@ footer a{margin-right:16px}
 <h1>Radium</h1>
 <strong>让网站和应用<br>各走合适的线路。</strong>
 <p>视频直连，Git 走代理，访达照常访问家里的 NAS。把这些选择存成一套路由方案，切换节点时仍能沿用。</p>
-<a class="pill" href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.5/Radium-v1.0.5-macos-arm64.dmg">下载 Mac 版　↓</a><span class="meta">v1.0.5 正式版　·　已在 macOS 14 验证</span><p class="meta">本地签名，未经 Apple 公证。请自备节点或订阅。</p></div>
-<figure><img class="shot" id="gallery" src="images/tools-zh.png" alt="工具与速率">
+<a class="pill" href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.6/Radium-v1.0.6-macos-arm64.dmg">下载 Mac 版　↓</a><span class="meta">v1.0.6 正式版　·　已在 macOS 14 验证</span><p class="meta">本地签名，未经 Apple 公证。请自备节点或订阅。</p></div>
+<figure><img class="shot" id="gallery" src="images/dashboard-zh.png" alt="Radium 的仪表盘与实时速率">
 <div class="bar" data-for="gallery" aria-label="切换界面截图">
-<button aria-pressed="true" data-src="tools-zh">工具与速率</button><button data-src="groups-zh">策略组</button><button data-src="servers-zh">节点列表</button><button data-src="routing">路由</button><button data-src="home">仪表盘</button><button data-src="dev">开发工具</button></div>
-<figcaption>工具页取自 v1.0.5。其余截图来自早期版本，所有节点和流量均为演示数据。</figcaption>
+<button aria-pressed="true" data-src="dashboard-zh">仪表盘</button><button data-src="tools-zh">工具</button><button data-src="groups-zh">策略组</button><button data-src="servers-zh">节点列表</button><button data-src="routing">路由</button><button data-src="dashboard-en">出口详情</button><button data-src="dev">开发工具</button></div>
+<figcaption>仪表盘和出口详情取自 v1.0.6。其余截图来自早期版本。所有节点和流量均为演示数据。</figcaption>
 </figure>
 </section>
 <section id="daily">
 <small>01　/　日常使用</small>
 <h2>一个网站，为何走了代理？</h2>
-<p>在「工具 → 活跃连接」里搜一下域名。每条连接都有自己的出站和匹配规则，视频和网页也可能走了两条不同的线路。</p>
+<p>先在「工具 → 路由 → 路由解释」中输入域名和端口，再打开网页，到「活跃连接」里核对实际命中的规则。网页和视频可能从不同的域名加载。</p>
 <div class="cols">
 <div><b>连接</b><h3>先用系统代理</h3><p>导入订阅、选好节点，再从仪表盘连接。某个应用不跟随系统设置？可以再开启 TUN，为它单独设置分流。</p></div>
-<div><b>开发</b><h3>只让终端走代理</h3><p>启动核心后，在「开发工具」复制临时命令，粘贴到当前终端。关闭该终端后即失效。</p></div>
+<div><b>开发</b><h3>在终端使用代理</h3><p>启动核心后，在「开发工具」复制临时命令，粘贴到当前终端。关闭该终端后即失效。</p></div>
 <div><b>后台</b><h3>收起窗口，下载继续</h3><p>开启自动轻量化，隐藏窗口后按设定释放页面。选择仅保留核心时，等后台接手后界面会退出，重新打开就能接回来。</p></div>
 </div></section>
 <section class="row" id="share">
 <div><small>02　/　分享与迁移</small>
 <h2>一趟旅行，<br>带走几个节点就够了。</h2>
 <p>选中需要的节点，或把整个分组导出为链接和二维码。默认只分享当前快照，原订阅地址需要另外确认。</p>
-<p>换电脑时，用密码加密完整配置，在新 Mac 上预览后再替换。加密备份可带上最多 8 MiB 的自定义规则文件。使用 WebDAV 同步时，云端有改动会先提示你对比。</p>
+<p>加密导出一个分组，导入后保留其他组。换电脑时也可以备份完整配置，在新 Mac 上预览后再替换。加密备份可带上最多 8 MiB 的自定义规则文件。使用 WebDAV 同步时，云端有改动会先提示你对比。</p>
 <div class="note">二维码和 TXT 里可能包含明文凭据。演示中的四个节点都是虚构的。</div></div>
 <figure><img class="shot" id="sharing" src="images/qr.png" alt="逐个扫码"><div class="bar" data-for="sharing"><button data-src="share">选择范围</button><button data-src="qr" aria-pressed="true">逐个扫码</button><button data-src="profiles">订阅配置</button></div></figure>
 </section>
 <section class="row" id="updates"><div>
-<small>03　/　软件更新</small><h2>Radium v1.0.5 正式版</h2>
+<small>03　/　软件更新</small><h2>Radium v1.0.6 正式版</h2>
 
-<p>在「仅节点」和「完整配置」之间切换时，Radium 会保留你写的规则和策略组。误删分组后，可以在 5 分钟内撤销。再次修改配置或退出应用后，撤销失效。</p>
+<p>关机前要停用代理，请在菜单栏选择「完全退出并断开代理」。只关闭窗口时，代理仍会运行。</p>
 <p>首次安装时，打开 DMG，把 Radium 拖入「应用程序」。</p>
-<p>如果你在使用 v1.0.4，打开「软件更新」并点「下载更新」。Radium 会自动校验安装包，显示「更新已验证」后，点「更新并重启」，在弹窗中确认。</p>
+<p>使用 v1.0.5 时，可在「软件更新」检查并下载更新。看到「更新已验证」后，点「更新并重启」并确认。应用会自动断开并恢复网络，再安装和重启。新版打开后请按需连接。</p>
 <p>未连接时启动或断开后，Radium 会向 IPQuery 查询一次直连 IP 与组织。服务会看到直连 IP，可在设置中关闭自动查询。</p>
-<p><a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.5">完整更新日志</a></p>
+<p><a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.6">完整更新日志</a></p>
 </div>
 <figure class="notes">
 <div id="mark" aria-hidden="true"><span class="radium-icon-wrapper"><span class="radium-halo"></span><span class="radium-logo"><img class="radium-artwork" src="images/Radium_512x512.png" alt=""><span class="radium-ink"><span class="radium-wave"></span></span></span></span></div>
 <div class="bar" aria-label="更新日志语言" role="group"><button data-lang="zh-CN" aria-pressed="true">简体中文</button><button data-lang="zh-TW" aria-pressed="false">繁體中文</button><button data-lang="en" aria-pressed="false">English</button></div>
 <div aria-live="polite">
 <div data-notes="zh-CN" lang="zh-CN"><ul>
-<li><strong>自建分流</strong>　把订阅从「完整配置」切到「仅节点」时，自建规则和策略组会暂时停用。切回「完整配置」就能继续用。只有勾选「同时删除自建分流」并确认，才会清除它们。</li>
-<li><strong>分组撤销</strong>　删除分组前可以查看受影响的节点、规则和策略组。误删分组、清除自建分流或更换订阅地址后，5 分钟内可点「撤销分组更改」。再次修改配置或退出应用后，撤销失效。</li>
-<li><strong>订阅更新</strong>　更换地址后，旧节点会保留到新订阅刷新成功，旧配额和到期时间会清空。新配置未通过校验时，原有配置不变。</li>
+<li><strong>退出与重启</strong>　修复了退出后系统代理可能残留、下次连接提示「网络设置尚未恢复」的问题。选择「完全退出并断开代理」时，Radium 会先恢复原有网络设置，再退出。</li>
+<li><strong>路由与分流</strong>　端口范围现在会按原样生效。切换到全局或直连时，本地路由覆写不再改变所选模式。可以交换规则顺序、撤销调整，用「路由解释」对照预期路径和实际连接。</li>
+<li><strong>软件更新</strong>　从本版起，下载中断后可以重新打开 Radium，检查更新并续传同一份安装包。安装前自动恢复网络，新版启动失败时尝试恢复旧应用。</li>
 </ul></div>
 <div data-notes="zh-TW" lang="zh-TW" hidden><ul>
-<li><strong>自訂分流</strong>　將訂閱從「完整設定」切換為「僅節點」時，自訂規則和策略群組會暫時停用。切回「完整設定」就能繼續使用。只有勾選「同時刪除自訂分流」並確認，才會清除這些項目。</li>
-<li><strong>復原分組變更</strong>　刪除分組前可以查看受影響的節點、規則和策略群組。誤刪分組、清除自訂分流或更換訂閱網址後，5 分鐘內可按「復原分組變更」。再次修改設定或結束應用程式後，就無法復原。</li>
-<li><strong>訂閱更新</strong>　更換網址後，原有節點會保留到新訂閱更新成功，舊額度和到期日則會清空。新設定未通過驗證時，原有設定維持不變。</li>
+<li><strong>結束程式與重新啟動</strong>　修正結束程式後可能殘留系統代理設定，導致下次連線時顯示「網路設定尚未復原」的問題。選擇「完全退出並中斷代理」時，Radium 會先還原原有網路設定，再結束程式。</li>
+<li><strong>路由與分流</strong>　連接埠範圍現在會依照設定生效。切換至全域或直連時，本機路由覆寫不再改變所選模式。可以交換規則順序、復原調整，並透過「路由解釋」比對預期路徑和實際連線。</li>
+<li><strong>軟體更新</strong>　從本版起，下載中斷後可以重新開啟 Radium，檢查更新後續傳同一個安裝檔。安裝前會自動還原網路設定，新版啟動失敗時嘗試還原舊版應用程式。</li>
 </ul></div>
 <div data-notes="en" lang="en" hidden><ul>
-<li><strong>Custom routing</strong>　Switching a subscription from Full Configuration to Nodes Only pauses your rules and policy groups. Switch back to use them again. Removing them requires selecting “Also delete custom routing” and confirming.</li>
-<li><strong>Undo group changes</strong>　Review the affected servers, rules and policy groups before deleting a group. After deleting a group, clearing custom routing or changing a subscription URL, choose “Undo group change” within five minutes. Another configuration change or quitting Radium ends that window.</li>
-<li><strong>Subscriptions</strong>　Changing the URL clears the old quota and expiry date. Existing servers stay available until the new subscription refreshes successfully. If validation fails, Radium keeps the last working configuration.</li>
+<li><strong>Quitting and shutting down</strong>　Fixed an issue that could leave macOS pointing to a stopped proxy and prevent Radium from reconnecting. Choose Quit and Disconnect to restore your previous network settings before the app exits.</li>
+<li><strong>Routing</strong>　Port ranges now take effect as entered. Local routing overrides no longer redirect traffic in Global or Direct mode. Swap two rules, undo the change, or use Explain route to compare the expected path with live connections.</li>
+<li><strong>Software updates</strong>　Starting with this release, reopen Radium and check for updates to resume an interrupted download of the same installer. Radium restores network settings before installation and attempts to restore the previous app if the new one fails to start.</li>
 </ul></div>
-</div><figcaption>v1.0.5 更新摘要 · 点击切换语言</figcaption>
+</div><figcaption>v1.0.6 更新摘要 · 点击切换语言</figcaption>
 </figure></section>
 <section id="about"><small>04　/　项目与许可</small>
 <h2>为 Apple 芯片 Mac 开发。</h2>
 <p>Radium 用 Rust 和 Tauri 管理桌面与后台，React 界面运行在系统 WebKit 上，Go 核心使用 sing-box 处理网络连接。项目在 Barium 和 HacBox 的基础上独立维护。感谢上游作者与贡献者。</p>
-<p class="note"><a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.5">v1.0.5 正式版</a> 为本地签名，未经 Apple 公证。使用时需自备节点或订阅。检查更新会访问 GitHub，可在设置中关闭自动检查。</p>
+<p class="note"><a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.6">v1.0.6 正式版</a> 为本地签名，未经 Apple 公证。使用时需自备节点或订阅。检查更新会访问 GitHub，可在设置中关闭自动检查。</p>
 </section>
 <footer><div>Radium　·　项目采用 GPL-3.0-or-later。图标来源另列，品牌权利保留。</div><div>
 <a href="https://github.com/AliceWang-human/Radium/blob/main/LICENSE">许可证</a><a href="https://github.com/AliceWang-human/Radium/blob/main/NOTICE">上游声明</a><a href="https://github.com/AliceWang-human/Radium/blob/main/rust-desktop/icons/SOURCE.md">图稿</a><a href="https://github.com/AliceWang-human/Radium/blob/main/THIRD_PARTY_NOTICES.txt">第三方许可</a></div></footer>

@@ -7,7 +7,7 @@ import (
 
 func TestAdapterRegistry(t *testing.T) {
 	all, err := plan(true)
-	if err != nil || len(all) != 9 {
+	if err != nil || len(all) != 14 {
 		t.Fatal(err, len(all))
 	}
 	for _, a := range all {

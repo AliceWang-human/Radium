@@ -98,6 +98,8 @@ export interface DesktopDashboardViewProps {
   testingGroupTags: Record<string, boolean>
   egressIp: EgressIpInfo | null
   egressLoading: boolean
+  pendingOrg: boolean
+  previousResult: boolean
   lastDirectCountryCode: string
   ipRevealed: boolean
   detailsExpanded: boolean
@@ -1235,26 +1237,24 @@ const InlineEgressControl: React.FC<{ p: DesktopDashboardViewProps; compact?: bo
             </span>
           </button>
           {!compact && p.qMeta && <TinyTagPill text={p.qMeta.text} accentColor={p.qMeta.color} />}
+          {p.previousResult && <span className="shrink-0 text-[10px]" style={{ color: 'var(--hb-text-muted)' }}>{p.strings.egressPrevious}</span>}
         </div>
-        {p.egressIp && p.orgSummary ? (
+        {p.egressIp ? (
           <button
             type="button"
+            aria-expanded={p.detailsExpanded}
+            aria-label={p.strings.egressDetailsLabel}
             onClick={p.onToggleDetailsExpanded}
             className="mt-0.5 flex items-center gap-1 text-[11px] cursor-pointer hover:opacity-80 max-w-full"
             style={{ color: 'var(--hb-text-muted)' }}
           >
-            <span className="truncate">{p.orgSummary}</span>
-            {!compact && (
-              <HacIcon
-                glyph="ChevronDown"
-                size={10}
-                color="var(--hb-text-faint)"
-                style={{
-                  transform: p.detailsExpanded ? 'rotate(180deg)' : 'rotate(0deg)',
-                  transition: 'transform 180ms ease'
-                }}
-              />
-            )}
+            <span className="truncate">{p.detailsExpanded ? p.strings.egressDetailsLabel : p.orgSummary}</span>
+            <HacIcon
+              glyph="ChevronDown"
+              size={11}
+              color="var(--hb-text-faint)"
+              style={{ transform: p.detailsExpanded ? 'rotate(180deg)' : 'none', transition: 'transform 180ms ease' }}
+            />
           </button>
         ) : !p.egressIp && p.egressLoading ? (
           <div
@@ -1285,42 +1285,40 @@ const InlineEgressControl: React.FC<{ p: DesktopDashboardViewProps; compact?: bo
   </div>
 )
 
-const EgressExpandedDrawer: React.FC<{ p: DesktopDashboardViewProps }> = ({ p }) => {
-  if (!p.egressIp) return null
+export const EgressExpandedDrawer: React.FC<{ p: DesktopDashboardViewProps }> = ({ p }) => {
+  const { strings, egressIp: info } = p
+  if (!info) return null
+  const fields = [
+    { label: strings.orgLabel, value: info.org || (p.pendingOrg ? strings.egressPendingOrg : '') },
+    { label: 'ASN', value: info.asn, mono: true },
+    { label: strings.egressLocationLabel, value: p.locationText },
+    { label: strings.egressTypeLabel, value: p.typeLabel },
+    { label: strings.egressFullIpLabel, value: info.ip, mono: true, copy: true },
+    { label: strings.egressSourceLabel, value: info.source, mono: true }
+  ]
   return (
-    <div
-      className="rounded-[14px] px-4 py-2.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-1.5 text-[12px]"
-      style={{ backgroundColor: 'var(--hb-block)' }}
-    >
-      <EgressMetaLine label={p.strings.orgLabel} value={p.egressIp.org || '--'} />
-      {p.egressIp.asn && <EgressMetaLine label="ASN" value={p.egressIp.asn} mono />}
-      {p.locationText && <EgressMetaLine label={p.strings.egressLocationLabel} value={p.locationText} />}
-      {p.typeLabel && <EgressMetaLine label="Type" value={p.typeLabel} />}
-      <div className="flex items-center justify-between gap-2">
-        <EgressMetaLine label={p.strings.egressFullIpLabel} value={p.egressIp.ip} mono />
-        <button
-          type="button"
-          onClick={() => p.onCopyIp(p.egressIp!.ip)}
-          className="h-6 w-6 rounded-full flex items-center justify-center shrink-0 cursor-pointer hover:opacity-80"
-          style={{ backgroundColor: 'var(--hb-card)' }}
-          title={p.strings.copyIp}
-        >
-          <HacIcon glyph="Copy" size={11} color="var(--hb-text-muted)" />
-        </button>
-      </div>
-      {p.egressIp.source && <EgressMetaLine label={p.strings.egressSourceLabel} value={p.egressIp.source} mono />}
-    </div>
+    <dl className="hb-egress-details" aria-label={strings.egressDetailsLabel}>
+      {fields.map(({ label, value, mono, copy }) => (
+        <div key={label}>
+          <dt>
+            {label}
+            {copy && (
+              <button type="button" aria-label={strings.copyIp} title={strings.copyIp}
+                onClick={() => p.onCopyIp(info.ip)}>
+                <HacIcon glyph="Copy" size={12} color="currentColor" />
+              </button>
+            )}
+          </dt>
+          <dd className={mono ? 'hb-select-text hb-mono' : 'hb-select-text'} title={value || undefined}>
+            {copy && info.ip.includes(':') ? info.ip.match(/[^:]*:+|[^:]+$/g)?.map((part, i) => (
+              <React.Fragment key={i}>{i > 0 && <wbr />}{part}</React.Fragment>
+            )) : value || '—'}
+          </dd>
+        </div>
+      ))}
+    </dl>
   )
 }
-
-const EgressMetaLine: React.FC<{ label: string; value: string; mono?: boolean }> = ({ label, value, mono }) => (
-  <div className="flex items-baseline gap-2 min-w-0">
-    <span className="text-[11px] shrink-0" style={{ color: 'var(--hb-text-faint)' }}>
-      {label}
-    </span>
-    <span className={`truncate hb-select-text ${mono ? 'hb-mono' : ''}`}>{value}</span>
-  </div>
-)
 
 const FooterStatLink: React.FC<{
   label: string

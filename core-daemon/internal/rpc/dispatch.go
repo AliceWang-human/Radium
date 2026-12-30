@@ -15,16 +15,21 @@ func (s *Server) dispatch(method string, rawParams json.RawMessage) (any, error)
 	return s.dispatchWithContext(context.Background(), method, rawParams)
 }
 
-func (s *Server) dispatchWithContext(probeCtx context.Context, method string, rawParams json.RawMessage) (any, error) {
+func (s *Server) dispatchWithContext(probeCtx context.Context, method string, rawParams json.RawMessage) (reply any, dispatchErr error) {
+	if recordable(method) {
+		defer func() { s.changes.record(method, reply, dispatchErr) }()
+	}
 	if err := operation.From(probeCtx).Preparing(); err != nil {
 		return nil, err
 	}
 	if runtime.GOOS == "darwin" {
 		switch method {
+		case "dashboard/open":
+			return s.openDashboard()
 		case "backup/export", "backup/preview", "backup/import":
-			return s.macBackupRPC(method, rawParams)
+			return s.macBackupRPC(probeCtx, method, rawParams)
 		case "sync/inspect", "sync/pull":
-			return s.macRemoteBackupRPC(method, rawParams)
+			return s.macRemoteBackupRPC(probeCtx, method, rawParams)
 		case "sync/test", "sync/push":
 			return s.macSyncWriteRPC(probeCtx, method, rawParams)
 		}
@@ -39,6 +44,10 @@ func (s *Server) dispatchWithContext(probeCtx context.Context, method string, ra
 	case "localPort/check", "localPort/suggest", "localPort/tools", "localPort/forgetTool":
 		return s.localPortRPC(method, rawParams)
 
+	case "settings/preview":
+		return s.previewSettings(rawParams)
+	case "config/activity":
+		return s.changes.list(), nil
 	case "settings/update":
 		return s.updateSettingsRPC(rawParams)
 	case "ruleset/list", "ruleset/save", "ruleset/update", "ruleset/delete", "ruleset/updateAll":

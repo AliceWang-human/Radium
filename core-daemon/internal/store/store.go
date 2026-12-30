@@ -163,6 +163,10 @@ func Open(dataDir string) (*Store, error) {
 	if runtime.GOOS == "darwin" {
 		return openDesktopStore(dataDir)
 	}
+	return openJSONStore(dataDir)
+}
+
+func openJSONStore(dataDir string) (*Store, error) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return nil, err
 	}
@@ -179,13 +183,12 @@ func Open(dataDir string) (*Store, error) {
 				AutoCheckUpdate: true,
 			},
 		}
-		decodeErr := decodePersistedData(raw, &d)
-		if decodeErr == nil && d.Version > 0 {
-			s.data = d
-			s.normalizeLocked()
-			return s, nil
+		if err := decodePersistedData(raw, &d); err != nil || d.Version <= 0 {
+			return nil, errors.New("invalid saved state; original file was preserved")
 		}
-
+		s.data = d
+		s.normalizeLocked()
+		return s, nil
 	}
 	s.data = defaultPersistedData()
 	s.normalizeLocked()
@@ -803,8 +806,24 @@ func (s *Store) saveOrRollbackLocked(prev persistedData) error {
 }
 
 func (s *Store) UpdateSettings(fn func(*model.AppSettings)) (model.AppSettings, error) {
+	return s.updateSettings(nil, fn)
+}
+
+// A remote logout may finish after a new configuration was applied.
+func (s *Store) ClearTailscaleCredentials(revision uint64) error {
+	_, err := s.updateSettings(&revision, func(st *model.AppSettings) {
+		st.Tailscale.AuthKey = ""
+		st.Tailscale.ExitNode = ""
+	})
+	return err
+}
+
+func (s *Store) updateSettings(revision *uint64, fn func(*model.AppSettings)) (model.AppSettings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if revision != nil && *revision != s.configRevision {
+		return model.AppSettings{}, ErrStagedRevisionConflict
+	}
 	prev := clonePersistedData(s.data)
 	fn(&s.data.Settings)
 	s.normalizeLocked()
@@ -1252,6 +1271,10 @@ func compatibleProvenance(a, b string) bool {
 // replacements so active selection, CHAIN hops, per-node detourRef, policy-group selections,
 // and routing rules survive refreshes without shifting across providers or accounts.
 func BuildProfileIDRemap(oldList, newList []model.ProxyProfile) map[int64]int64 {
+	return remapProfiles(oldList, newList, matchFull, matchSourceEndpoint, matchProviderAccount, matchSource, matchAccount, matchName, matchAddress)
+}
+
+func remapProfiles(oldList, newList []model.ProxyProfile, tiers ...matchTier) map[int64]int64 {
 	if len(oldList) == 0 || len(newList) == 0 {
 		return nil
 	}
@@ -1260,8 +1283,7 @@ func BuildProfileIDRemap(oldList, newList []model.ProxyProfile) map[int64]int64 
 
 	// Lock exact identities before falling back to provenance, display name
 	// or a rotated endpoint. Rebuild the index from unmatched rows each pass.
-	for _, tier := range []matchTier{matchFull, matchSourceEndpoint, matchProviderAccount,
-		matchSource, matchAccount, matchName, matchAddress} {
+	for _, tier := range tiers {
 		if len(remap) == len(previous) || len(remap) == len(incoming) {
 			break
 		}
@@ -1702,19 +1724,18 @@ func dedupCandidateBetter(a, b model.ProxyProfile, selectedID int64) bool {
 	return a.ID < b.ID
 }
 
-func remapNodeRefString(raw string, remapped map[int64]int64) (string, bool) {
-	trimmed := strings.TrimSpace(raw)
-	prefix := ""
-	switch {
-	case strings.HasPrefix(trimmed, "node:"):
-		prefix = "node:"
-	case strings.HasPrefix(trimmed, "node_"):
-		prefix = "node_"
-	default:
-		return raw, false
+func portableNodeID(raw string) (int64, bool) {
+	v := strings.TrimSpace(raw)
+	if !(strings.HasPrefix(v, "node:") || strings.HasPrefix(v, "node_")) {
+		return 0, false
 	}
-	id, err := strconv.ParseInt(strings.TrimPrefix(trimmed, prefix), 10, 64)
-	if err != nil {
+	n, err := strconv.ParseInt(v[5:], 10, 64)
+	return n, err == nil && n > 0
+}
+
+func remapNodeRefString(raw string, remapped map[int64]int64) (string, bool) {
+	id, ok := portableNodeID(raw)
+	if !ok {
 		return raw, false
 	}
 	nextID, ok := remapped[id]
@@ -2134,6 +2155,9 @@ func (s *Store) Rules() []model.RoutingRule {
 }
 
 func (s *Store) SaveRule(r model.RoutingRule) (model.RoutingRule, error) {
+	if err := r.ValidateMatchers(); err != nil {
+		return model.RoutingRule{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prev := clonePersistedData(s.data)

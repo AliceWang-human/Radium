@@ -12,9 +12,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing/service"
+
+	"github.com/hacrubin/hacbox/core-daemon/internal/model"
 )
 
 type probeTraceKey struct{}
@@ -32,9 +35,10 @@ func (e *ProbeStageError) Error() string {
 }
 
 type probeTrace struct {
-	stage    atomic.Value // string
-	lookups  atomic.Int32
-	firstRTT atomic.Int32
+	dns, setup, tls, firstByte, warm atomic.Int64
+	stage                            atomic.Value // string
+	lookups                          atomic.Int32
+	firstRTT                         atomic.Int32
 }
 
 func (p *probeTrace) failure(err error) error {
@@ -164,6 +168,8 @@ func (r probeDNSRouter) Lookup(ctx context.Context, domain string, options adapt
 	if p != nil {
 		p.lookups.Add(1)
 		defer p.lookups.Add(-1)
+		start := time.Now()
+		defer func() { p.dns.Add(time.Since(start).Microseconds()) }()
 	}
 	addresses, err := r.DNSRouter.Lookup(ctx, domain, options)
 	if err != nil {
@@ -173,4 +179,13 @@ func (r probeDNSRouter) Lookup(ctx context.Context, domain string, options adapt
 		return nil, errors.Join(errProbeDNS, err)
 	}
 	return addresses, nil
+}
+
+func (p *probeTrace) snapshot(startup, elapsed int64, prior model.ProbeTiming) model.ProbeTiming {
+	t := model.ProbeTiming{Startup: startup, DNS: p.dns.Load(), Setup: p.setup.Load(), TLS: p.tls.Load(), FirstByte: p.firstByte.Load(), ReusedRTT: p.warm.Load(), Total: startup + elapsed}
+	if prior.Total > 0 {
+		t.Total = prior.Total + elapsed
+		t.Retry = elapsed
+	}
+	return t
 }

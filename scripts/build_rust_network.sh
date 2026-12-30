@@ -53,9 +53,10 @@ BARIUM_RUST_NETWORK=1 node "$crate/ui/build.mjs"
   # A checkout and its source archive must produce the same helper binding.
   identity=mac_release,mac_rust_network
   helper_tags="$identity,mac_network_helper"
-  # Avoid linking the profile model or other application code into the helper.
+  # User-data writers transfer files to the login UID. The helper must
+  # retain ownership of its private recovery journal across restarts.
   go list -mod=readonly -deps -tags "$helper_tags" ./cmd/boreal-network > "$build/helper-deps.txt"
-  if grep -E '/(core-shared|core-daemon/internal/(store|rpc|model|keychain|engine|parser)|sing-box)(/|$)' "$build/helper-deps.txt"; then
+  if grep -E '/(core-shared|core-daemon/internal/(store|rpc|model|keychain|engine|parser|userfile)|sing-box)(/|$)' "$build/helper-deps.txt"; then
     echo "Unexpected dependency in the network helper" >&2
     exit 1
   fi
@@ -72,6 +73,11 @@ BARIUM_RUST_NETWORK=1 node "$crate/ui/build.mjs"
   codesign --force --sign - --options runtime "$core"
 )
 cp app/src/main/assets/rulesets/*.srs "$resources/rulesets/"
+node scripts/macos/dashboard/install.mjs "$resources"
+cp licenses/sing-box-dashboard.txt "$resources/"
+if [[ "$features" == updater ]]; then
+  node scripts/third_party.mjs --bin-dir "$resources/bin" --check
+fi
 cp LICENSE NOTICE COPYRIGHT.md THIRD_PARTY_NOTICES.txt "$resources/"
 cp "$crate/icons/SOURCE.md" "$resources/icon-source.md"
 # Distinguish the transparent artwork from the old cached icon resource.

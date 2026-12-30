@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/hacrubin/hacbox/core-shared/internal/destination"
 	awg "github.com/metacubex/amneziawg-go/device"
 	"github.com/metacubex/wireguard-go/device"
 	"github.com/metacubex/wireguard-go/tun"
@@ -97,6 +98,51 @@ const (
 	maxAWGHandshakeJunkBytes = 256 * 1024
 )
 
+// Bound packet specifications before opening a device. The library's tag
+// parser accepts signed lengths and is otherwise only called in PostStart.
+func validPacketSpec(s string) bool {
+	total := 0
+	for {
+		_, rest, found := strings.Cut(s, "<")
+		if !found {
+			return true
+		}
+		tag, tail, ok := strings.Cut(rest, ">")
+		parts := strings.Fields(tag)
+		if !ok || len(parts) == 0 {
+			return false
+		}
+		value := ""
+		if len(parts) > 1 {
+			value = parts[1]
+		}
+		switch parts[0] {
+		case "b":
+			b, err := hex.DecodeString(strings.TrimPrefix(value, "0x"))
+			if err != nil || len(b) == 0 {
+				return false
+			}
+			total += len(b)
+		case "r", "rc", "rd", "dz":
+			n, err := strconv.ParseUint(value, 10, 16)
+			if err != nil {
+				return false
+			}
+			total += int(n)
+		case "t":
+			total += 4
+		case "d", "ds":
+			total += len(value)
+		default:
+			return false
+		}
+		if total > maxAWGPaddingOrJunkBytes {
+			return false
+		}
+		s = tail
+	}
+}
+
 func deviceConfig(o Options, peer option.WireGuardPeer) (string, error) {
 	var ipc strings.Builder
 	writeKey := func(name, raw string) error {
@@ -115,6 +161,10 @@ func deviceConfig(o Options, peer option.WireGuardPeer) (string, error) {
 	}
 	normalized := make(map[string]string, len(o.Amnezia))
 	keys := make([]string, 0, len(o.Amnezia))
+	var headers [4]awg.UintRange
+	for i, kind := range []uint32{awg.MessageInitiationType, awg.MessageResponseType, awg.MessageCookieReplyType, awg.MessageTransportType} {
+		headers[i].FromUint32(kind, kind)
+	}
 	var jc, jmin, jmax uint64
 	for rawKey, value := range o.Amnezia {
 		key := strings.ToLower(strings.TrimSpace(rawKey))
@@ -138,12 +188,26 @@ func deviceConfig(o Options, peer option.WireGuardPeer) (string, error) {
 			case "jmax":
 				jmax = n
 			}
-		case "h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4", "i5":
+		case "h1", "h2", "h3", "h4":
+			if err := headers[key[1]-'1'].FromString(value); err != nil {
+				return "", E.New("invalid AmneziaWG ", key)
+			}
+		case "i1", "i2", "i3", "i4", "i5":
+			if !validPacketSpec(value) {
+				return "", E.New("invalid AmneziaWG ", key)
+			}
 		default:
 			return "", E.New("unsupported AmneziaWG option: ", key)
 		}
 		normalized[key] = value
 		keys = append(keys, key)
+	}
+	for i, h := range headers {
+		for _, other := range headers[:i] {
+			if h.Overlap(other) {
+				return "", E.New("overlapping AmneziaWG header ranges")
+			}
+		}
 	}
 	// amneziawg-go computes uint32(jmax - jmin) without checking order and allocates
 	// all jc junk buffers upfront during handshake. Guard both underflow and memory budget.
@@ -262,7 +326,7 @@ func (c *client) DialContext(ctx context.Context, network string, dest M.Socksad
 	if !dest.IsDomain() {
 		return c.stack.DialContext(ctx, network, dest)
 	}
-	ips, err := c.dns.Lookup(ctx, dest.Fqdn, adapter.DNSQueryOptions{})
+	ips, err := destination.Lookup(ctx, c.dns, dest.Fqdn)
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +343,7 @@ func (c *client) ListenPacket(ctx context.Context, dest M.Socksaddr) (net.Packet
 	if !dest.IsDomain() {
 		return c.stack.ListenPacket(ctx, dest)
 	}
-	ips, err := c.dns.Lookup(ctx, dest.Fqdn, adapter.DNSQueryOptions{})
+	ips, err := destination.Lookup(ctx, c.dns, dest.Fqdn)
 	if err != nil {
 		return nil, err
 	}

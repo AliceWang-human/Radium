@@ -215,10 +215,9 @@ func (s *Server) startCoreWithOptionsLocked(built *config.RuntimeBuildOutput, op
 			}
 		}
 		if !hasProf {
-			s.state = model.StateStopped
-			s.lastError = "No proxy node selected. Please import a subscription or add a node first."
-			s.broadcastStatus(s.commitStatusLocked())
-			return fmt.Errorf("%s", s.lastError)
+			err := errors.New("No proxy node selected. Please import a subscription or add a node first.")
+			s.publishEngineStoppedLocked(err, nil)
+			return err
 		}
 	}
 
@@ -228,14 +227,14 @@ func (s *Server) startCoreWithOptionsLocked(built *config.RuntimeBuildOutput, op
 	// session. Its user core must never be elevated. The engine verifies the
 	// helper once more at device creation.
 	if (settings.TunEnabled || useWinBridge) && !model.IsMacRelease() && !elevate.IsElevated() {
-		s.state = model.StateStopped
 		if runtime.GOOS == "windows" {
 			s.lastError = "Requires HacBoxCoreService (Administrator). Click 'Enable Service Mode' first."
 		} else {
 			s.lastError = errMacTunPermission.Error()
 		}
-		s.broadcastStatus(s.commitStatusLocked())
-		return fmt.Errorf("%s", s.lastError)
+		err := errors.New(s.lastError)
+		s.publishEngineStoppedLocked(err, nil)
+		return err
 	}
 
 	// Wait until permissions, node selection and the previous teardown
@@ -284,9 +283,7 @@ func (s *Server) startCoreWithOptionsLocked(built *config.RuntimeBuildOutput, op
 	}
 	if !isDirect && built == nil && settings.PolicyGroupsEnabled && len(srcStore.Profiles()) > 0 {
 		if err := s.repairDanglingSelectorsForGroup(srcStore, s.activeRoutingGroupIDFromStore(srcStore, settings), nil, true); err != nil {
-			s.state = model.StateStopped
-			s.lastError = err.Error()
-			s.broadcastStatus(s.commitStatusLocked())
+			s.publishEngineStoppedLocked(err, nil)
 			return err
 		}
 		settings = srcStore.Settings()
@@ -303,9 +300,7 @@ func (s *Server) startCoreWithOptionsLocked(built *config.RuntimeBuildOutput, op
 		var err error
 		built, err = s.buildRuntimeFromStore(srcStore, activeID, coreSettings, settings.OverrideJson)
 		if err != nil {
-			s.state = model.StateStopped
-			s.lastError = err.Error()
-			s.broadcastStatus(s.commitStatusLocked())
+			s.publishEngineStoppedLocked(err, nil)
 			return err
 		}
 	}

@@ -138,8 +138,21 @@ func (t *backupTicket) consume(view *store.Store, raw []byte, token string) bool
 	return time.Now().Before(t.expires) && t.revision == view.StageRevision() && t.digest == sha256.Sum256(raw)
 }
 
-func (s *Server) macBackupRPC(method string, params json.RawMessage) (any, error) {
+// Capture rules and settings together, then release the rules lock before
+// deriving the backup key. The backup lock still serializes user approvals.
+func (s *Server) snapshotLocalBackup() (string, error) {
+	s.ruleSetMu.Lock()
+	defer s.ruleSetMu.Unlock()
+	raw, err := s.store.ExportBackupJSON()
+	if err != nil {
+		return "", err
+	}
+	return s.attachRuleFiles(raw)
+}
+
+func (s *Server) macBackupRPC(ctx context.Context, method string, params json.RawMessage) (any, error) {
 	var p struct {
+		GroupID  int64  `json:"groupId"`
 		JSON     string `json:"json"`
 		Password string `json:"password"`
 		Token    string `json:"token"`
@@ -150,19 +163,36 @@ func (s *Server) macBackupRPC(method string, params json.RawMessage) (any, error
 	}
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
-	s.ruleSetMu.Lock()
-	defer s.ruleSetMu.Unlock()
+	if p.GroupID != 0 {
+		view, _ := s.store.PrepareSubscription()
+		bundle, plan, err := view.ExportGroup(p.GroupID)
+		if err != nil {
+			return nil, errors.New("backup_missing_node")
+		}
+		raw, err := json.Marshal(bundle)
+		if err != nil {
+			return nil, errBackupInvalid
+		}
+		if method == "backup/preview" {
+			plan.Token = s.groupPreview.issue(view, raw)
+			return plan, nil
+		}
+		if method != "backup/export" || !s.groupPreview.consume(view, raw, p.Token) {
+			return nil, errBackupStale
+		}
+		sealed, err := sealBackup(string(raw), p.Password)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"json": sealed}, nil
+	}
 	if method == "backup/export" {
-		raw, err := s.store.ExportBackupJSON()
+		raw, err := s.snapshotLocalBackup()
 		if errors.Is(err, store.ErrReferenced) {
 			return nil, errors.New("backup_missing_node")
 		}
 		if err != nil {
 			return nil, errBackupFailed
-		}
-		raw, err = s.attachRuleFiles(raw)
-		if err != nil {
-			return nil, err
 		}
 		sealed, err := sealBackup(raw, p.Password)
 		if err != nil {
@@ -178,14 +208,37 @@ func (s *Server) macBackupRPC(method string, params json.RawMessage) (any, error
 	if err != nil {
 		return nil, err
 	}
-	if err := view.ImportBackupJSON(plain); err != nil {
-		return nil, errBackupInvalid
-	}
 	var extra struct {
+		Group *int                          `json:"radiumGroup"`
 		Files map[string]cloudsync.RuleFile `json:"ruleFiles"`
 	}
 	if json.Unmarshal([]byte(plain), &extra) != nil {
 		return nil, errBackupInvalid
+	}
+	if extra.Group != nil {
+		if !encrypted {
+			return nil, errBackupInvalid
+		}
+		counts, err := view.ImportGroup(plain)
+		if err != nil {
+			return nil, errBackupInvalid
+		}
+		if method == "backup/preview" {
+			return map[string]any{"appendGroup": true, "profiles": counts.Profiles, "policyGroups": counts.PolicyGroups,
+				"groups": 1, "rules": 0, "encrypted": true, "token": s.localPreview.issue(view, []byte(p.JSON))}, nil
+		}
+		s.ruleSetMu.Lock()
+		defer s.ruleSetMu.Unlock()
+		return s.commitMacBackup(ctx, view, commit, ruleRestore{})
+	}
+	if err := view.ImportBackupJSON(plain); err != nil {
+		return nil, errBackupInvalid
+	}
+	// Parsing and password verification do not use live rule files.
+	s.ruleSetMu.Lock()
+	defer s.ruleSetMu.Unlock()
+	if !s.store.StageCurrent(view) {
+		return nil, errBackupStale
 	}
 	plan, err := s.planRuleRestore(view.CustomRuleSets(), view.Rules(), extra.Files)
 	if err != nil {
@@ -198,7 +251,7 @@ func (s *Server) macBackupRPC(method string, params json.RawMessage) (any, error
 			"rules": len(view.Rules()), "policyGroups": len(view.PolicyGroups()), "token": s.localPreview.issue(view, []byte(p.JSON)),
 		}, nil
 	}
-	return s.commitMacBackup(view, commit, plan)
+	return s.commitMacBackup(ctx, view, commit, plan)
 }
 
 func (s *Server) macRestoreIdleLocked() bool {
@@ -208,7 +261,7 @@ func (s *Server) macRestoreIdleLocked() bool {
 
 // Neither backup path can stop, restart, reconfigure or take over a running core.
 // Do not automatically retry a conflict: the user approved one specific revision.
-func (s *Server) commitMacBackup(view *store.Store, commit func() error, plan ruleRestore) (model.StateSnapshot, error) {
+func (s *Server) commitMacBackup(ctx context.Context, view *store.Store, commit func() error, plan ruleRestore) (model.StateSnapshot, error) {
 	err := func() (result error) {
 		s.settingsMu.Lock()
 		defer s.settingsMu.Unlock()
@@ -219,6 +272,9 @@ func (s *Server) commitMacBackup(view *store.Store, commit func() error, plan ru
 		}
 		if !s.store.StageCurrent(view) {
 			return errBackupStale
+		}
+		if err := operation.From(ctx).Commit(); err != nil {
+			return err
 		}
 		undoFiles, err := plan.install(s.rules)
 		if err != nil {
@@ -284,16 +340,22 @@ func protectMacSyncSettings(prev model.AppSettings, next *model.AppSettings, fie
 
 // Keep remote restores on the same confirmation and commit path as file restores.
 // Download occurs before taking any runtime lock; a change during download invalidates the preview.
-func (s *Server) macRemoteBackupRPC(method string, params json.RawMessage) (any, error) {
+var errSyncContent = errors.New("sync_content_conflict")
+
+func (s *Server) macRemoteBackupRPC(parent context.Context, method string, params json.RawMessage) (any, error) {
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
 	var p struct {
+		Content cloudsync.Content
 		Token   string
 		Confirm bool
 	}
+	if len(params) > 0 && json.Unmarshal(params, &p) != nil {
+		return nil, errBackupInvalid
+	}
 	pulling := method == "sync/pull"
 	if pulling {
-		if json.Unmarshal(params, &p) != nil || !p.Confirm || p.Token == "" || p.Token != s.cloudPreview.token {
+		if !p.Confirm || p.Token == "" || p.Token != s.cloudPreview.token {
 			return nil, errBackupStale
 		}
 		s.opMu.Lock()
@@ -307,8 +369,11 @@ func (s *Server) macRemoteBackupRPC(method string, params json.RawMessage) (any,
 	if pulling && (s.cloudPreview.revision != view.StageRevision() || !time.Now().Before(s.cloudPreview.expires)) {
 		return nil, errBackupStale
 	}
-	st := view.Settings()
-	ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
+	st, err := p.Content.File(view.Settings())
+	if err != nil {
+		return nil, errBackupInvalid
+	}
+	ctx, cancel := context.WithTimeout(parent, 28*time.Second)
 	defer cancel()
 	raw, err := cloudsync.DownloadRaw(ctx, &st, s.activeProxyDialer())
 	if err != nil {
@@ -317,11 +382,14 @@ func (s *Server) macRemoteBackupRPC(method string, params json.RawMessage) (any,
 		}
 		return nil, macSyncError(err)
 	}
-	return s.processMacRemoteBackup(raw, view, commit, pulling, p.Token)
+	return s.restoreContent(parent, raw, view, commit, pulling, p.Token, p.Content)
 }
 
 func validateMacCloudPayload(p *cloudsync.SyncPayload) error {
 	if p == nil || (p.RuleSetScope != "" && (p.RuleSetScope != cloudsync.RuleSetScopeReplace || p.CustomRuleSets == nil)) {
+		return errBackupInvalid
+	}
+	if p.Content == cloudsync.Subscriptions && (len(p.Rules)+len(p.PolicyGroups)+len(p.RoutingProfiles)+len(p.CustomRuleSets)+len(p.RuleFiles) != 0 || p.RuleSetScope != "") {
 		return errBackupInvalid
 	}
 	shared := p.SharedSettings
@@ -330,16 +398,23 @@ func validateMacCloudPayload(p *cloudsync.SyncPayload) error {
 }
 
 func (s *Server) processMacRemoteBackup(raw []byte, view *store.Store, commit func() error, pulling bool, token string) (any, error) {
+	return s.restoreContent(context.Background(), raw, view, commit, pulling, token, cloudsync.Full)
+}
+
+func (s *Server) restoreContent(ctx context.Context, raw []byte, view *store.Store, commit func() error, pulling bool, token string, content cloudsync.Content) (any, error) {
 	// Enforce the raw digest before accepting or installing a remote change.
 	if pulling && (token == "" || token != s.cloudPreview.token || s.cloudPreview.digest != sha256.Sum256(raw)) {
 		return nil, errBackupStale
 	}
-	st := view.Settings()
+	st, err := content.File(view.Settings())
+	if err != nil {
+		return nil, errBackupInvalid
+	}
 	payload, err := cloudsync.DecodeEnvelope(raw, st.SyncEncryptionPassword)
 	if errors.Is(err, cloudsync.ErrDecryptFailed) || errors.Is(err, cloudsync.ErrPasswordNeeded) {
 		return nil, errBackupPassword
 	}
-	if err != nil || validateMacCloudPayload(payload) != nil {
+	if err != nil || validateMacCloudPayload(payload) != nil || payload.Content != content {
 		return nil, errBackupInvalid
 	}
 	s.ruleSetMu.Lock()
@@ -347,7 +422,17 @@ func (s *Server) processMacRemoteBackup(raw []byte, view *store.Store, commit fu
 	if !s.store.StageCurrent(view) {
 		return nil, errBackupStale
 	}
-	entries, changes, plan, err := s.cloudRulePlan(view.CustomRuleSets(), payload)
+	if content != cloudsync.Full {
+		if err := view.MergeContent(payload); err != nil {
+			return nil, errSyncContent
+		}
+	}
+	var changes cloudsync.RuleSetChanges
+	var plan ruleRestore
+	var entries []model.RuleSetEntry
+	if content != cloudsync.Subscriptions {
+		entries, changes, plan, err = s.cloudRulePlan(view.CustomRuleSets(), payload)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -368,17 +453,21 @@ func (s *Server) processMacRemoteBackup(raw []byte, view *store.Store, commit fu
 	if s.cloudPreview.files != proof || !s.cloudPreview.consume(view, raw, token) {
 		return nil, errBackupStale
 	}
-	merged := cloudsync.MergePayloadIntoSettings(st, payload)
-	if err := view.ReplaceSyncedDataWithRoutingProfiles(merged, payload.Groups, payload.Profiles, payload.Rules, payload.PolicyGroups, payload.RoutingProfiles); err != nil {
-		return nil, errBackupInvalid
+	if content == cloudsync.Full {
+		merged := cloudsync.MergePayloadIntoSettings(st, payload)
+		if err := view.ReplaceSyncedDataWithRoutingProfiles(merged, payload.Groups, payload.Profiles, payload.Rules, payload.PolicyGroups, payload.RoutingProfiles); err != nil {
+			return nil, errBackupInvalid
+		}
 	}
-	if err := view.ReplaceCustomRuleSets(entries, nil); err != nil {
-		return nil, errBackupInvalid
+	if content != cloudsync.Subscriptions {
+		if err := view.ReplaceCustomRuleSets(entries, nil); err != nil {
+			return nil, errBackupInvalid
+		}
 	}
 	if err := view.RecordRemoteBase(syncTarget(st), remoteVersion(raw)); err != nil {
 		return nil, err
 	}
-	snap, err := s.commitMacBackup(view, commit, plan)
+	snap, err := s.commitMacBackup(ctx, view, commit, plan)
 	if err != nil {
 		return nil, err
 	}
@@ -409,12 +498,13 @@ func (s *Server) macSyncWriteRPC(ctx context.Context, method string, raw json.Ra
 		return nil, errBackupPassword
 	}
 	var p struct {
-		Token string `json:"token"`
+		Content cloudsync.Content `json:"content"`
+		Token   string            `json:"token"`
 	}
 	if len(raw) > 0 && json.Unmarshal(raw, &p) != nil {
 		return nil, errBackupStale
 	}
-	result, err := s.handleSyncPushContext(ctx, p.Token)
+	result, err := s.handleSyncPushContext(ctx, p.Token, p.Content)
 	return result, macSyncError(err)
 }
 
@@ -424,7 +514,7 @@ func macSyncError(err error) error {
 	if err == nil {
 		return nil
 	}
-	for _, public := range []error{cloudsync.ErrDAVAuth, cloudsync.ErrNoValidator, cloudsync.ErrRemoteConflict, operation.ErrUnknown, operation.ErrCancelled, errUploadReceipt, errBackupStale, errBackupInvalid, errBackupSize, errBackupPassword} {
+	for _, public := range []error{errSyncContent, cloudsync.ErrDAVAuth, cloudsync.ErrNoValidator, cloudsync.ErrRemoteConflict, operation.ErrUnknown, operation.ErrCancelled, errUploadReceipt, errBackupStale, errBackupInvalid, errBackupSize, errBackupPassword} {
 		if errors.Is(err, public) {
 			return public
 		}

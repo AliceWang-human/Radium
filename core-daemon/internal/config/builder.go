@@ -7,12 +7,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/hacrubin/hacbox/core-daemon/internal/model"
 	"github.com/hacrubin/hacbox/core-shared/dnsaddress"
+	"github.com/hacrubin/hacbox/core-shared/rulematch"
 	"github.com/hacrubin/hacbox/core-shared/topology"
 )
 
@@ -486,50 +488,20 @@ func buildDnsObjectWithTailscaleTags(
 	}
 
 	dnsRules := []any{}
-	addClientQuerySuppression := func(qTypes, ruleSets, domains, suffixes, keywords []string) {
-		if len(clientInbounds) == 0 || len(qTypes) == 0 {
+	suppressQueries := func(qTypes []string, clientOnly bool, matches map[string]any) {
+		if clientOnly && len(clientInbounds) == 0 {
 			return
 		}
-		obj := map[string]any{
-			"inbound":    clientInbounds,
-			"query_type": qTypes,
-			"action":     "predefined",
-			"rcode":      "NOERROR",
+		obj := map[string]any{"query_type": qTypes, "action": "predefined", "rcode": "NOERROR"}
+		if clientOnly {
+			obj["inbound"] = clientInbounds
 		}
-		if len(ruleSets) > 0 {
-			obj["rule_set"] = ruleSets
-		}
-		if len(domains) > 0 {
-			obj["domain"] = domains
-		}
-		if len(suffixes) > 0 {
-			obj["domain_suffix"] = suffixes
-		}
-		if len(keywords) > 0 {
-			obj["domain_keyword"] = keywords
+		for k, v := range matches {
+			obj[k] = v
 		}
 		dnsRules = append(dnsRules, obj)
 	}
-	addHttpsSvcbSuppression := func(ruleSets, domains, suffixes, keywords []string) {
-		obj := map[string]any{
-			"query_type": []string{"HTTPS", "SVCB"},
-			"action":     "predefined",
-			"rcode":      "NOERROR",
-		}
-		if len(ruleSets) > 0 {
-			obj["rule_set"] = ruleSets
-		}
-		if len(domains) > 0 {
-			obj["domain"] = domains
-		}
-		if len(suffixes) > 0 {
-			obj["domain_suffix"] = suffixes
-		}
-		if len(keywords) > 0 {
-			obj["domain_keyword"] = keywords
-		}
-		dnsRules = append(dnsRules, obj)
-	}
+	httpsSvcb := []string{"HTTPS", "SVCB"}
 
 	directIsLocal := strings.EqualFold(strings.TrimSpace(settings.DirectDns), "local")
 	appendDirectDnsRules := func(matchers map[string]any, preferLocalAnyIP bool) {
@@ -585,7 +557,7 @@ func buildDnsObjectWithTailscaleTags(
 
 	if includeRemote {
 		if !tunIPv6 && len(clientInbounds) > 0 {
-			addClientQuerySuppression([]string{"AAAA"}, nil, nil, nil, nil)
+			suppressQueries([]string{"AAAA"}, true, nil)
 		}
 		if includeTailscale {
 			dnsRules = append(dnsRules, TailscaleDNSRuleWithTag(tailscaleDnsTag))
@@ -611,96 +583,37 @@ func buildDnsObjectWithTailscaleTags(
 						domainRuleSets = append(domainRuleSets, tag)
 					}
 				}
-				d := SplitTokens(r.Domains)
-				s := SplitTokens(r.DomainSuffixes)
-				k := SplitTokens(r.DomainKeywords)
-
-				if isBlock {
-					if len(domainRuleSets) > 0 {
-						dnsRules = append(dnsRules, map[string]any{
-							"rule_set": domainRuleSets,
-							"action":   "predefined",
-							"rcode":    "NOERROR",
-						})
-					}
-					if len(d) > 0 || len(s) > 0 || len(k) > 0 {
-						item := map[string]any{
-							"action": "predefined",
-							"rcode":  "NOERROR",
-						}
-						if len(d) > 0 {
-							item["domain"] = d
-						}
-						if len(s) > 0 {
-							item["domain_suffix"] = s
-						}
-						if len(k) > 0 {
-							item["domain_keyword"] = k
-						}
-						dnsRules = append(dnsRules, item)
-					}
-					continue
-				}
-
-				targetServer := "dns-remote"
-				if isDirect {
-					targetServer = "dns-direct"
-				} else if useFakeIp {
-					targetServer = "dns-fakeip"
-				}
-				isUserManualDirect := isDirect &&
-					r.OriginGroupId == 0 &&
-					len(SplitTokens(r.RuleSets)) == 0
-
+				domainMatch := domainConditions(r)
+				fromSet := map[string]any{}
 				if len(domainRuleSets) > 0 {
-					if !isDirect && suppressHttpsSvcb {
-						addHttpsSvcbSuppression(domainRuleSets, nil, nil, nil)
-					} else if isDirect && !directIPv6 {
-						qTypes := []string{"HTTPS", "SVCB"}
-						if tunIPv6 {
-							qTypes = []string{"AAAA", "HTTPS", "SVCB"}
-						}
-						addClientQuerySuppression(qTypes, domainRuleSets, nil, nil, nil)
-					}
-					if isDirect {
-						appendDirectDnsRules(map[string]any{"rule_set": domainRuleSets}, false)
-					} else {
-						item := map[string]any{
-							"rule_set": domainRuleSets,
-							"server":   targetServer,
-						}
-						if targetServer == "dns-fakeip" {
-							item["query_type"] = queryTypes
-						}
-						dnsRules = append(dnsRules, item)
-					}
+					fromSet["rule_set"] = domainRuleSets
 				}
-
-				if len(d) > 0 || len(s) > 0 || len(k) > 0 {
+				for _, matchers := range []map[string]any{fromSet, domainMatch} {
+					if len(matchers) == 0 {
+						continue
+					}
+					if isBlock {
+						matchers["action"] = "predefined"
+						matchers["rcode"] = "NOERROR"
+						dnsRules = append(dnsRules, matchers)
+						continue
+					}
 					if !isDirect && suppressHttpsSvcb {
-						addHttpsSvcbSuppression(nil, d, s, k)
+						suppressQueries(httpsSvcb, false, matchers)
 					} else if isDirect && !directIPv6 {
-						qTypes := []string{"HTTPS", "SVCB"}
+						qTypes := httpsSvcb
 						if tunIPv6 {
 							qTypes = []string{"AAAA", "HTTPS", "SVCB"}
 						}
-						addClientQuerySuppression(qTypes, nil, d, s, k)
-					}
-					matchers := map[string]any{}
-					if len(d) > 0 {
-						matchers["domain"] = d
-					}
-					if len(s) > 0 {
-						matchers["domain_suffix"] = s
-					}
-					if len(k) > 0 {
-						matchers["domain_keyword"] = k
+						suppressQueries(qTypes, true, matchers)
 					}
 					if isDirect {
-						appendDirectDnsRules(matchers, isUserManualDirect)
+						manual := r.OriginGroupId == 0 && len(SplitTokens(r.RuleSets)) == 0
+						appendDirectDnsRules(matchers, manual)
 					} else {
-						matchers["server"] = targetServer
-						if targetServer == "dns-fakeip" {
+						matchers["server"] = "dns-remote"
+						if useFakeIp {
+							matchers["server"] = "dns-fakeip"
 							matchers["query_type"] = queryTypes
 						}
 						dnsRules = append(dnsRules, matchers)
@@ -711,7 +624,7 @@ func buildDnsObjectWithTailscaleTags(
 			// Evaluate unlisted/gray domains via dns-direct (2s cap) and keep real IP if private or geoip-cn
 			hasGeoIpCn := availableRuleSets["geoip-cn"]
 			matchPrivate := settings.BypassLanInCore
-			if hasGeoIpCn || matchPrivate {
+			if !settings.SkipDirectDnsProbe && (hasGeoIpCn || matchPrivate) {
 				dnsRules = append(dnsRules, map[string]any{
 					"query_type": directEvalQueryTypes,
 					"action":     "evaluate",
@@ -748,7 +661,7 @@ func buildDnsObjectWithTailscaleTags(
 		}
 
 		if suppressHttpsSvcb {
-			addHttpsSvcbSuppression(nil, nil, nil, nil)
+			suppressQueries(httpsSvcb, false, nil)
 		}
 		if useFakeIp {
 			dnsRules = append(dnsRules, map[string]any{
@@ -758,7 +671,7 @@ func buildDnsObjectWithTailscaleTags(
 		}
 	} else {
 		if !directIPv6 && len(clientInbounds) > 0 {
-			addClientQuerySuppression([]string{"AAAA", "HTTPS", "SVCB"}, nil, nil, nil, nil)
+			suppressQueries([]string{"AAAA", "HTTPS", "SVCB"}, true, nil)
 		}
 		if includeTailscale {
 			dnsRules = append(dnsRules, TailscaleDNSRuleWithTag(tailscaleDnsTag))
@@ -828,6 +741,24 @@ func buildProxyOutbound(c model.ProxyConfig, tag, domainResolverTag, domainResol
 	return topology.BuildProxyOutbound(c, c.Protocol, tag, domainResolverTag, domainResolverStrategy, "")
 }
 
+// One representation for connection routing, pre-resolution and DNS rules.
+func domainConditions(r model.RoutingRule) map[string]any {
+	m := map[string]any{}
+	if v := SplitTokens(r.Domains); len(v) > 0 {
+		m["domain"] = v
+	}
+	if v := SplitTokens(r.DomainSuffixes); len(v) > 0 {
+		m["domain_suffix"] = v
+	}
+	if v := SplitTokens(r.DomainKeywords); len(v) > 0 {
+		m["domain_keyword"] = v
+	}
+	if v := matcherRegexes(r.DomainRegexes); len(v) > 0 {
+		m["domain_regex"] = v
+	}
+	return m
+}
+
 func buildRouteRules(r model.RoutingRule, availableRuleSets map[string]bool) []any {
 	return buildRouteRulesWithDirectResolve(r, availableRuleSets, "", false)
 }
@@ -845,9 +776,7 @@ func buildRouteRulesWithDirectResolve(
 	if isAndroidOnlyPackageRule(r) {
 		return nil
 	}
-	domains := SplitTokens(r.Domains)
-	suffixes := SplitTokens(r.DomainSuffixes)
-	keywords := SplitTokens(r.DomainKeywords)
+	domains := domainConditions(r)
 	cidrs := SplitTokens(r.IpCidrs)
 	requestedRuleSets := SplitTokens(r.RuleSets)
 	var ruleSets []string
@@ -861,18 +790,16 @@ func buildRouteRulesWithDirectResolve(
 			}
 		}
 	}
-	var ports []int
-	for _, p := range SplitTokens(r.Ports) {
-		if n, err := strconv.Atoi(p); err == nil && n > 0 && n <= 65535 {
-			ports = append(ports, n)
-		}
+	ports, err := rulematch.ParsePorts(r.Ports)
+	if err != nil {
+		return nil
 	}
 	procNames := SplitTokens(r.ProcessNames)
 	procPaths := SplitTokens(r.ProcessPaths)
-	procRegexes := SplitTokens(r.ProcessPathRegexes)
+	procRegexes := matcherRegexes(r.ProcessPathRegexes)
 	networks := ruleNetworks(r.Network)
 
-	hasManualDomains := len(domains) > 0 || len(suffixes) > 0 || len(keywords) > 0
+	hasManualDomains := len(domains) > 0
 	hasManual := hasManualDomains || len(cidrs) > 0
 	hasRS := len(ruleSets) > 0
 	hasFilters := len(ports) > 0 || len(procNames) > 0 || len(procPaths) > 0 || len(procRegexes) > 0 || len(networks) > 0
@@ -882,9 +809,7 @@ func buildRouteRulesWithDirectResolve(
 
 	isDirect := strings.EqualFold(strings.TrimSpace(r.Outbound), "direct")
 	applyFilters := func(obj map[string]any) {
-		if len(ports) > 0 {
-			obj["port"] = ports
-		}
+		ports.Apply(obj)
 		if len(procNames) > 0 {
 			obj["process_name"] = procNames
 		}
@@ -943,29 +868,11 @@ func buildRouteRulesWithDirectResolve(
 	}
 	if hasManual {
 		if emitDirectResolve && isDirect && hasManualDomains {
-			resObj := map[string]any{}
-			if len(domains) > 0 {
-				resObj["domain"] = domains
-			}
-			if len(suffixes) > 0 {
-				resObj["domain_suffix"] = suffixes
-			}
-			if len(keywords) > 0 {
-				resObj["domain_keyword"] = keywords
-			}
+			resObj := domainConditions(r)
 			applyResolve(resObj)
 			out = append(out, resObj)
 		}
-		obj := map[string]any{}
-		if len(domains) > 0 {
-			obj["domain"] = domains
-		}
-		if len(suffixes) > 0 {
-			obj["domain_suffix"] = suffixes
-		}
-		if len(keywords) > 0 {
-			obj["domain_keyword"] = keywords
-		}
+		obj := domains
 		if len(cidrs) > 0 {
 			obj["ip_cidr"] = cidrs
 		}
@@ -1008,13 +915,14 @@ func resolveEffectiveRuleOutbound(rawOutbound string, outboundMap map[string]str
 // ensuring app-specific, process-specific, domain-specific, or IP-specific UDP:443 block rules
 // are never widened into a global QUIC block in GLOBAL mode.
 func isGlobalQuicBlockRule(r model.RoutingRule) bool {
-	return r.Enabled && !r.Invert &&
+	ports, err := rulematch.ParsePorts(r.Ports)
+	return err == nil && r.Enabled && !r.Invert &&
 		strings.EqualFold(r.Outbound, "block") &&
 		strings.EqualFold(strings.TrimSpace(r.Network), "udp") &&
-		containsToken(SplitTokens(r.Ports), "443") &&
+		slices.Contains(ports, rulematch.Span{Low: 443, High: 443}) &&
 		len(SplitTokens(r.Domains)) == 0 &&
 		len(SplitTokens(r.DomainSuffixes)) == 0 &&
-		len(SplitTokens(r.DomainKeywords)) == 0 &&
+		len(SplitTokens(r.DomainKeywords)) == 0 && len(matcherRegexes(r.DomainRegexes)) == 0 &&
 		len(SplitTokens(r.IpCidrs)) == 0 &&
 		len(SplitTokens(r.RuleSets)) == 0 &&
 		len(SplitTokens(r.Packages)) == 0 && !hasProcessMatcher(r)
@@ -1034,7 +942,7 @@ func ruleNetworks(raw string) []string {
 func hasProcessMatcher(r model.RoutingRule) bool {
 	return len(SplitTokens(r.ProcessNames)) > 0 ||
 		len(SplitTokens(r.ProcessPaths)) > 0 ||
-		len(SplitTokens(r.ProcessPathRegexes)) > 0
+		len(matcherRegexes(r.ProcessPathRegexes)) > 0
 }
 
 // isAndroidOnlyPackageRule reports whether a synced rule constrains Android packages without
@@ -1042,20 +950,6 @@ func hasProcessMatcher(r model.RoutingRule) bool {
 // other fields alone would silently broaden the rule.
 func isAndroidOnlyPackageRule(r model.RoutingRule) bool {
 	return len(SplitTokens(r.Packages)) > 0 && !hasProcessMatcher(r)
-}
-
-func parsedPortSet(raw string) map[int]struct{} {
-	tokens := SplitTokens(raw)
-	if len(tokens) == 0 {
-		return nil
-	}
-	out := make(map[int]struct{}, len(tokens))
-	for _, p := range tokens {
-		if n, err := strconv.Atoi(p); err == nil && n > 0 && n <= 65535 {
-			out[n] = struct{}{}
-		}
-	}
-	return out
 }
 
 func tokenSetLower(raw string) map[string]struct{} {
@@ -1091,13 +985,13 @@ func rulesCanOverlap(a, b model.RoutingRule) bool {
 	if (netA == "tcp" || netA == "udp") && (netB == "tcp" || netB == "udp") && netA != netB {
 		return false
 	}
-	portsA := parsedPortSet(a.Ports)
-	portsB := parsedPortSet(b.Ports)
-	if len(portsA) > 0 && len(portsB) > 0 && !setsIntersect(portsA, portsB) {
+	portsA, _ := rulematch.ParsePorts(a.Ports)
+	portsB, _ := rulematch.ParsePorts(b.Ports)
+	if len(portsA) > 0 && len(portsB) > 0 && !portsA.Overlaps(portsB) {
 		return false
 	}
-	if len(SplitTokens(a.ProcessPaths)) == 0 && len(SplitTokens(a.ProcessPathRegexes)) == 0 &&
-		len(SplitTokens(b.ProcessPaths)) == 0 && len(SplitTokens(b.ProcessPathRegexes)) == 0 {
+	if len(SplitTokens(a.ProcessPaths)) == 0 && len(matcherRegexes(a.ProcessPathRegexes)) == 0 &&
+		len(SplitTokens(b.ProcessPaths)) == 0 && len(matcherRegexes(b.ProcessPathRegexes)) == 0 {
 		procA := tokenSetLower(a.ProcessNames)
 		procB := tokenSetLower(b.ProcessNames)
 		if len(procA) > 0 && len(procB) > 0 && !setsIntersect(procA, procB) {
@@ -1132,7 +1026,7 @@ func validateRuleSetDependencies(
 		// The editor can add a rule set to an imported negated rule. Negating
 		// two separate address branches would invert their union incorrectly.
 		if r.Invert && (len(SplitTokens(r.Domains)) > 0 || len(SplitTokens(r.DomainSuffixes)) > 0 ||
-			len(SplitTokens(r.DomainKeywords)) > 0 || len(SplitTokens(r.IpCidrs)) > 0) {
+			len(SplitTokens(r.DomainKeywords)) > 0 || len(matcherRegexes(r.DomainRegexes)) > 0 || len(SplitTokens(r.IpCidrs)) > 0) {
 			return nil, fmt.Errorf("inverted rule %q cannot combine rule sets and address matchers", r.Name)
 		}
 		var missing []string
@@ -1190,6 +1084,19 @@ func validateRuleSetDependencies(
 	return warnings, nil
 }
 
+// Commas in quantifiers and character classes are part of the expression.
+// Keep the persisted text field compatible with existing desktop editors.
+func matcherRegexes(raw string) []string {
+	lines := strings.FieldsFunc(raw, func(r rune) bool { return r == '\r' || r == '\n' })
+	out := lines[:0]
+	for _, line := range lines {
+		if expr := strings.TrimSpace(line); expr != "" {
+			out = append(out, expr)
+		}
+	}
+	return out
+}
+
 func SplitTokens(raw string) []string {
 	if strings.TrimSpace(raw) == "" {
 		return nil
@@ -1204,15 +1111,6 @@ func SplitTokens(raw string) []string {
 		}
 	}
 	return out
-}
-
-func containsToken(tokens []string, target string) bool {
-	for _, t := range tokens {
-		if t == target {
-			return true
-		}
-	}
-	return false
 }
 
 func domainStrategyValue(opt string) string {

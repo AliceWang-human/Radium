@@ -1,5 +1,7 @@
 # Radium v1.0 功能复核与本地修订
 
+> 本文记录历史功能复核与当时的测试结果，保留原版本语境。当前 Radium v1.0.6 使用 React、WebKit、Rust/Tauri 和 Go 网络核心。请从[构建与更新](../rust-desktop/UPDATES.md)或[维护说明](../docs/maintenance.md)进入。
+
 复核日期为 2026 年 12 月 26 日。以 [Radium v1.0.2](https://github.com/AliceWang-human/Radium/releases/tag/v1.0.2)（`c1eb8bd`）为 1.0 系列基准，同时核对当前工作区的 v1.1.0 原生测试版。两版共用 Go 核心。本文记录复核时的开发状态。1.0 系列的修订已纳入 [v1.0.3](releases/v1.0.3.md)，以下对原生测试版的记录仅供对照。
 
 ## 先看 HacBox

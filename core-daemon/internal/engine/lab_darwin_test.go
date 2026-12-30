@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -101,5 +103,66 @@ func TestMacLabProbeRequiresMatchingListener(t *testing.T) {
 		if err := e.CheckMixedProxy(`{"inbounds":[`+test.body+`]}`, 17890); (err == nil) != test.ok {
 			t.Fatalf("listener %s returned %v", test.body, err)
 		}
+	}
+}
+
+func TestMacControllerConflictBeforeStart(t *testing.T) {
+	e := New(t.TempDir(), t.TempDir())
+	const config = `{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":17891}]}`
+	external := controller.Settings{Enabled: true, Host: "127.0.0.1", Port: 17891, Secret: "fixture-secret-for-loopback-only"}
+	err := e.CheckConfigWithController(config, external)
+	if err == nil || !strings.Contains(err.Error(), "controller_port_busy") {
+		t.Fatalf("preflight: %v", err)
+	}
+	before := e.gen
+	if start := e.StartWithController(config, external); start == nil || start.Error() != err.Error() || e.gen != before {
+		t.Fatalf("start: %v", start)
+	}
+}
+
+func TestMacResourcesCheckedBeforeConstruction(t *testing.T) {
+	root := t.TempDir()
+	e := New(filepath.Join(root, "runtime"), t.TempDir())
+	ctx := e.newBaseContext()
+	for _, cfg := range []string{
+		`{"experimental":{"cache_file":{"enabled":true,"path":"/nonexistent/foreign.db"}}}`,
+		`{"experimental":{"debug":{"listen":"127.0.0.1:3004"}}}`,
+		`{"dns":{"servers":[{"type":"hosts","path":"/nonexistent/hosts"}]}}`,
+		`{"route":{"rule_set":[{"tag":"r","type":"local","format":"source","path":"../r.json"}]}}`,
+		`{"outbounds":[{"type":"trojan","server":"unit.example","server_port":443,"password":"example","tls":{"enabled":true,"certificate_path":"/nonexistent/cert"}}]}`,
+		`{"services":[{"type":"api","listen":"127.0.0.1","listen_port":12345,"dashboard":{"enabled":true,"path":"/nonexistent/ui"}}]}`,
+		`{"experimental":{"clash_api":{"external_ui":"external"}}}`,
+	} {
+		_, probe := parseSingBoxOptions(ctx, cfg)
+		for _, err := range []error{probe, e.CheckConfig(cfg), e.Start(cfg)} {
+			if !errors.Is(err, model.ErrMacLocalResource) || strings.Contains(err.Error(), "nonexistent") {
+				t.Fatalf("unmanaged file or listener, got %v", err)
+			}
+		}
+	}
+	dir := filepath.Join(root, "rulesets")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "r.json")
+	if err := os.WriteFile(path, []byte(`{"version":2,"rules":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := fmt.Sprintf(`{"route":{"rule_set":[{"tag":"r","type":"local","format":"source","path":%q}]},"experimental":{"cache_file":{"enabled":true},"clash_api":{"default_mode":"rule","external_controller":"127.0.0.1:9988"}}}`, path)
+	opts, err := parseSingBoxOptions(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if api := opts.Experimental.ClashAPI; len(api.AccessControlAllowOrigin) != 1 || api.AccessControlAllowOrigin[0] != "http://127.0.0.1:9988" || api.DefaultMode != "rule" {
+		t.Fatal("wrong controller origin or routing mode lost")
+	}
+	if err := os.Rename(path, path+".real"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path+".real", path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseSingBoxOptions(ctx, cfg); !errors.Is(err, model.ErrMacLocalResource) {
+		t.Fatalf("symlink accepted: %v", err)
 	}
 }

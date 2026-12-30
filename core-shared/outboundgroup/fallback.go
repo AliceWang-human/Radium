@@ -93,14 +93,13 @@ type Fallback struct {
 	interval                     time.Duration
 	idleTimeout                  time.Duration
 	history                      *urltest.HistoryStorage
-	checking                     atomic.Bool
+	probes                       probeQueue
 	selectedTCP                  common.TypedValue[adapter.Outbound]
 	selectedUDP                  common.TypedValue[adapter.Outbound]
 	interruptGroup               *interrupt.Group
 	interruptExternalConnections bool
 	access                       sync.Mutex
 	updateAccess                 sync.Mutex
-	checkAccess                  sync.Mutex
 	ticker                       *time.Ticker
 	closeCh                      chan struct{}
 	started                      atomic.Bool
@@ -193,6 +192,7 @@ func (f *Fallback) Close() error {
 		}
 		f.pauseCallback = nil
 	}
+	f.probes.stop()
 	close(f.closeCh)
 	return nil
 }
@@ -294,16 +294,23 @@ func (f *Fallback) checkOutbounds(ctx context.Context, force bool) {
 }
 
 func (f *Fallback) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
-	if f.checking.Swap(true) {
-		return map[string]uint16{}, nil
+	run := f.probes.begin(ctx, false)
+	if run == nil {
+		return map[string]uint16{}, ctx.Err()
 	}
-	defer f.checking.Store(false)
+	return f.runProbe(run, force)
+}
+
+func (f *Fallback) runProbe(ctx context.Context, force bool) (map[string]uint16, error) {
 	result := group.URLTestOutbounds(ctx, f.outbound, f.history, f.logger, f.outbounds, f.link, f.interval, force)
-	f.performUpdateCheck()
-	if f.history != nil {
-		f.history.NotifyUpdated()
+	if ctx.Err() == nil {
+		f.PerformUpdateCheck()
 	}
-	return result, nil
+	err := ctx.Err()
+	if next := f.probes.finish(); next != nil {
+		go f.runProbe(next, true)
+	}
+	return result, err
 }
 
 func (f *Fallback) All() []string {
@@ -356,14 +363,9 @@ func (f *Fallback) InterfaceUpdated(ctx context.Context) {
 	if f.pause != nil && (f.pause.IsDevicePaused() || f.pause.IsNetworkPaused()) {
 		return
 	}
-	go func() {
-		f.checkAccess.Lock()
-		defer f.checkAccess.Unlock()
-		if ctx.Err() != nil {
-			return
-		}
-		f.checkOutbounds(ctx, true)
-	}()
+	if run := f.probes.begin(ctx, true); run != nil {
+		go f.runProbe(run, true)
+	}
 }
 
 func (f *Fallback) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {

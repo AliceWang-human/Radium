@@ -85,6 +85,21 @@ export const ProfilesPage: React.FC = () => {
   const [savingGroup, setSavingGroup] = useState(false)
   const [editIntervalDraft, setEditIntervalDraft] = useState('24')
   const [editCustomUa, setEditCustomUa] = useState(false)
+  const [addProxyOnly, setAddProxyOnly] = useState(false)
+  const proxyOnlyRow = (checked: boolean, onChange: (enabled: boolean) => void) => (
+    <div className="flex items-center justify-between gap-3">
+      <div className="min-w-0">
+        <div className="text-[13px] font-medium">{t('仅经代理更新', '僅經代理更新', 'Update via proxy only')}</div>
+        <div className="text-[11.5px]" style={{ color: 'var(--hb-text-muted)' }}>
+          {checked ? t('主订阅和子来源均使用当前代理节点，无法连接时停止更新。',
+            '主訂閱和子來源均使用目前代理節點，無法連線時停止更新。',
+            'Use the current proxy for this feed and its providers. Stop if unavailable.')
+            : t('代理不可用时，主订阅可能通过直连更新。', '代理不可用時，主訂閱可能透過直連更新。', 'The main feed may retry directly if the proxy is unavailable.')}
+        </div>
+      </div>
+      <PrismSwitch checked={checked} onChange={onChange} />
+    </div>
+  )
   const [addAutoUpdate, setAddAutoUpdate] = useState(true)
   const [addIntervalDraft, setAddIntervalDraft] = useState('24')
   const [importMode, setImportMode] = useState<'NODES_ONLY' | 'FULL_CONFIG'>('NODES_ONLY')
@@ -160,6 +175,7 @@ export const ProfilesPage: React.FC = () => {
     setGroupName('')
     setImportMode('NODES_ONLY')
     setAddAutoUpdate(true)
+    setAddProxyOnly(false)
     setAddIntervalDraft('24')
     setShowAdd(true)
   }
@@ -173,6 +189,7 @@ export const ProfilesPage: React.FC = () => {
         const effectiveMode = policyGroupsEnabled ? importMode : 'NODES_ONLY'
         const n = await addSubscription(subUrl.trim(), groupName.trim(), effectiveMode, {
           confirmed,
+          proxyOnly: addProxyOnly,
           autoUpdate: addAutoUpdate,
           autoUpdateIntervalHr: clampIntervalHr(addIntervalDraft, 24)
         })
@@ -233,7 +250,8 @@ export const ProfilesPage: React.FC = () => {
   const handleRefresh = async (groupId: number, confirmed?: SubscriptionReview) => {
     setRefreshingIds((m) => ({ ...m, [groupId]: true }))
     try {
-      const n = await refreshSubscription(groupId, confirmed)
+      let impact = ''
+      const n = await refreshSubscription(groupId, confirmed, code => { impact = code })
       if (typeof n !== 'number') {
         setReport((current) => current && updateRefreshRows(current, [{
           groupId, status: 'failed', reasonCode: n.blocked ? 'blocked' : 'confirmation', warnings: n.warnings
@@ -241,7 +259,18 @@ export const ProfilesPage: React.FC = () => {
         return setReviews((pending) => [...pending, { ...n, groupId }])
       }
       setReport((current) => current && updateRefreshRows(current, [{ groupId, status: 'success', count: n }]))
-      toast(strings.subUpdatedMsg(n), 'success')
+      const detail: Record<string, string> = {
+        metadata: t('仅更新订阅信息', '僅更新訂閱資訊', 'Metadata only'),
+        unchanged: t('当前路由和节点未变，连接已保留', '目前路由和節點未變，已保留連線', 'Active configuration unchanged. Connections kept.'),
+        inactive: t('核心未运行，无需重载', '核心未執行，無須重新載入', 'Core stopped. No reload needed.'),
+        node: t('当前节点已变更，已重载', '目前節點已變更，已重新載入', 'Reloaded the active node'),
+        selection: t('出站选择已变更，已重载', '出站選擇已變更，已重新載入', 'Reloaded outbound selection'),
+        runtime: t('生效配置已变更，已重载', '生效設定已變更，已重新載入', 'Reloaded the active configuration'),
+        services: t('已重载网络服务', '已重新載入網路服務', 'Reloaded network services'),
+        controller: t('已重载控制器映射', '已重新載入控制器對應', 'Reloaded controller mapping'),
+        bypass: t('已重载代理绕过规则', '已重新載入代理略過規則', 'Reloaded proxy exclusions')
+      }
+      toast([strings.subUpdatedMsg(n), detail[impact]].filter(Boolean).join(' · '), 'success')
     } catch (err) {
       const busy = /subscription_busy|subscription is already refreshing/.test(String(err))
       setReport((current) => current && updateRefreshRows(current, [{
@@ -523,7 +552,7 @@ export const ProfilesPage: React.FC = () => {
                                 label: strings.copySubLink,
                                 glyph: 'Copy' as const,
                                 onClick: async () => {
-                                  await window.hacbox.writeClipboard(g.subscriptionUrl || '')
+                                  await window.hacbox.writeClipboard(g.subscriptionUrl || '', true)
                                   toast(strings.copied, 'success')
                                 }
                               }
@@ -670,6 +699,7 @@ export const ProfilesPage: React.FC = () => {
                 className="rounded-[14px] p-3 space-y-2.5"
                 style={{ backgroundColor: 'var(--hb-surface-subtle, rgba(128,128,128,0.08))' }}
               >
+                {proxyOnlyRow(addProxyOnly, setAddProxyOnly)}
                 <div className="flex items-center justify-between">
                   <span className="text-[13px] font-medium">{strings.autoUpdateLabel}</span>
                   <PrismSwitch checked={addAutoUpdate} onChange={setAddAutoUpdate} />
@@ -927,6 +957,7 @@ export const ProfilesPage: React.FC = () => {
 
                   <PrismHairlineDivider startIndent={14} endIndent={14} />
                   <div className="px-3.5 py-2.5 space-y-2.5">
+                    {proxyOnlyRow(!!editingGroup.proxyOnly, proxyOnly => setEditingGroup({ ...editingGroup, proxyOnly }))}
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0">
                         <div className="text-[13.5px] font-medium">{strings.autoUpdateLabel}</div>

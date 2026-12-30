@@ -12,6 +12,7 @@ import (
 	"github.com/hacrubin/hacbox/core-daemon/internal/model"
 	"github.com/hacrubin/hacbox/core-daemon/internal/parser"
 	"github.com/hacrubin/hacbox/core-daemon/internal/store"
+	"github.com/hacrubin/hacbox/core-shared/override"
 	"github.com/hacrubin/hacbox/core-shared/subscription"
 )
 
@@ -160,7 +161,7 @@ func (s *Server) applyFullSubscriptionWithPublisher(
 			bundle.PolicyGroups, bundle.Rules, bundle.Hosts, bundle.FinalOutbound = nil, nil, nil, ""
 			bundle.Warnings = nil
 		} else if bundle.BlocksFullImport {
-			return 0, 0, 0, bundle.Warnings, true, &subscriptionReview{blocked: true, warnings: bundle.Warnings}
+			return 0, 0, 0, bundle.Warnings, true, &subscriptionReview{blocked: true, warnings: bundle.Warnings, firstBlock: bundle.FirstBlockingWarning}
 		}
 	}
 	// A fallback User-Agent may return a plain link list instead of the full
@@ -181,7 +182,15 @@ func (s *Server) applyFullSubscriptionWithPublisher(
 		return 0, 0, 0, bundle.Warnings, true, err
 	}
 	if len(bundle.ProxyProviders) > 0 {
-		subscription.FetchAndMergeProxyProviders(ctx, bundle, proxyPort, grp.UserAgent)
+		route := subscription.Route{ProxyPort: proxyPort}
+		if grp.ProxyOnly {
+			route, err = s.subscriptionRoute(true)
+			if err != nil {
+				return 0, 0, 0, nil, true, err
+			}
+		}
+		route.FetchProviders(ctx, bundle, grp.UserAgent, grp.SubscriptionUrl)
+		s.logSubscriptionRoute("providers", route, len(bundle.ProviderFetchFailures) == 0)
 	}
 	if verifyBeforeWrite != nil {
 		if err := verifyBeforeWrite(); err != nil {
@@ -196,7 +205,7 @@ func (s *Server) applyFullSubscriptionWithPublisher(
 	if !nodesOnly {
 		bundle.CheckClashTargets()
 		if bundle.BlocksFullImport {
-			return 0, 0, 0, bundle.Warnings, true, &subscriptionReview{blocked: true, warnings: bundle.Warnings}
+			return 0, 0, 0, bundle.Warnings, true, &subscriptionReview{blocked: true, warnings: bundle.Warnings, firstBlock: bundle.FirstBlockingWarning}
 		}
 	}
 	existingProfiles := s.groupProfiles(grp.ID)
@@ -231,7 +240,7 @@ func (s *Server) applyFullSubscriptionWithPublisher(
 	if len(bundle.Proxies) == 0 && len(bundle.PolicyGroups) == 0 {
 		return 0, 0, 0, bundle.Warnings, false, nil
 	}
-	if err := subscription.ValidateBundleDependencies(bundle); err != nil {
+	if err := subscription.ValidateBundleDependenciesContext(ctx, bundle); err != nil {
 		return 0, 0, 0, bundle.Warnings, true, err
 	}
 
@@ -240,6 +249,9 @@ func (s *Server) applyFullSubscriptionWithPublisher(
 	}
 	approval := ""
 	if !nodesOnly {
+		if len(bundle.Hosts) > 0 && marshalHostsJSON(bundle.Hosts) != strings.TrimSpace(grp.HostsJson) {
+			bundle.Warnings = append(bundle.Warnings, fmt.Sprintf("静态 DNS 映射发生变化，涉及 %d 个域名。确认后将使用订阅指定的地址。", len(bundle.Hosts)))
+		}
 		approval, err = s.reviewSubscription(grp, rawBody, bundle, confirmed)
 		if err != nil {
 			return 0, 0, 0, bundle.Warnings, true, err
@@ -849,6 +861,7 @@ func buildImportedRules(
 			Domains:            r.Domains,
 			DomainSuffixes:     r.DomainSuffixes,
 			DomainKeywords:     r.DomainKeywords,
+			DomainRegexes:      r.DomainRegexes,
 			IpCidrs:            r.IpCidrs,
 			Ports:              r.Ports,
 			ProcessNames:       processNames,
@@ -912,6 +925,13 @@ func (s *Server) buildRuntimeFromStore(
 		if r.Enabled {
 			reqTags = append(reqTags, config.SplitTokens(r.RuleSets)...)
 		}
+	}
+	if policyMode && strings.EqualFold(coreSettings.OutboundMode, "RULE") && overrideJson != "" {
+		var cfg override.Config
+		if err := json.Unmarshal([]byte(overrideJson), &cfg); err != nil {
+			return nil, fmt.Errorf("invalid override config JSON")
+		}
+		reqTags = append(reqTags, cfg.RuleSetTags()...)
 	}
 	rsPaths := s.rules.ResolvePaths(reqTags)
 

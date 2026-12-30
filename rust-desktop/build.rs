@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-changed=src/native_text.h");
     println!("cargo:rerun-if-changed=src/share.m");
     println!("cargo:rerun-if-changed=src/macos.m");
     println!("cargo:rerun-if-changed=tauri.network.conf.json");

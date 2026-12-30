@@ -19,8 +19,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/hacrubin/hacbox/core-daemon/internal/userfile"
 )
 
 // Preserve absent keys separately from explicit zeroes. Usernames, passwords
@@ -188,7 +186,31 @@ func (m *macOwner) save(j *proxyJournal) error {
 	if len(raw) > maxMacJournal {
 		return errors.New("Mac proxy recovery record too large")
 	}
-	return userfile.ReplaceSynced(m.journalPath(), raw)
+	// This is the writer's recovery record, not a desktop data file. The
+	// setuid helper has a non-root real UID. Transferring the temporary
+	// inode to that UID makes the next helper reject its own journal.
+	// Check the exact descriptor against the reader's policy before
+	// publishing it. Never adopt or change the owner of an existing file.
+	f, err := os.CreateTemp(m.dir, "."+macJournalName+"-*")
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(raw); err == nil {
+		err = checkRecordFile(f)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), m.journalPath())
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
 }
 
 func (m *macOwner) recordRestore(prefs macPreferences, j *proxyJournal, from, to map[string]macService) error {
@@ -716,6 +738,10 @@ func (m *macOwner) readJournal() (*proxyJournal, error) {
 	if err := checkRecordFile(f); err != nil {
 		return nil, err
 	}
+	return decodeJournal(f)
+}
+
+func decodeJournal(f io.Reader) (*proxyJournal, error) {
 	raw, err := io.ReadAll(io.LimitReader(f, maxMacJournal+1))
 	if err != nil {
 		return nil, err

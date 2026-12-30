@@ -32,6 +32,8 @@ func TestDeviceConfigRejectsInjectedOptions(t *testing.T) {
 		{"jmax": "9999999"},
 		{"s4": "-1"},
 		{"Jc": "4", "jc": "5"},
+		{"h1": "10-9"}, {"h2": "abc"}, {"h3": "16-20", "h4": "20-25"}, {"h1": "2"},
+		{"i1": "<r -1>"}, {"i2": "<b 1>"}, {"i3": "<t"}, {"i4": "<r 8000><rd 300>"}, {"i5": "<unknown>"},
 	} {
 		opts.Amnezia = fields
 		if _, err := deviceConfig(opts, peer); err == nil {

@@ -218,7 +218,14 @@ func (e *Engine) SwitchMacMode(oldMode, nextMode, oldConfig, nextConfig string, 
 		m.hashes[nextMode] != sha256.Sum256([]byte(nextConfig)) {
 		return false
 	}
+	if e.ctx == nil {
+		return false
+	}
+	dns := service.FromContext[adapter.DNSRouter](e.ctx)
+	if dns == nil {
+		return false
+	}
 	m.current.Store(nextMode)
-	service.FromContext[adapter.DNSRouter](e.ctx).ClearCache()
+	dns.ClearCache()
 	return true
 }

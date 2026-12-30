@@ -164,7 +164,7 @@ func (s *Server) checkLocalToolPort(expected, current int, running func() bool, 
 	if expected != current || current != st.MixedPort || current < 1024 || current > 65535 ||
 		controllerUsesPort(st, current) || s.state != model.StateRunning || !running() ||
 		s.engine.CheckMixedProxy(s.activeConfigJSON, current) != nil || !greet(current) || !running() {
-		return errors.New("local_port_not_ready: confirm the active local port again")
+		return errLocalPortNotReady
 	}
 	return nil
 }

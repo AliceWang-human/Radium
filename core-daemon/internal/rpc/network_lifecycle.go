@@ -124,6 +124,8 @@ func (s *Server) publishEngineStoppedLocked(err error, done <-chan struct{}) {
 	s.activeProfiles = controller.RuntimeProfiles{}
 	s.activeController = controller.Settings{}
 	s.activeNativeDashReady = false
+	s.dashboardHandoff.Close()
+	s.dashboardHandoff = nil
 	s.activeWinBridge = false
 	if runtime.GOOS != "windows" || !s.wantRunningAfterRecovery {
 		s.activeSysProxy = false

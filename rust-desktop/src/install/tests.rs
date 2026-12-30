@@ -41,3 +41,22 @@ fn ordinary_boot_never_acks_or_targets_other_apps() {
     assert!(ready().is_ok());
     assert_eq!(result(), None);
 }
+
+#[test]
+fn transient_volume_busy_is_retried_and_timeout_keeps_the_download() {
+    let mut attempts = 0;
+    detach_image(|| {
+        attempts += 1;
+        if attempts == 1 {
+            Err(io::ErrorKind::ResourceBusy.into())
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap();
+    assert_eq!(attempts, 2);
+    assert_eq!(
+        detach_image(|| Err(io::ErrorKind::TimedOut.into())),
+        Err(MOUNT_BUSY)
+    );
+}

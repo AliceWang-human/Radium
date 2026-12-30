@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { macText } from '@/utils/macAccess'
 import { isMacDesktop, isMacLab } from '@/utils/identity'
 import { resolveStrings } from '@/i18n/strings'
 import { HacIcon } from '@/prism/HacIcon'
@@ -77,7 +78,10 @@ export const TailscalePage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
   const [tab, setTab] = useState<'status' | 'settings'>('status')
   const [hostname, setHostname] = useState(tsCfg.hostname || '')
   const [controlUrl, setControlUrl] = useState(tsCfg.controlUrl || '')
-  const [authKey, setAuthKey] = useState(tsCfg.authKey || '')
+  const t = macText(settings?.language)
+  const savedKey = useAppStore(s => s.tailscaleAuthKeySet)
+  const [clearKey, setClearKey] = useState(false)
+  const [authKey, setAuthKey] = useState(isMacDesktop ? '' : tsCfg.authKey || '')
   const [showAuthKey, setShowAuthKey] = useState(false)
   const [ephemeral, setEphemeral] = useState(Boolean(tsCfg.ephemeral))
   const [acceptRoutes, setAcceptRoutes] = useState(Boolean(tsCfg.acceptRoutes))
@@ -119,7 +123,9 @@ export const TailscalePage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
     lastSyncedSigRef.current = nextSig
     setHostname(tsCfg.hostname || '')
     setControlUrl(tsCfg.controlUrl || '')
-    setAuthKey(tsCfg.authKey || '')
+    setAuthKey(isMacDesktop ? '' : tsCfg.authKey || '')
+    setShowAuthKey(false)
+    setClearKey(false)
     setEphemeral(Boolean(tsCfg.ephemeral))
     setAcceptRoutes(Boolean(tsCfg.acceptRoutes))
     setExitNodeAllowLanAccess(Boolean(tsCfg.exitNodeAllowLanAccess))
@@ -134,20 +140,25 @@ export const TailscalePage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
     tsCfg.detourMode
   ])
 
+  const resetKeyDraft = () => {
+    if (isMacDesktop) setAuthKey('')
+    setShowAuthKey(false)
+    setClearKey(false)
+  }
   const controlUrlValid = validateControlUrl(controlUrl)
   const settingsDirty =
     hostname.trim() !== (tsCfg.hostname || '').trim() ||
     controlUrl.trim() !== (tsCfg.controlUrl || '').trim() ||
-    authKey.trim() !== (tsCfg.authKey || '').trim() ||
+    clearKey || authKey.trim() !== (tsCfg.authKey || '').trim() ||
     ephemeral !== Boolean(tsCfg.ephemeral) ||
     acceptRoutes !== Boolean(tsCfg.acceptRoutes) ||
     exitNodeAllowLanAccess !== Boolean(tsCfg.exitNodeAllowLanAccess) ||
     detourMode !== ((tsCfg.detourMode || '').toUpperCase() === 'PROXY' ? 'PROXY' : 'DIRECT')
 
-  const copyValue = async (val: string) => {
+  const copyValue = async (val: string, sensitive = false) => {
     if (!val) return
     try {
-      await window.hacbox.writeClipboard(val)
+      await window.hacbox.writeClipboard(val, sensitive)
       toast(strings.copied, 'success')
     } catch (err) {
       toast((err as Error).message, 'error')
@@ -182,7 +193,11 @@ export const TailscalePage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
     const changedFields: string[] = []
     if (nextHostname !== (tsCfg.hostname || '').trim()) changedFields.push('hostname')
     if (nextControlUrl !== (tsCfg.controlUrl || '').trim()) changedFields.push('controlUrl')
-    if (nextAuthKey !== (tsCfg.authKey || '').trim()) changedFields.push('authKey')
+    if (clearKey || nextAuthKey !== (tsCfg.authKey || '').trim()) changedFields.push('authKey')
+    if (savedKey && changedFields.includes('controlUrl') && !changedFields.includes('authKey')) {
+      toast(t('更换控制服务器前，请重新输入或清除密钥。', '更換控制伺服器前，請重新輸入或清除金鑰。', 'Re-enter or clear the saved key before changing servers.'), 'error')
+      return
+    }
     if (ephemeral !== Boolean(tsCfg.ephemeral)) changedFields.push('ephemeral')
     if (acceptRoutes !== Boolean(tsCfg.acceptRoutes)) changedFields.push('acceptRoutes')
     if (exitNodeAllowLanAccess !== Boolean(tsCfg.exitNodeAllowLanAccess)) {
@@ -206,7 +221,8 @@ export const TailscalePage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
       }
       const res = await updateSettings({ tailscale: nextCfg }, Boolean(tsCfg.enabled), changedFields)
       if (res.ok) {
-        lastSyncedSigRef.current = buildTailscaleSig(nextCfg)
+        lastSyncedSigRef.current = buildTailscaleSig(isMacDesktop ? { ...nextCfg, authKey: '' } : nextCfg)
+        resetKeyDraft()
         toast(strings.tailscaleSettingsSaved, 'success')
       }
     } catch (err) {
@@ -375,7 +391,7 @@ export const TailscalePage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
             { value: 'status', label: strings.tailscaleTabStatus },
             { value: 'settings', label: strings.tailscaleTabSettings }
           ]}
-          onChange={(v) => setTab(v as 'status' | 'settings')}
+          onChange={(v) => { if (v === 'status') resetKeyDraft(); setTab(v as 'status' | 'settings') }}
         />
       }
     >
@@ -466,7 +482,7 @@ export const TailscalePage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
                       <PrismPillButton
                         variant="secondary"
                         glyph="Copy"
-                        onClick={() => void copyValue(tsStatus.authUrl!)}
+                        onClick={() => void copyValue(tsStatus.authUrl!, true)}
                       >
                         {strings.tailscaleCopyLoginLink}
                       </PrismPillButton>
@@ -726,7 +742,8 @@ export const TailscalePage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
                   <PrismTextField
                     label={strings.tailscaleAuthKeyLabel}
                     value={authKey}
-                    onChange={setAuthKey}
+                    onChange={(v) => { setClearKey(false); setAuthKey(v) }}
+                    placeholder={savedKey && !clearKey ? t('已保存，留空保持不变', '已儲存，留空保持不變', 'Saved. Leave blank to keep.') : undefined}
                     type={showAuthKey ? 'text' : 'password'}
                     mono
                     trailing={
@@ -741,6 +758,12 @@ export const TailscalePage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
                   />
                   <p className="text-[11.5px] pl-1 mt-1" style={{ color: 'var(--hb-text-muted)' }}>
                     {strings.tailscaleAuthKeyHint}
+                    {savedKey && (
+                      <button type="button" className="ml-2" style={{ color: 'var(--hb-accent)' }}
+                        onClick={() => { setAuthKey(''); setShowAuthKey(false); setClearKey(v => !v) }}>
+                        {clearKey ? t('撤销清除', '復原清除', 'Undo removal') : t('保存时清除密钥', '儲存時清除金鑰', 'Remove key on save')}
+                      </button>
+                    )}
                   </p>
                 </div>
               </PrismGroupedCard>

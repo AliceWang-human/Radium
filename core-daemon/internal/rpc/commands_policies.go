@@ -183,7 +183,7 @@ func (s *Server) policiesCommands(probeCtx context.Context, method string, rawPa
 				return
 			}
 			if pid, ok := topology.ParseProfileIDFromTag(tag); ok {
-				if s.publishMeasurement(leaves[pid], ms, run, p.ProbeID, "", st) {
+				if s.publishMeasurement(leaves[pid], ms, run, p.ProbeID, "", st, model.ProbeTiming{}) {
 					atomic.StoreInt32(&dirty, 1)
 				}
 			}

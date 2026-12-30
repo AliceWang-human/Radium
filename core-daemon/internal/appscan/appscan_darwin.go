@@ -3,7 +3,9 @@
 package appscan
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/hacrubin/hacbox/core-daemon/internal/model"
@@ -23,7 +26,7 @@ func ScanInstalledAppPaths(dataDir string) ([]model.InstalledAppInfo, error) {
 
 func ScanInstalledApps(dataDir string) ([]model.InstalledAppInfo, error) {
 	iconDir := filepath.Join(dataDir, "app-icons")
-	_ = os.MkdirAll(iconDir, 0o755)
+	_ = os.MkdirAll(iconDir, 0o700)
 
 	home, _ := os.UserHomeDir()
 	roots := []string{"/Applications", "/System/Applications"}
@@ -40,7 +43,7 @@ func ScanInstalledApps(dataDir string) ([]model.InstalledAppInfo, error) {
 			continue
 		}
 		for _, ent := range entries {
-			if !strings.HasSuffix(ent.Name(), ".app") {
+			if !ent.IsDir() || !strings.HasSuffix(ent.Name(), ".app") {
 				continue
 			}
 			bundlePath := filepath.Join(root, ent.Name())
@@ -62,22 +65,52 @@ func ScanInstalledApps(dataDir string) ([]model.InstalledAppInfo, error) {
 	return apps, nil
 }
 
-func readMacBundleInfo(bundlePath, iconDir string) *model.InstalledAppInfo {
-	plistPath := filepath.Join(bundlePath, "Contents", "Info.plist")
-	out, err := exec.Command("/usr/bin/plutil", "-convert", "json", "-o", "-", plistPath).Output()
-	if err != nil {
-		name := strings.TrimSuffix(filepath.Base(bundlePath), ".app")
-		return &model.InstalledAppInfo{
-			ID:         bundlePath,
-			Name:       name,
-			ExecPath:   filepath.Join(bundlePath, "Contents", "MacOS", name),
-			InstallDir: bundlePath,
-			Platform:   "darwin",
-		}
-	}
-	var m map[string]any
-	if json.Unmarshal(out, &m) != nil {
+func bundleFile(root *os.Root, name string, limit int64) *os.File {
+	st, err := root.Lstat(name)
+	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > limit {
 		return nil
+	}
+	file, err := root.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil
+	}
+	if info, err := file.Stat(); err != nil || !os.SameFile(st, info) || info.Size() > limit {
+		file.Close()
+		return nil
+	}
+	return file
+}
+
+func macTool(ctx context.Context, tool string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, tool, args...)
+	if os.Getuid() != os.Geteuid() {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())}}
+	}
+	return cmd
+}
+
+func readMacBundleInfo(bundlePath, iconDir string) *model.InstalledAppInfo {
+	base := strings.TrimSuffix(filepath.Base(bundlePath), ".app")
+	fallback := &model.InstalledAppInfo{ID: bundlePath, Name: base, ExecPath: filepath.Join(bundlePath, "Contents", "MacOS", base), InstallDir: bundlePath, Platform: "darwin"}
+	root, err := os.OpenRoot(bundlePath)
+	if err != nil {
+		return fallback
+	}
+	defer root.Close()
+	const maxPlist = 1 << 20
+	plist := bundleFile(root, "Contents/Info.plist", maxPlist)
+	if plist == nil {
+		return fallback
+	}
+	defer plist.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := macTool(ctx, "/usr/bin/plutil", "-convert", "json", "-o", "-", "-")
+	cmd.Stdin = io.LimitReader(plist, maxPlist+1)
+	out, err := cmd.Output()
+	var m map[string]any
+	if err != nil || json.Unmarshal(out, &m) != nil {
+		return fallback
 	}
 	getStr := func(k string) string {
 		if s, ok := m[k].(string); ok {
@@ -94,30 +127,12 @@ func readMacBundleInfo(bundlePath, iconDir string) *model.InstalledAppInfo {
 	}
 	execName := getStr("CFBundleExecutable")
 	execPath := bundlePath
-	if execName != "" {
+	if filepath.IsLocal(execName) && filepath.Base(execName) == execName && execName != "." {
 		execPath = filepath.Join(bundlePath, "Contents", "MacOS", execName)
 	}
 	bundleID := getStr("CFBundleIdentifier")
 
-	iconData := ""
-	cacheFile := iconCachePath(iconDir, bundlePath)
-	iconFile := getStr("CFBundleIconFile")
-	if iconFile != "" {
-		if !strings.HasSuffix(strings.ToLower(iconFile), ".icns") {
-			iconFile += ".icns"
-		}
-		icnsPath := filepath.Join(bundlePath, "Contents", "Resources", iconFile)
-		if _, err := os.Stat(icnsPath); err == nil && isIconCacheStale(cacheFile, icnsPath) {
-			cmd := exec.Command("/usr/bin/sips", "-z", "64", "64", "-s", "format", "png", icnsPath, "--out", cacheFile)
-			if os.Getuid() != os.Geteuid() {
-				cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{
-					Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid()),
-				}}
-			}
-			_ = cmd.Run()
-		}
-	}
-	iconData = readCachedIconDataURI(cacheFile)
+	iconData := macBundleIcon(ctx, root, getStr("CFBundleIconFile"), iconCachePath(iconDir, bundlePath))
 
 	return &model.InstalledAppInfo{
 		ID:         bundlePath,
@@ -128,6 +143,77 @@ func readMacBundleInfo(bundlePath, iconDir string) *model.InstalledAppInfo {
 		IconData:   iconData,
 		Platform:   "darwin",
 	}
+}
+
+// sips expects a named file. Pass a bounded copy of the already-open
+// resource, never a path supplied by the bundle.
+func iconTemp(dir, ext string, src io.Reader) (string, error) {
+	f, err := os.CreateTemp(dir, ".app-icon-*."+ext)
+	if err != nil {
+		return "", err
+	}
+	if src != nil {
+		_, err = io.Copy(f, src)
+	}
+	if err == nil && os.Getuid() != os.Geteuid() {
+		err = f.Chown(os.Getuid(), -1)
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+func macBundleIcon(ctx context.Context, root *os.Root, name, cache string) string {
+	if !filepath.IsLocal(name) || filepath.Base(name) != name || name == "." {
+		return ""
+	}
+	if !strings.HasSuffix(strings.ToLower(name), ".icns") {
+		name += ".icns"
+	}
+	resources, err := root.OpenRoot("Contents/Resources")
+	if err != nil {
+		return ""
+	}
+	defer resources.Close()
+	icon := bundleFile(resources, name, 16<<20)
+	if icon == nil {
+		return ""
+	}
+	defer icon.Close()
+	src, err := icon.Stat()
+	if err != nil {
+		return ""
+	}
+	if dst, e := os.Lstat(cache); e == nil && dst.Mode().IsRegular() && !src.ModTime().After(dst.ModTime()) {
+		if data := readCachedIconDataURI(cache); data != "" {
+			return data
+		}
+	}
+	dir := filepath.Dir(cache)
+	input, err := iconTemp(dir, "icns", io.LimitReader(icon, 16<<20))
+	if err != nil {
+		return ""
+	}
+	defer os.Remove(input)
+	output, err := iconTemp(dir, "png", nil)
+	if err != nil {
+		return ""
+	}
+	defer os.Remove(output)
+	cmd := macTool(ctx, "/usr/bin/sips", "-z", "64", "64", "-s", "format", "png", input, "--out", output)
+	if cmd.Run() != nil {
+		return ""
+	}
+	data := readCachedIconDataURI(output)
+	if data != "" {
+		_ = os.Rename(output, cache)
+	}
+	return data
 }
 
 func ListRunningProcesses(dataDir string) ([]model.RunningProcessInfo, error) {

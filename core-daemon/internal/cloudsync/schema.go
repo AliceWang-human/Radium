@@ -76,6 +76,7 @@ type RuleSetChanges struct {
 
 // SyncPayload is the portable cross-platform configuration payload.
 type SyncPayload struct {
+	Content           Content                    `json:"content,omitempty"`
 	CustomRuleSets    []model.RuleSetEntry       `json:"customRuleSets"`
 	RuleSetScope      string                     `json:"ruleSetScope,omitempty"`
 	RuleFiles         map[string]RuleFile        `json:"ruleFiles,omitempty"`
@@ -112,6 +113,7 @@ type SharedSettings struct {
 	DirectDnsStrategy      string `json:"directDnsStrategy"`
 	ServerDomainStrategy   string `json:"serverDomainStrategy"`
 	EnableDnsRouting       bool   `json:"enableDnsRouting"`
+	SkipDirectDnsProbe     *bool  `json:"skipDirectDnsProbe,omitempty"`
 	EnableFakeDns          bool   `json:"enableFakeDns"`
 	UrlTestUrl             string `json:"urlTestUrl"`
 	UrlTestConcurrency     int    `json:"urlTestConcurrency"`
@@ -181,6 +183,7 @@ func EncodeEnvelope(payload SyncPayload, passphrase string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer clear(plain)
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
 		return nil, err
@@ -193,6 +196,7 @@ func EncodeEnvelope(payload SyncPayload, passphrase string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer clear(key)
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -319,6 +323,7 @@ func DecodeEnvelope(raw []byte, passphrase string) (*SyncPayload, error) {
 	if err != nil {
 		return nil, ErrDecryptFailed
 	}
+	defer clear(key)
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, ErrDecryptFailed

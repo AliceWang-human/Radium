@@ -17,7 +17,7 @@ export function ConfigDialog({close}: {close: () => void}) {
   </PrismDialog>
 }
 
-type Output = { lines:string[]; skipped:number }
+type Output = { lines:string[]; skipped:number; fields?:string[] }
 export function ShareDialog({target,close}:{target: ShareTarget; close:()=>void}) {
   const t = macText(useAppStore(s => s.settings?.language))
   const [source] = useState(() => {
@@ -66,9 +66,9 @@ export function ShareDialog({target,close}:{target: ShareTarget; close:()=>void}
   }
   const prepare = () => run(async()=>{
     if (!group) return
-    const result=await prepareShare(group,rows,scope,ids,{
+    const result: Output = await prepareShare(group,rows,scope,ids,{
       group: id => useAppStore.getState().exportGroupLinks(id),
-      one: async id => (await window.hacbox.rpc<{link:string}>('profile/exportLink',{profileId:id})).link,
+      one: id => window.hacbox.rpc<{link:string; fields?:string[]}>('profile/exportLink',{profileId:id,explain:true}),
       current
     })
     const state = await window.hacbox.rpc<Pick<import('@shared/types').StateSnapshot,'groups'|'profiles'>>('state/get')
@@ -76,7 +76,7 @@ export function ShareDialog({target,close}:{target: ShareTarget; close:()=>void}
       setError(changed)
       return
     }
-    if(!result.lines.length) setError(t('没有可无损导出的节点，请使用完整配置。','沒有可無損匯出的節點，請使用完整設定。','No portable nodes. Use full configuration.'))
+    if(!result.lines.length) setError(t('没有可无损导出的节点，请使用完整配置。','沒有可無損匯出的節點，請使用完整設定。','No portable nodes. Use full configuration.') + (result.fields?.length ? ' · ' + result.fields.join(', ') : ''))
     else setOutput(result)
   })
   const lines=output?.lines ?? []
@@ -93,8 +93,8 @@ export function ShareDialog({target,close}:{target: ShareTarget; close:()=>void}
       setMessage(t('已保存','已儲存','Saved'))
   })
   const copy=()=>run(async()=>{
-    await window.hacbox.writeClipboard(text)
-    setMessage(t('已复制','已複製','Copied'))
+    await window.hacbox.writeClipboard(text, true)
+    setMessage(t('已复制，60 秒后尝试清除。剪贴板管理器可能保留副本。','已複製，60 秒後嘗試清除。剪貼簿管理器可能保留副本。','Copied. Clears after 60 seconds if unchanged. Clipboard managers may keep a copy.'))
   })
   const count=scope==='selection'?ids.size:scope==='group'?rows.length:1
   const modes: [ShareScope,string][]=[
@@ -132,7 +132,7 @@ export function ShareDialog({target,close}:{target: ShareTarget; close:()=>void}
         <span className="font-semibold">{sourceUrl?modes[2]?.[1]:t('可分享节点','可分享節點','Portable nodes')+' · '+lines.length}</span>
         <Button variant="ghost" size="sm" disabled={busy} onClick={()=>{setCode(undefined);setOutput(undefined);setMessage('');setError('')}}>{t('重新选择','重新選擇','Reselect')}</Button>
       </div>}
-      {!!output?.skipped && <p role="status">{t('已跳过无法无损导出的节点','已略過無法無損匯出的節點','Non-portable nodes skipped')} · {output.skipped}</p>}
+      {!!output?.skipped && <p role="status">{t('已跳过无法无损导出的节点','已略過無法無損匯出的節點','Non-portable nodes skipped')} · {output.skipped}{output.fields?.length ? ' · ' + output.fields.join(', ') : ''}</p>}
       <p style={{color:sourceUrl?'var(--hb-red)':'var(--hb-text-muted)'}}>{sourceUrl?
         t('原订阅链接可能包含令牌，接收者可以获取后续更新并使用你的额度。请确认有权分享。','原訂閱連結可能包含權杖，收件者可取得後續更新並使用你的額度。請確認有權分享。','This URL may grant ongoing access to updates and your quota. Share only with permission.'):
         t('链接、二维码和文件包含节点凭据。仅分享当前快照，不包含订阅网址和路由。','連結、二維碼和檔案含節點憑證。僅分享目前快照，不含訂閱網址與路由。','Links, codes and files contain credentials. This snapshot excludes subscription URLs and routing.')}</p>

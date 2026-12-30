@@ -2,6 +2,7 @@
 //! chooses network targets. The webview receives no filesystem authority.
 mod http;
 mod release;
+mod resume;
 #[cfg(test)]
 mod tests;
 
@@ -23,6 +24,7 @@ use tempfile::NamedTempFile;
 const UNAVAILABLE: &str = "mac_update_unavailable";
 const NO_ASSET: &str = "mac_update_no_asset";
 const DOWNLOAD_FAILED: &str = "mac_update_download_failed";
+const INTERRUPTED: &str = "mac_update_interrupted";
 const INVALID: &str = "mac_update_invalid";
 const CANCELLED: &str = "mac_update_cancelled";
 const BUSY: &str = "mac_update_busy";
@@ -34,6 +36,16 @@ pub struct Package {
     pub version: String,
     pub digest: String,
     pub size: u64,
+}
+
+// Keep all of these under INSTALLING. No intermediate step may re-enable
+// download, cancel, or another install while the native handoff is running.
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InstallStep {
+    CheckingApp,
+    RestoringNetwork,
+    PreparingRestart,
 }
 
 #[derive(Clone)]
@@ -52,6 +64,7 @@ struct State {
     checked_ms: u64,
     revision: u64,
     phase: &'static str,
+    install_step: Option<InstallStep>,
     error: Option<&'static str>,
     release: Option<Release>,
     newer: bool,
@@ -76,7 +89,8 @@ impl State {
             .map_or("", |r| &r.latest_version);
         json!({
             "currentVersion":self.version,"macAutomatic":self.automatic,"macRevision":self.revision,
-            "phase":self.phase,"error":self.error,"checkedAtMs":self.checked_ms,
+            "phase":self.phase,"macInstallStep":self.install_step,
+            "error":self.error,"checkedAtMs":self.checked_ms,
             "release":self.release,"hasUpdate":self.newer,
             "downloadedBytes":self.bytes,"speedBytesPerSec":self.speed,
             "totalBytes":if self.image.is_some() {asset.map_or(0, |a| a.size)} else {0},
@@ -103,6 +117,7 @@ impl State {
             job.cancel();
         }
         self.phase = if pause { "PAUSED" } else { "IDLE" };
+        self.install_step = None;
         self.speed = 0;
         self.error = None;
         if !pause {
@@ -131,6 +146,7 @@ impl Updater {
                 checked_ms: 0,
                 revision: 0,
                 phase: "IDLE",
+                install_step: None,
                 error: None,
                 release: None,
                 newer: false,
@@ -218,6 +234,7 @@ impl Updater {
     pub fn shutdown(&self) {
         let mut s = self.lock();
         s.closed = true;
+        s.persist_partial();
         s.stop(false);
     }
 
@@ -250,9 +267,7 @@ impl Updater {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_millis() as u64;
-                s.phase = "IDLE";
-                s.release = Some(release);
-                s.newer = newer;
+                s.accept(&self.0.dir, release, newer);
             }
             Err(_) => {
                 s.next_check = Instant::now() + Duration::from_secs(1800);
@@ -274,12 +289,9 @@ impl Updater {
             return self.publish(s);
         };
         if s.image.is_none() {
-            let Ok(image) = tempfile::Builder::new()
-                .prefix(".radium-update-")
-                .suffix(".dmg")
-                .tempfile_in(&self.0.dir)
-            else {
-                s.fail(DOWNLOAD_FAILED);
+            let version = &s.release.as_ref().unwrap().latest_version;
+            let Ok(image) = resume::create(&self.0.dir, &s.version, version, &asset) else {
+                s.fail("mac_update_storage");
                 return self.publish(s);
             };
             s.image = Some(image);
@@ -297,7 +309,18 @@ impl Updater {
             return s.snapshot();
         }
         if let Err(error) = result {
-            s.fail(error);
+            // Keep only a short body from a validated response. A local write
+            // failure, bad range, excess bytes or bad digest starts over.
+            if error == INTERRUPTED && (1..asset.size).contains(&s.bytes) {
+                s.stop(true);
+                s.error = Some(INTERRUPTED);
+            } else {
+                s.fail(if error == INTERRUPTED {
+                    DOWNLOAD_FAILED
+                } else {
+                    error
+                });
+            }
             return self.publish(s);
         }
         s.phase = "VERIFYING";
@@ -345,7 +368,7 @@ impl Updater {
         let mut previous = start;
         let mut buf = [0; 64 * 1024];
         loop {
-            let n = body.read(&mut buf).map_err(|_| DOWNLOAD_FAILED)?;
+            let n = body.read(&mut buf).map_err(|_| INTERRUPTED)?;
             let mut s = self.lock();
             if !s.owns(job) {
                 return Err(CANCELLED);
@@ -354,7 +377,7 @@ impl Updater {
                 return if s.bytes == asset.size {
                     Ok(())
                 } else {
-                    Err(DOWNLOAD_FAILED)
+                    Err(INTERRUPTED)
                 };
             }
             if s.bytes + n as u64 > asset.size {
@@ -408,11 +431,20 @@ impl Updater {
         })
     }
 
+    pub fn install_progress(&self, step: InstallStep) {
+        let mut s = self.lock();
+        if s.phase == "INSTALLING" {
+            s.install_step = Some(step);
+            self.publish(s);
+        }
+    }
+
     pub fn install_failed(&self, code: &str) -> Value {
         let mut s = self.lock();
         if s.phase != "INSTALLING" {
             return s.snapshot();
         }
+        s.install_step = None;
         if code == INVALID {
             s.fail(INVALID);
         } else {
@@ -422,6 +454,7 @@ impl Updater {
                 BUSY => Some(BUSY),
                 "mac_update_restore_failed" => Some("mac_update_restore_failed"),
                 "mac_update_location" => Some("mac_update_location"),
+                crate::install::MOUNT_BUSY => Some(crate::install::MOUNT_BUSY),
                 _ => Some("mac_update_install_failed"),
             };
         }

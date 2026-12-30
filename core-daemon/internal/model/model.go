@@ -51,6 +51,7 @@ type ProxyGroup struct {
 	Name                 string    `json:"name"`
 	Type                 GroupType `json:"type"`
 	SubscriptionUrl      string    `json:"subscriptionUrl,omitempty"`
+	ProxyOnly            bool      `json:"proxyOnly,omitempty"`
 	UserAgent            string    `json:"userAgent,omitempty"`
 	AutoUpdate           bool      `json:"autoUpdate"`
 	AutoUpdateIntervalHr int       `json:"autoUpdateIntervalHr"`
@@ -68,10 +69,11 @@ type ProxyGroup struct {
 
 // Measurement describes the most recent completed probe, independent of the legacy latency sentinel.
 type Measurement struct {
-	Run         string `json:"run,omitempty"`
-	At          int64  `json:"at"`
-	Reason      string `json:"reason,omitempty"`
-	LastSuccess int    `json:"lastSuccess,omitempty"`
+	Timing      ProbeTiming `json:"timing,omitzero"`
+	Run         string      `json:"run,omitempty"`
+	At          int64       `json:"at"`
+	Reason      string      `json:"reason,omitempty"`
+	LastSuccess int         `json:"lastSuccess,omitempty"`
 }
 
 type ProxyProfile struct {
@@ -96,6 +98,7 @@ type RoutingRule struct {
 	Domains            string `json:"domains"`
 	DomainSuffixes     string `json:"domainSuffixes"`
 	DomainKeywords     string `json:"domainKeywords"`
+	DomainRegexes      string `json:"domainRegexes,omitempty"`
 	IpCidrs            string `json:"ipCidrs"`
 	RuleSets           string `json:"ruleSets"`
 	Ports              string `json:"ports"`
@@ -195,6 +198,7 @@ type AppSettings struct {
 	ResolveDestination      bool            `json:"resolveDestination" mac:"portable"`
 	BypassLan               bool            `json:"bypassLan" mac:"portable"`
 	BypassLanInCore         bool            `json:"bypassLanInCore" mac:"portable"`
+	IntranetBypass          string          `json:"intranetBypass,omitempty" mac:"portable"`
 	RuleSetSource           string          `json:"ruleSetSource" mac:"portable"` // JSDELIVR_FIRST | GITHUB_FIRST
 	RemoteDns               string          `json:"remoteDns" mac:"portable"`
 	RemoteDnsStrategy       string          `json:"remoteDnsStrategy" mac:"portable"` // AUTO | PREFER_IPV4 | PREFER_IPV6 | IPV4_ONLY | IPV6_ONLY
@@ -202,6 +206,7 @@ type AppSettings struct {
 	DirectDnsStrategy       string          `json:"directDnsStrategy" mac:"portable"`
 	ServerDomainStrategy    string          `json:"serverDomainStrategy" mac:"portable"`
 	EnableDnsRouting        bool            `json:"enableDnsRouting" mac:"portable"`
+	SkipDirectDnsProbe      bool            `json:"skipDirectDnsProbe" mac:"portable"`
 	EnableFakeDns           bool            `json:"enableFakeDns" mac:"portable"`
 	PerAppEnabled           bool            `json:"perAppEnabled"`
 	PerAppBypassMode        bool            `json:"perAppBypassMode"` // TUN 分应用方向：true=绕过已选, false=仅代理已选
@@ -431,6 +436,7 @@ type CoreStatus struct {
 	ActiveProfileName        string         `json:"activeProfileName"`
 	ConnectedSinceMs         int64          `json:"connectedSinceMs"`
 	SystemProxyActive        bool           `json:"systemProxyActive"`
+	SystemProxyChange        string         `json:"systemProxyChange,omitempty"`
 	SystemProxyWaiting       bool           `json:"systemProxyWaiting,omitempty"`
 	TunActive                bool           `json:"tunActive"`
 	WinBridgeActive          bool           `json:"winBridgeActive"`
@@ -642,6 +648,7 @@ type StateSnapshot struct {
 	UndoToken                 string                  `json:"undoToken,omitempty"`
 	UndoKind                  string                  `json:"undoKind,omitempty"`
 	SyncEncryptionPasswordSet bool                    `json:"syncEncryptionPasswordSet,omitempty"`
+	TailscaleAuthKeySet       bool                    `json:"tailscaleAuthKeySet,omitempty"`
 	WebdavPasswordSet         bool                    `json:"webdavPasswordSet,omitempty"`
 	DeferredSubscriptionIDs   []int64                 `json:"deferredSubscriptionIds,omitempty"`
 	ToolSyncWarning           bool                    `json:"toolSyncWarning,omitempty"`

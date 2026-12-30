@@ -45,7 +45,12 @@ check() {
   local flags="$1" repeats="$2" cases="$3"
   shift 3
   echo "=== $flags x$repeats $cases ==="
-  go test -mod=readonly -trimpath -timeout=120s -exec "$scratch/fence" -count="$repeats" -tags "$flags" \
+  local -a runner=(go)
+  if [[ "$flags" == "$core" ]]; then
+    runner=(go run -mod=readonly ../scripts/with_clash_names.go go)
+    flags="$flags,barium_patched_tun,barium_patched_quic"
+  fi
+  HACBOX_TARGET_OS=darwin "${runner[@]}" test -mod=readonly -trimpath -timeout=120s -exec "$scratch/fence" -count="$repeats" -tags "$flags" \
     -run "^($cases)$" -v "$@" | tee "$scratch/results"
   # go test treats a misspelled -run with no matching tests as success.
   local case_name count
@@ -59,7 +64,7 @@ for identity in mac_release "$network"; do
   if [[ "$identity" == "$network" ]]; then expected=TestMacRustNetworkIdentity; fi
   check "$identity" 1 "$expected|TestMacTunResolverLifecycle|TestMacServiceInstallBoundary|TestMacServiceRevokeBoundary" \
     ./internal/macnet ./internal/mactun ./internal/elevate
-  check "$identity" 1 'TestMacReleasePreferencesLifecycle|TestMacPreserveManualExceptionsOnly' ./internal/sysproxy
+  check "$identity" 1 'TestMacReleasePreferencesLifecycle|TestMacPreserveManualExceptionsOnly|TestMacJournalOwnerAcrossRestart|TestMacJournalPublishFailure|TestMacJournalRejectsUnsafeReplacement' ./internal/sysproxy
 done
 check "$core" 1 TestMacRustNetworkProfileBoundary ./cmd/hacbox-core
 check "$helper" 1 'TestMacGrantInstall|TestMacGrantRefusesForeignOrIncompleteInstall|TestMacRevokeJob|TestMacServiceImmediateSwitch|TestMacServiceCloseAcknowledgesReleasedLease' ./cmd/boreal-network
@@ -75,5 +80,5 @@ check "$core" 1 'TestMacReleaseProxyTransaction|TestMacReleaseFailedActivationAn
 check "$core" 1 'TestMacRustDesktopPowerRPC|TestCancelledWakeDoesNotDropNextGenuineResumeWithinDebounce|TestDiagnosticLogRecordsAllRawPowerNotificationSources' ./internal/rpc
 check "$core" 1 'TestPowerResumeGateDebouncesAndAllowsFreshSuspend|TestShouldTreatAsSleepGap|TestConsecutiveSuspendResumeAndDuplicateNotifications|TestDelayedPendingRecoveryAfterWakeTimeout|TestPendingCancelledByManualStopReloadOrModeSwitch|TestPendingAndInflightRecoveryCancelledByFreshSuspend|TestWakeAcceptedWhileStoppedDoesNotClaimLaterManualStart|TestDuplicateWakeDuringDelayedWorkerBackoffRespectsBudget|TestClockGapDuringActiveOrPendingRecoveryRespectsBudget|TestBridgeAutoRecoveryExhaustedShowsFailedState' ./internal/rpc
 go vet -mod=readonly -tags "$helper" ./cmd/boreal-network
-go vet -mod=readonly -tags "$core" ./cmd/hacbox-core ./internal/macidentity ./internal/macnet ./internal/mactun ./internal/elevate ./internal/sysproxy ./internal/rpc
+HACBOX_TARGET_OS=darwin go run -mod=readonly ../scripts/with_clash_names.go go vet -mod=readonly -tags "$core,barium_patched_quic,barium_patched_tun" ./cmd/hacbox-core ./internal/macidentity ./internal/macnet ./internal/mactun ./internal/elevate ./internal/sysproxy ./internal/rpc
 echo 'PASS network Go sandbox, repeated recovery checks and vet'

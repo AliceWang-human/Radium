@@ -22,6 +22,11 @@ import { PrismGroupedCard, PrismHairlineDivider, PrismSettingRow } from '@/prism
 import type { HacGlyph } from '@/prism/HacIcon'
 import { useAppStore } from '@/store/useAppStore'
 
+// Only the Electron shell supplies its isolated <webview> implementation.
+declare const __BARIUM_RUST_NETWORK__: boolean
+const electronWebview = typeof __BARIUM_RUST_NETWORK__ === 'undefined'
+const EmbeddedDashboard = electronWebview ? SingBoxDashboardPage : () => null
+
 // One source for split and compact routes. Host support controls visibility,
 // whereas transient core readiness is evaluated inside the detail page.
 type Section = 'monitoring' | 'routing' | 'services' | 'system' | 'updates'
@@ -30,7 +35,7 @@ const registry = {
   traffic_stats: { section: 'monitoring', page: TrafficStatsPage },
   connections: { section: 'monitoring', page: ConnectionsPage },
   logs: { section: 'monitoring', page: LogsPage },
-  singbox_dashboard: { section: 'monitoring', page: SingBoxDashboardPage, supported: () => !isRadium },
+  singbox_dashboard: { section: 'monitoring', page: EmbeddedDashboard, supported: () => electronWebview && !isRadium },
   routing: { section: 'routing', page: RoutingPage },
   rule_sets: { section: 'routing', page: RuleSetsPage, supported: () => isRadium && macCommands?.ruleSets !== false },
   win_bridge: { section: 'routing', page: WinBridgePage, supported: () => !isMacDesktop },

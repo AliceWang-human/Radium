@@ -29,9 +29,8 @@ func (s *Server) coreCommands(probeCtx context.Context, method string, rawParams
 		}
 		return s.stateSnapshot(), nil
 
-	case "core/resetNetwork":
-		s.engine.ResetNetwork()
-		return map[string]any{"ok": true}, nil
+	case "core/resetNetwork", "core/reclaimSystemProxy":
+		return s.networkAction(method, rawParams)
 
 	case "core/powerEvent":
 		var p struct {
@@ -57,6 +56,14 @@ func (s *Server) coreCommands(probeCtx context.Context, method string, rawParams
 		return map[string]any{"ok": true}, nil
 
 	case "core/previewConfig":
+		// A preview reads the same files that rule-set publication replaces.
+		// Do not take the lifecycle lock while constructing a temporary core.
+		s.ruleSetMu.Lock()
+		defer s.ruleSetMu.Unlock()
+		if err := probeCtx.Err(); err != nil {
+			return nil, err
+		}
+		rev := s.store.ConfigRevision()
 		var p struct {
 			OverrideJson *string `json:"overrideJson"`
 		}
@@ -73,6 +80,9 @@ func (s *Server) coreCommands(probeCtx context.Context, method string, rawParams
 			return map[string]any{"configJson": "", "valid": false, "error": err.Error()}, nil
 		}
 		checkErr := s.engine.CheckConfigWithNetworkMode(built.ConfigJSON, settings.ExternalController, settings.TunEnabled)
+		if rev != s.store.ConfigRevision() {
+			return nil, ruleConflict()
+		}
 		errMsg := ""
 		if checkErr != nil {
 			errMsg = checkErr.Error()

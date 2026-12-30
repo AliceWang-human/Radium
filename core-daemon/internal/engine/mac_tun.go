@@ -7,9 +7,11 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/hacrubin/hacbox/core-daemon/internal/model"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
+
+	"github.com/hacrubin/hacbox/core-daemon/internal/model"
+	"github.com/hacrubin/hacbox/core-daemon/internal/tunpolicy"
 )
 
 var errMacTunDisabled = errors.New("mac_tun_disabled: the profile requests TUN while the local switch is off")
@@ -55,14 +57,13 @@ func validateMacTun(opts option.Options, policy model.MacNetwork, enabled bool) 
 		len(tun.Address) == 2 && tun.Address[1] != netip.MustParsePrefix("fdfe:dcba:9877::1/126") {
 		return errors.New("mac_tun_config: unexpected tunnel addresses")
 	}
+	if len(tun.RouteExcludeAddress) > tunpolicy.MaxExclusions {
+		return errors.New("mac_tun_config: too many exclusions")
+	}
 	for _, prefix := range tun.RouteExcludeAddress {
 		// The LAN exclusions used by both desktop builders leave the DNS
 		// peer and fake-IP networks routed through the tunnel.
-		switch prefix.String() {
-		case "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/15",
-			"172.18.0.0/16", "172.20.0.0/14", "172.24.0.0/13", "192.168.0.0/16",
-			"224.0.0.0/4", "fe80::/10", "ff00::/8":
-		default:
+		if !tunpolicy.Allowed(prefix) {
 			return fmt.Errorf("mac_tun_config: unexpected route exclusion %s", prefix)
 		}
 	}

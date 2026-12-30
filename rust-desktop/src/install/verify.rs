@@ -115,7 +115,9 @@ fn validate_info(info: &serde_json::Value, os: &str) -> io::Result<String> {
                 .get("CFBundleDisplayName")
                 .is_none_or(|v| v == "Radium")
             && (build == release
-                || (!build.is_empty() && build.bytes().all(|c| c.is_ascii_digit())))
+                || ((1..=4).contains(&build.len())
+                    && !build.starts_with('0')
+                    && build.bytes().all(|c| c.is_ascii_digit())))
             && system_version(field("LSMinimumSystemVersion")?)? <= system_version(os)?,
     )?;
     Ok(release.into())
@@ -286,6 +288,9 @@ mod tests {
             ("CFBundleShortVersionString", "1.0.6-beta"),
             ("CFBundleShortVersionString", "1.0.6.1"),
             ("CFBundleVersion", "1.0.5"),
+            ("CFBundleVersion", "0"),
+            ("CFBundleVersion", "037"),
+            ("CFBundleVersion", "10000"),
             ("LSMinimumSystemVersion", "14.7.7"),
             ("LSMinimumSystemVersion", "15.0"),
         ] {

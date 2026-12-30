@@ -4,7 +4,7 @@
   <p><strong>An open-source macOS proxy client with routing by app and website</strong></p>
   <p>
     <a href="docs/en.md"><img src="docs/badges/website.svg" alt="Website · Radium" height="20"></a>
-    <a href="https://github.com/AliceWang-human/Radium/releases/latest"><img src="docs/badges/release.svg" alt="Radium · v1.0.5" height="20"></a>
+    <a href="https://github.com/AliceWang-human/Radium/releases/latest"><img src="docs/badges/release.svg" alt="Radium · v1.0.6" height="20"></a>
     <a href="#getting-started"><img src="docs/badges/platform.svg" alt="Platform · macOS 14" height="20"></a>
     <a href="https://github.com/SagerNet/sing-box"><img src="docs/badges/core.svg" alt="Core · sing-box" height="20"></a>
     <a href="#cloud-sync"><img src="docs/badges/cloud.svg" alt="Cloud · WebDAV" height="20"></a>
@@ -12,48 +12,42 @@
   </p>
   <p><a href="README.md">简体中文</a> &nbsp;|&nbsp; <strong>English</strong> &nbsp;|&nbsp; <a href="docs/en.md">Project website</a></p>
   <p>
-    <a href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.5/Radium-v1.0.5-macos-arm64.dmg"><img src="docs/badges/download-en.svg" width="330" alt="Download Radium for Apple Silicon (DMG)"></a>
+    <a href="https://github.com/AliceWang-human/Radium/releases/download/v1.0.6/Radium-v1.0.6-macos-arm64.dmg"><img src="docs/badges/download-en.svg" width="330" alt="Download Radium for Apple Silicon (DMG)"></a>
   </p>
   <p>
-    <a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.5">v1.0.5 release</a> &nbsp;|&nbsp;
-    <a href="docs/releases/v1.0.5.md#english">Release notes</a>
+    <a href="https://github.com/AliceWang-human/Radium/releases/tag/v1.0.6">v1.0.6 release</a> &nbsp;|&nbsp;
+    <a href="docs/releases/v1.0.6.md#english">Release notes</a>
   </p>
 </div>
 
-> **We recommend Radium v1.0.5.** For a first installation, all you need is the DMG above. If you use v1.0.4, you can [update in the app](#upgrading).
+> **We recommend installing v1.0.6.** If you use v1.0.5, you can [update in the app](#upgrading). This release fixes an issue that could leave macOS pointing to a stopped proxy and prevent Radium from reconnecting.
 >
-> Other commitments will slow down routine releases for a while. I’ll prioritize serious issues affecting connections or saved data and ship fixes as soon as possible. Thank you for your patience and support.
+> Other commitments will slow down regular releases for a while. I’ll prioritize serious issues that affect connectivity or saved data and release fixes as soon as possible. Thank you for your patience and support.
 
-Radium runs on Apple Silicon Macs and has been tested on macOS 14. The app is ad hoc signed and has not been notarized by Apple. Bring your own servers or subscription.
+Radium runs on Apple Silicon Macs and has been tested on macOS 14. Bring your own servers or subscription. The app is ad hoc signed and has not been notarized by Apple.
 
-Keep intranet traffic local while Git uses a proxy. Save those choices as a routing plan and keep them when you switch servers. Open **Connections** to see which app made a request, where it went and which rule matched.
+![Radium v1.0.6 showing the current server, live traffic and expanded exit details](docs/images/dashboard-en.png)
 
-## What’s new in v1.0.5
+_The dashboard uses sample data. Expand Egress details to see the organization, ASN, region, type, full IP and lookup source. Some screenshots below show earlier versions._
 
-Want to use just the servers in a subscription and keep your own routing rules? Choose **Nodes Only**. Radium pauses your custom rules and policy groups until you switch back to **Full Configuration**.
+## What’s new in v1.0.6
 
-- **Change a subscription URL without losing your servers.** Radium keeps the previous servers until the first successful refresh and clears the old quota and expiry date. Renaming a group keeps its usage history.
-- **Undo a group change.** After deleting a group, explicitly clearing custom routing or changing a URL, open **Profiles** and choose **Undo group change**. You have five minutes. Editing the configuration again or quitting Radium ends that window.
-- **Keep editing as you resize.** Your rule draft survives a switch between wide and narrow layouts. If the same field changed elsewhere, Radium flags the conflict and keeps your draft.
-- **See the current exit IP.** Switching policies refreshes the exit information. Late replies cannot overwrite a newer result or bring back a cleared latency test. Merging duplicate servers includes their most recent traffic.
-- **Keep updates running in the background.** Subscriptions refresh while the window is hidden. Reopen it to see the results of cloud sync and rule set updates.
-- **Avoid duplicate uploads.** If a WebDAV upload succeeded but the local record is missing, Radium checks the remote copy before uploading again.
+- **Disconnect before shutdown.** Choose **Quit and Disconnect** in the menu bar to restore your previous network settings. Close just the window to keep your downloads running.
+- **Check a route.** Port ranges now apply to live requests. Local routing overrides respect Global and Direct mode. Compare the prediction in **Explain route** with a new request in **Connections**.
+- **Keep a subscription on the proxy.** Enable **Update via proxy only** for an individual subscription. If the proxy is down, Radium keeps the existing configuration and skips direct access. Refreshing an unrelated subscription can leave your active connection in place.
+- **Take only what you need.** Export one encrypted group and import it alongside existing groups. WebDAV can sync subscriptions alone or include routes and the rule sets they need.
 
-[Full release notes](docs/releases/v1.0.5.md#english) · [Upgrade instructions](#upgrading) · [Compiling Radium](rust-desktop/UPDATES.md)
-
-![Radium v1.0.5 with live speeds in the sidebar and Rule Sets open](docs/images/tools-en.png)
-
-_The Tools screenshot shows v1.0.5 with sample data. Server names, groups and latency values are examples. Some screenshots below show earlier versions._
+[Full release notes](docs/releases/v1.0.6.md#english) · [Installation](#getting-started) · [Upgrading](#upgrading) · [Sharing and migration](#sharing-and-migration)
 
 ## Getting started
 
-1. [Download the Mac installer](https://github.com/AliceWang-human/Radium/releases/download/v1.0.5/Radium-v1.0.5-macos-arm64.dmg), open the DMG and drag **Radium** to Applications. Quit any other proxy apps to avoid conflicts, then open Radium from Applications.
+1. [Download the Mac installer](https://github.com/AliceWang-human/Radium/releases/download/v1.0.6/Radium-v1.0.6-macos-arm64.dmg), open the DMG and drag **Radium** to Applications. Quit any other proxy apps to avoid conflicts, then open Radium from Applications.
 2. Add a subscription under **Profiles** or import a server link under **Proxies**. Run a latency test and choose a server.
 3. Choose **Rule** on the dashboard and connect. If prompted, grant access under **Tools → System & Data → Settings → Network permissions**. Connecting enables System Proxy by default. Disconnecting turns off both System Proxy and TUN.
 
 ### Tools and live speeds
 
-The lower left corner shows the connection state and current download (↓) and upload (↑) speeds. The tools list scrolls independently of the detail pane.
+The sidebar shows the node, active proxy or TUN status, outbound mode and live download (↓) and upload (↑) speeds. For a policy group, it shows the resolved member of the group selected on the dashboard. The tools list scrolls independently of the detail pane.
 
 | Group | Tools |
 | --- | --- |
@@ -67,11 +61,15 @@ The local MCP service is off by default. Token holders can read status and traff
 
 ### Upgrading
 
-**Using v1.0.4?** Open **Tools → Versions & Updates → Software Update**. Click **Check for Updates**, then **Download Update**. Radium verifies the installer automatically. When you see **Update verified**, choose **Update and Restart** and confirm. Radium disconnects, restores network settings, installs the update and reopens.
+**From v1.0.5 or v1.0.4, you can stay connected during the download.** We recommend exporting an encrypted backup in **Profiles → Full configuration** first. Keep the password somewhere safe.
 
-**Using an earlier version?** [Download the v1.0.5 DMG](https://github.com/AliceWang-human/Radium/releases/download/v1.0.5/Radium-v1.0.5-macos-arm64.dmg). Disconnect and quit Radium with ⌘Q, then drag the new app to Applications and choose **Replace**. If you use the updater in v1.0.3, disconnect manually before choosing **Install and Restart**.
+1. Go to **Tools → Versions & Updates → Software Update**. Choose **Check for Updates**, then **Download Update**. Radium verifies the installer automatically.
+2. When you see **Update verified**, choose **Update and Restart** and confirm. Radium checks the new app, disconnects and restores network settings before replacing the old app.
+3. The new app opens with the proxy off. Check your subscriptions, selected server and routing plan, then reconnect when ready. Renew the network helper authorization if prompted.
 
-Before upgrading, consider exporting an encrypted backup under **Profiles → Full configuration** and keep the password safe. If prompted, renew network permissions after restarting. If network recovery pauses the update, check the System Proxy, TUN and DNS settings as prompted and retry.
+**For older versions or if an in-app update fails**, [download the v1.0.6 DMG](https://github.com/AliceWang-human/Radium/releases/download/v1.0.6/Radium-v1.0.6-macos-arm64.dmg). Disconnect and quit Radium, drag the new app to Applications and choose **Replace**. Keep the existing data directory.
+
+When updating from v1.0.6 in the future, you can quit after an interruption. Reopen Radium and check for updates to resume the download if the installer still matches.
 
 <details>
 <summary>Switch between policy groups and servers</summary>
@@ -103,6 +101,12 @@ A site can fetch a page and its video from different domains. Search for the pro
 
 Under [**Tools → Routing**](docs/images/routing.png), put specific rules for domains, IPs, apps and rule sets before broader matches. A latency test only tells you how the test destination responded.
 
+### Check a rule before connecting
+
+In Rule mode, open **Tools → Routing → Explain route**. For a rule that matches `office.example.org` on ports `1000-1030`, port `1030` is inside the range. Port `1031` falls through to the next rule. Place more specific rules first.
+
+Radium checks the local configuration without sending a request. Open a new connection and compare it with the result in **Connections**. Use **Settings → Intranet exceptions** to preview and save local domains and private networks.
+
 ### Keep downloads running in the background
 
 Switch servers, inspect status and copy addresses from the menu bar. Radium can unload its hidden window while the menu bar and core stay active. In core-only mode, the interface quits after the handoff succeeds. Reopen Radium to manage the running session. The Dock dot reflects core status. Use Connections to check a particular site.
@@ -114,11 +118,14 @@ Switch servers, inspect status and copy addresses from the menu bar. Radium can 
 | Share one server | Proxies → server menu | A link or QR code |
 | Take a selection with you | Proxies → Share | A snapshot as text or individual QR codes |
 | Keep another device up to date | Profiles → group menu | The original subscription URL after confirmation |
-| Move to a new Mac | Profiles → Full configuration | An encrypted backup to preview before replacing local settings |
+| Move one group | Profiles → Full configuration → Export encrypted backup → Group | Adds a local group on import. Keeps other groups and omits the subscription URL. |
+| Move the full configuration | Profiles → Full configuration → Export encrypted backup | Preview the backup before replacing your existing configuration. |
 
 QR codes are generated locally. Save them as PNG files or import them from images. Links, text files and QR codes may contain credentials. A subscription URL may grant ongoing access. Share only with authorized recipients.
 
 ### Cloud sync
+
+Select the same scope on both Macs. **Subscriptions only** keeps local routes. Restoring **Subscriptions, routes and dependencies** replaces routes, policies and rule sets. Each scope uses a separate file.
 
 Connect your WebDAV server under **Tools → System & Data → Cloud Sync**. When Radium first encounters an existing backup or another Mac changes it, compare group, server and rule counts before overwriting. If the server cannot provide a strong version tag, choose a new backup filename.
 
@@ -128,7 +135,9 @@ Choose Simplified Chinese, Traditional Chinese, English or the system language. 
 
 When Radium starts without an active proxy or finishes disconnecting, it checks the direct IP address and organization once over HTTPS. IPQuery sees your direct IP. To opt out, turn off **Refresh direct IP automatically** in **Tools → System & Data → Settings**. When the window is hidden, the lookup waits until you return.
 
-For a connected session or a manual refresh, Radium queries IPQuery, IPLocate and ipapi.is over HTTPS. If no valid address is returned it tries IPWHOIS, IP.SB and IPinfo. These services see the address used for the request. Missing risk information is shown as unknown.
+While connected or on a manual refresh, the dashboard checks one exit at a time. Radium queries IPQuery, IPLocate and ipapi.is in parallel over HTTPS. If none returns a valid address, it tries IPWHOIS, IP.SB and IPinfo. These services see the address used for that request. Direct mode checks the local connection.
+
+The IP can appear before the organization. Expand the result to see the organization, ASN and region above the type, full IP with a copy button and source. The source identifies the service that supplied the displayed result. Missing risk information is shown as unknown. When you return to a recently used route, “Previous result” marks cached information while Radium checks again.
 
 Subscription updates, latency tests, exit IP checks and rule downloads contact their respective services. WebDAV sends backups to the server you specify. Remove credentials, subscription URLs and personal network details from bug reports.
 

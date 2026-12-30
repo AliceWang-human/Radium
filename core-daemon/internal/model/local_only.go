@@ -12,6 +12,8 @@ import (
 // Neither is taken from a profile, a backup, an environment variable or RPC.
 type MacEdition string
 
+var ErrMacLocalResource = errors.New("mac_local_resource")
+
 const (
 	MacLab     MacEdition = "lab"
 	MacRelease MacEdition = "release"

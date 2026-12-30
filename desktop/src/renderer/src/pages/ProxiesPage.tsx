@@ -1,3 +1,4 @@
+import { probeTiming } from '@/utils/probeTiming'
 import { ShareDialog } from '@/components/ShareDialog'
 import type { ShareTarget } from '@/utils/sharing'
 import { SecretField } from '@/components/SensitiveContent'
@@ -340,12 +341,12 @@ export const ProxiesPage: React.FC = () => {
 
   const handleCopyLink = async (profileId: number) => {
     try {
-      const res = await window.hacbox.rpc<{ link: string }>('profile/exportLink', { profileId })
+      const res = await window.hacbox.rpc<{ link: string; fields?: string[] }>('profile/exportLink', { profileId, explain: true })
       if (!res.link?.trim()) {
-        toast(strings.exportNoNodes, 'info')
+        toast(res.fields?.length ? t('分享链接无法保留', '分享連結無法保留', 'Not portable') + ' · ' + res.fields.join(', ') : strings.exportNoNodes, 'info')
         return
       }
-      await window.hacbox.writeClipboard(res.link)
+      await window.hacbox.writeClipboard(res.link, true)
       toast(strings.copied, 'success')
     } catch (err) {
       toast((err as Error).message, 'error')
@@ -462,7 +463,7 @@ export const ProxiesPage: React.FC = () => {
                             toast(strings.exportNoNodes, 'info')
                             return
                           }
-                          await window.hacbox.writeClipboard(res.links)
+                          await window.hacbox.writeClipboard(res.links, true)
                           toast(strings.exportedAllNodes(res.exported, res.skipped), 'success')
                         } catch (err) {
                           toast((err as Error).message, 'error')
@@ -816,6 +817,7 @@ export const ProxiesPage: React.FC = () => {
                           e.stopPropagation()
                           void testProfiles([p.id])
                         }}
+                        title={probeTiming(p.measurement?.timing, settings?.language)}
                         aria-label={[strings.testLatency, p.name].join(' · ')}
                         className="relative px-1 py-0.5 rounded-[6px] cursor-pointer hover:opacity-80 shrink-0"
                       >
@@ -890,7 +892,8 @@ export const ProxiesPage: React.FC = () => {
         onSave={saveProfile}
       />
 
-      <PolicyGroupEditorDialog
+      {editingPolicy && <PolicyGroupEditorDialog
+        key={editingPolicy.id}
         initial={editingPolicy}
         allPolicyGroups={scopedPolicyGroups}
         subscriptionGroups={groups}
@@ -927,8 +930,8 @@ export const ProxiesPage: React.FC = () => {
           try { return await savePolicyGroup(g, bindings, editRevision.current) }
           finally { committing.current = false }
         }}
-      />
-      {cleanup && <PrismConfirmDialog open destructive
+      />}
+      {cleanup && <PrismConfirmDialog open destructive glyph="Delete"
         title={strings.deleteTimedOutNodes + ' (' + cleanup.rows.length + ')'}
         confirmText={strings.deleteTimedOutNodes} cancelText={strings.cancel}
         onClose={() => setCleanup(null)}
@@ -1538,6 +1541,13 @@ const NodeEditorForm: React.FC<{
               <div className="text-[12px] font-semibold" style={{ color: 'var(--hb-text-muted)' }}>
                 MASQUE (RFC 9484 CONNECT-IP)
               </div>
+              <PrismSelect
+                size="field"
+                className="w-full"
+                value={cfg.masqueNetwork || 'h3'}
+                options={[{ value: 'h3', label: 'HTTP/3 (QUIC)' }, { value: 'h2', label: 'HTTP/2 (TLS)' }]}
+                onChange={(v) => patch({ masqueNetwork: v })}
+              />
               <div className="grid grid-cols-2 gap-3">
                 <SecretField
                   surface="card"
@@ -1835,14 +1845,17 @@ const NodeEditorForm: React.FC<{
                   </span>
                   <PrismSwitch checked={Boolean(cfg.naiveQuic)} onChange={(v) => patch({ naiveQuic: v })} />
                 </div>
-                <div
-                  className="flex items-center justify-between gap-2 rounded-[14px] px-3.5 py-2.5 cursor-pointer"
-                  style={{ backgroundColor: 'var(--hb-card)', border: '1px solid var(--hb-divider)' }}
-                  onClick={() => patch({ naiveUot: !(cfg.naiveUot !== false) })}
-                >
-                  <span className="text-[13px] font-medium">UDP over TCP</span>
-                  <PrismSwitch checked={cfg.naiveUot !== false} onChange={(v) => patch({ naiveUot: v })} />
-                </div>
+                <PrismSelect
+                  size="field"
+                  className="w-full"
+                  value={cfg.naiveUot ? String(cfg.naiveUotVersion || 2) : '0'}
+                  options={[
+                    { value: '0', label: isEnglish ? 'UDP over TCP · Off' : 'UDP over TCP · 关闭' },
+                    { value: '1', label: 'UDP over TCP · v1' },
+                    { value: '2', label: 'UDP over TCP · v2' }
+                  ]}
+                  onChange={(v) => patch({ naiveUot: v !== '0', naiveUotVersion: Number(v) })}
+                />
               </div>
               <PrismTextField
                 surface="card"

@@ -1,5 +1,7 @@
 # Build Barium for macOS
 
+> This historical guide covers the Barium Electron package. For Radium v1.0.6 on macOS, see [release packaging](../rust-desktop/UPDATES.md) and [maintenance](../docs/maintenance.md).
+
 [Home](../README.en.md) · [简体中文](README.md) · [Installation guide](../docs/guide.en.md)
 
 The [read-only Rust Lab prototype](../rust-lab/README.md) has separate build and test scripts. The existing Electron build does not require Rust.

@@ -99,6 +99,7 @@ function extractDirectBypassArg(snap: StateSnapshot): string {
       if (
         r.invert ||
         r.ruleSets?.trim() ||
+        r.domainRegexes?.trim() ||
         r.ports?.trim() ||
         r.network?.trim() ||
         r.ipCidrs?.trim() ||
@@ -127,6 +128,7 @@ function extractDirectBypassArg(snap: StateSnapshot): string {
       r.invert ||
       r.originGroupId ||
       r.ruleSets?.trim() ||
+      r.domainRegexes?.trim() ||
       r.ports?.trim() ||
       r.network?.trim() ||
       r.ipCidrs?.trim() ||

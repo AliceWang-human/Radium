@@ -63,7 +63,7 @@ func (s *Server) applicationsCommands(probeCtx context.Context, method string, r
 		enable := p.Enable != nil && *p.Enable
 		if runtime.GOOS == "darwin" && enable {
 			if p.ExpectedPort == nil {
-				return nil, errors.New("local_port_not_ready")
+				return nil, errLocalPortNotReady
 			}
 			// Keep the confirmed listener alive through the protected write.
 			s.opMu.Lock()

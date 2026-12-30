@@ -27,7 +27,9 @@ import (
 
 	"github.com/hacrubin/hacbox/core-shared/internal/quicutil"
 	"github.com/hacrubin/hacbox/core-shared/internal/session"
+	"github.com/hacrubin/hacbox/core-shared/transportopt"
 
+	"github.com/hacrubin/hacbox/core-shared/internal/destination"
 	"github.com/sagernet/gvisor/pkg/buffer"
 	"github.com/sagernet/gvisor/pkg/tcpip"
 	"github.com/sagernet/gvisor/pkg/tcpip/adapters/gonet"
@@ -64,9 +66,10 @@ const (
 	capsuleTypeDatagram http3.CapsuleType = 0x00
 )
 
-// OutboundOptions configures an RFC 9484 CONNECT-IP over HTTP/3 MASQUE outbound
+// OutboundOptions configures an RFC 9484 CONNECT-IP over HTTP/2 or HTTP/3 MASQUE outbound
 // (compatible with Cloudflare WARP MASQUE and custom RFC 9484 CONNECT-IP servers).
 type OutboundOptions struct {
+	Transport string `json:"transport,omitempty"`
 	option.DialerOptions
 	option.ServerOptions
 	PrivateKey        string                           `json:"private_key,omitempty"`
@@ -94,10 +97,10 @@ type Outbound struct {
 	logger            logger.ContextLogger
 	dialer            N.Dialer
 	dnsRouter         adapter.DNSRouter
-	queryOpts         adapter.DNSQueryOptions
 	serverAddr        M.Socksaddr
 	tlsConfig         *tls.Config
 	connectURI        string
+	transport         string
 	mtu               uint32
 	localAddresses    []netip.Prefix
 	congestionControl string
@@ -108,6 +111,10 @@ type Outbound struct {
 func NewOutbound(ctx context.Context, _ adapter.Router, logger log.ContextLogger, tag string, options OutboundOptions) (adapter.Outbound, error) {
 	if strings.TrimSpace(options.Server) == "" {
 		return nil, E.New("masque: missing server")
+	}
+	transport := transportopt.Masque(options.Transport)
+	if transport != "h2" && transport != "h3" {
+		return nil, E.New("masque: expected h2 or h3")
 	}
 	if options.ServerPort == 0 {
 		options.ServerPort = 2408
@@ -126,8 +133,8 @@ func NewOutbound(ctx context.Context, _ adapter.Router, logger log.ContextLogger
 	if connectURI == "" {
 		connectURI = DefaultCloudflareURI
 	}
-	if _, err := url.Parse(connectURI); err != nil {
-		return nil, E.Cause(err, "masque: invalid uri")
+	if u, err := url.Parse(connectURI); err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return nil, E.New("masque: expected an HTTPS URI")
 	}
 
 	var sni string
@@ -160,10 +167,6 @@ func NewOutbound(ctx context.Context, _ adapter.Router, logger log.ContextLogger
 	}
 
 	dnsRouter := service.FromContext[adapter.DNSRouter](ctx)
-	var queryOpts adapter.DNSQueryOptions
-	if rd, ok := outboundDialer.(dialer.ResolveDialer); ok {
-		queryOpts = rd.QueryOptions()
-	}
 
 	networks := options.Network.Build()
 	if len(networks) == 0 {
@@ -175,10 +178,10 @@ func NewOutbound(ctx context.Context, _ adapter.Router, logger log.ContextLogger
 		logger:            logger,
 		dialer:            outboundDialer,
 		dnsRouter:         dnsRouter,
-		queryOpts:         queryOpts,
 		serverAddr:        options.ServerOptions.Build(),
 		tlsConfig:         tlsCfg,
 		connectURI:        connectURI,
+		transport:         transport,
 		mtu:               mtu,
 		localAddresses:    localAddrs,
 		congestionControl: options.CongestionControl,
@@ -207,6 +210,9 @@ func (h *Outbound) ensureTunnel(ctx context.Context) (*masqueTunnel, error) {
 }
 
 func (h *Outbound) dialTunnel(ctx context.Context) (*masqueTunnel, error) {
+	if h.transport == "h2" {
+		return h.dialHTTP2(ctx)
+	}
 	rawConn, err := h.dialer.DialContext(adapter.ContextForMultiplexSession(ctx), N.NetworkUDP, h.serverAddr)
 	if err != nil {
 		return nil, E.Cause(err, "masque: dial UDP")
@@ -298,7 +304,15 @@ func (h *Outbound) dialTunnel(ctx context.Context) (*masqueTunnel, error) {
 	}
 
 	useDatagrams := quicConn.ConnectionState().SupportsDatagrams.Remote && h3Client.Settings().EnableDatagrams
-	t, err := newMasqueTunnel(h.mtu, h.localAddresses, rawConn, quicConn, reqStream, useDatagrams)
+	carrier := capsuleChannel{Reader: reqStream, Writer: reqStream, close: func() {
+		_ = quicConn.CloseWithError(0, "closed")
+		_ = rawConn.Close()
+	}}
+	if useDatagrams {
+		carrier.datagrams = reqStream
+	}
+	carrier.quicSession = quicConn.Context()
+	t, err := h.openIPStack(carrier)
 	if err != nil {
 		_ = reqStream.Close()
 		_ = quicConn.CloseWithError(0, "netstack init failed")
@@ -312,26 +326,9 @@ func (h *Outbound) resolveDest(ctx context.Context, dst M.Socksaddr, t *masqueTu
 	if dst.IsIP() {
 		return dst, nil
 	}
-	var (
-		addrs []netip.Addr
-		err   error
-	)
-	if h.dnsRouter != nil {
-		addrs, err = h.dnsRouter.Lookup(ctx, dst.Fqdn, h.queryOpts)
-		if err != nil {
-			return M.Socksaddr{}, E.Cause(err, "masque: resolve ", dst.Fqdn)
-		}
-		if len(addrs) == 0 {
-			return M.Socksaddr{}, E.Cause(errors.New("no IP records"), "masque: resolve ", dst.Fqdn)
-		}
-	} else {
-		addrs, err = net.DefaultResolver.LookupNetIP(ctx, "ip", dst.Fqdn)
-		if err != nil || len(addrs) == 0 {
-			if err == nil {
-				err = errors.New("no IP records")
-			}
-			return M.Socksaddr{}, E.Cause(err, "masque: resolve ", dst.Fqdn)
-		}
+	addrs, err := destination.Lookup(ctx, h.dnsRouter, dst.Fqdn)
+	if err != nil {
+		return M.Socksaddr{}, E.Cause(err, "masque: resolve ", dst.Fqdn)
 	}
 	for _, a := range addrs {
 		a = a.Unmap()
@@ -342,7 +339,7 @@ func (h *Outbound) resolveDest(ctx context.Context, dst M.Socksaddr, t *masqueTu
 			return M.Socksaddr{Addr: a, Port: dst.Port}, nil
 		}
 	}
-	return M.Socksaddr{Addr: addrs[0].Unmap(), Port: dst.Port}, nil
+	return M.Socksaddr{}, E.New("masque: no destination matches tunnel address family")
 }
 
 func (h *Outbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
@@ -372,6 +369,16 @@ func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
 }
 
 // masqueTunnel couples a gVisor userspace IP stack to an HTTP/3 CONNECT-IP stream.
+// The virtual IP stack is shared by both HTTP versions. Only HTTP/3 may
+// negotiate unreliable datagrams in addition to the capsule stream.
+type capsuleChannel struct {
+	io.Reader
+	io.Writer
+	close       func()
+	rawIP       bool
+	datagrams   *http3.RequestStream
+	quicSession context.Context
+}
 type masqueTunnel struct {
 	mtu          uint32
 	ipStack      *stack.Stack
@@ -379,36 +386,19 @@ type masqueTunnel struct {
 	dispatcher   stack.NetworkDispatcher
 	inet4Addr    netip.Addr
 	inet6Addr    netip.Addr
-	rawConn      net.Conn
-	quicConn     *quic.Conn
-	reqStream    *http3.RequestStream
-	useDatagrams bool
+	carrier      capsuleChannel
 	writeMu      sync.Mutex
 	closed       chan struct{}
 	closeOnce    sync.Once
 }
 
-func newMasqueTunnel(
-	mtu uint32,
-	addrs []netip.Prefix,
-	rawConn net.Conn,
-	quicConn *quic.Conn,
-	reqStream *http3.RequestStream,
-	useDatagrams bool,
-) (*masqueTunnel, error) {
-	t := &masqueTunnel{
-		mtu:          mtu,
-		rawConn:      rawConn,
-		quicConn:     quicConn,
-		reqStream:    reqStream,
-		useDatagrams: useDatagrams,
-		closed:       make(chan struct{}),
-	}
+func (h *Outbound) openIPStack(carrier capsuleChannel) (*masqueTunnel, error) {
+	t := &masqueTunnel{mtu: h.mtu, carrier: carrier, closed: make(chan struct{})}
 	ipStack, err := tun.NewGVisorStackWithOptions((*masqueLinkEndpoint)(t), stack.NICOptions{}, true)
 	if err != nil {
 		return nil, err
 	}
-	for _, prefix := range addrs {
+	for _, prefix := range h.localAddresses {
 		addr := prefix.Addr().Unmap()
 		protoAddr := tcpip.ProtocolAddress{
 			AddressWithPrefix: tcpip.AddressWithPrefix{
@@ -430,14 +420,13 @@ func newMasqueTunnel(
 	}
 	t.ipStack = ipStack
 
-	if useDatagrams {
+	if carrier.datagrams != nil {
 		go t.readDatagramLoop()
 	}
 	go t.readCapsuleLoop()
-	go func() {
-		<-quicConn.Context().Done()
-		t.Shutdown()
-	}()
+	if carrier.quicSession != nil {
+		go func() { <-carrier.quicSession.Done(); t.Shutdown() }()
+	}
 	return t, nil
 }
 
@@ -445,28 +434,22 @@ func (t *masqueTunnel) Alive() bool {
 	select {
 	case <-t.closed:
 		return false
-	case <-t.quicConn.Context().Done():
-		return false
 	default:
-		return true
 	}
+	return t.carrier.quicSession == nil || t.carrier.quicSession.Err() == nil
 }
 
 func (t *masqueTunnel) Shutdown() {
 	t.closeOnce.Do(func() {
 		close(t.closed)
-		if t.ipStack != nil {
-			t.ipStack.Close()
-		}
-		_ = t.reqStream.Close()
-		_ = t.quicConn.CloseWithError(0, "closed")
-		_ = t.rawConn.Close()
+		t.carrier.close()
+		t.ipStack.Close()
 	})
 }
 
 func (t *masqueTunnel) readDatagramLoop() {
 	for {
-		b, err := t.reqStream.ReceiveDatagram(t.quicConn.Context())
+		b, err := t.carrier.datagrams.ReceiveDatagram(t.carrier.quicSession)
 		if err != nil {
 			return
 		}
@@ -476,14 +459,17 @@ func (t *masqueTunnel) readDatagramLoop() {
 
 func (t *masqueTunnel) readCapsuleLoop() {
 	defer t.Shutdown()
-	parser := http3.NewCapsuleParser(t.reqStream)
+	parser := http3.NewCapsuleParser(t.carrier.Reader)
 	for {
 		ct, r, err := parser.Next()
 		if err != nil {
 			return
 		}
-		data, err := io.ReadAll(io.LimitReader(r, 65536))
+		data, err := io.ReadAll(io.LimitReader(r, 65537))
 		if err != nil {
+			return
+		}
+		if len(data) > 65536 {
 			return
 		}
 		if ct == capsuleTypeDatagram {
@@ -496,12 +482,16 @@ func (t *masqueTunnel) handleIncomingPayload(raw []byte) {
 	if len(raw) < 2 {
 		return
 	}
-	// Strip RFC 9484 Context ID varint (must be 0 for IP payloads).
-	ctxID, n, err := quicvarint.Parse(raw)
-	if err != nil || ctxID != 0 || n >= len(raw) {
-		return
+	// Cloudflare HTTP/2 capsules can contain a bare IP packet. Otherwise
+	// RFC 9484 reserves context ID 0 for IP traffic.
+	pkt := raw
+	if !t.carrier.rawIP || raw[0]>>4 != 4 && raw[0]>>4 != 6 {
+		ctxID, n, err := quicvarint.Parse(raw)
+		if err != nil || ctxID != 0 || n >= len(raw) {
+			return
+		}
+		pkt = raw[n:]
 	}
-	pkt := raw[n:]
 	if len(pkt) < 1 {
 		return
 	}
@@ -531,13 +521,14 @@ func (t *masqueTunnel) sendIPPacket(pkt []byte) error {
 	if len(pkt) == 0 {
 		return nil
 	}
-	// Context ID 0 (1 byte 0x00) + raw IP packet.
-	payload := make([]byte, 1+len(pkt))
-	payload[0] = 0x00
-	copy(payload[1:], pkt)
+	payload := pkt
+	if !t.carrier.rawIP {
+		payload = make([]byte, 1+len(pkt))
+		copy(payload[1:], pkt)
+	}
 
-	if t.useDatagrams {
-		if err := t.reqStream.SendDatagram(payload); err == nil {
+	if t.carrier.datagrams != nil {
+		if err := t.carrier.datagrams.SendDatagram(payload); err == nil {
 			return nil
 		}
 	}
@@ -547,7 +538,7 @@ func (t *masqueTunnel) sendIPPacket(pkt []byte) error {
 	}
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
-	_, err := t.reqStream.Write(capBuf.Bytes())
+	_, err := t.carrier.Writer.Write(capBuf.Bytes())
 	return err
 }
 
@@ -694,14 +685,10 @@ func buildMasqueTLSConfig(privateKeyRaw, publicKeyRaw, sni string, insecure bool
 		if err != nil {
 			return nil, E.Cause(err, "masque: parse private_key")
 		}
-		certDER, err := generateSelfSignedClientCert(priv)
+		cfg.GetClientCertificate, err = clientCertificate(priv, time.Now)
 		if err != nil {
 			return nil, E.Cause(err, "masque: generate client cert")
 		}
-		cfg.Certificates = []tls.Certificate{{
-			Certificate: [][]byte{certDER},
-			PrivateKey:  priv,
-		}}
 	}
 
 	if strings.TrimSpace(publicKeyRaw) != "" {
@@ -791,13 +778,32 @@ func parsePublicKey(raw string) (crypto.PublicKey, error) {
 	return nil, E.New("unsupported peer public key format")
 }
 
-func generateSelfSignedClientCert(priv *ecdsa.PrivateKey) ([]byte, error) {
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(48 * time.Hour),
+// Preserve the configured client identity across long-lived sessions. A
+// reconnect may cross the expiry of the short-lived, generated certificate.
+func clientCertificate(priv *ecdsa.PrivateKey, clock func() time.Time) (func(*tls.CertificateRequestInfo) (*tls.Certificate, error), error) {
+	var mu sync.Mutex
+	var current *tls.Certificate
+	get := func(_ *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		now := clock()
+		if current != nil && !now.Before(current.Leaf.NotBefore) && now.Add(time.Hour).Before(current.Leaf.NotAfter) {
+			return current, nil
+		}
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(48 * time.Hour)}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+		if err != nil {
+			return nil, err
+		}
+		leaf, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil, err
+		}
+		current = &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv, Leaf: leaf}
+		return current, nil
 	}
-	return x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	_, err := get(nil)
+	return get, err
 }
 
 func decodeBase64Any(s string) ([]byte, error) {

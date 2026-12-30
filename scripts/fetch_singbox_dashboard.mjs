@@ -32,10 +32,7 @@ import { fileURLToPath } from 'node:url'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(__dirname, '..')
-// Pin upstream SagerNet/sing-box-dashboard gh-pages to a reviewed immutable commit SHA
-// for reproducible CI/release builds. Override explicitly via --ref when intentionally bumping.
-const DEFAULT_SHA256 = 'b50036e014f84e590146e1e85187952e13c98d6007329bf9dfb26078be32d58c'
-const DEFAULT_REF = 'bec64e5eed3044d9e651babe8314c72b160f73b9'
+import { DEFAULT_REF, DEFAULT_SHA256 } from './dashboard-pin.mjs'
 const ALLOWED_DESTS = [
   resolve(repoRoot, 'app', 'src', 'main', 'assets', 'sb-dashboard'),
   resolve(repoRoot, 'desktop', 'resources', 'sb-dashboard')

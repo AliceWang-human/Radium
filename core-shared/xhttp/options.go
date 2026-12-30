@@ -28,6 +28,9 @@ const (
 	defaultMinPostsInterval = 30
 	defaultPaddingMin       = 100
 	defaultPaddingMax       = 1000
+	maxPaddingBytes         = 64 << 10
+	maxPostBytes            = 8 << 20
+	maxIntervalMs           = 60_000
 )
 
 // IntRange parses either a single JSON integer ("1000000" or 1000000) or a hyphen range ("100-1000").
@@ -88,7 +91,7 @@ func ParseIntRange(raw string) (IntRange, error) {
 				return IntRange{}, err
 			}
 			if b < a {
-				a, b = b, a
+				return IntRange{}, fmt.Errorf("XHTTP: reversed integer range")
 			}
 			return IntRange{From: a, To: b}, nil
 		}
@@ -101,10 +104,10 @@ func ParseIntRange(raw string) (IntRange, error) {
 }
 
 func (r IntRange) Rand() int {
-	if r.To <= r.From {
+	if r.From < 0 || r.To <= r.From || r.To > 1<<31-1 {
 		return r.From
 	}
-	return r.From + mrand.IntN(r.To-r.From+1)
+	return r.From + int(mrand.Int64N(int64(r.To)-int64(r.From)+1))
 }
 
 // Options configures the XHTTP (Xray SplitHTTP) client transport.
@@ -145,11 +148,34 @@ type extraCamelOptions struct {
 	UplinkHTTPMethod   string               `json:"uplinkHTTPMethod,omitempty"`
 }
 
+// Bound both merged and directly constructed options before selecting a
+// random size. -1 is the documented legacy way to disable padding.
+func (o *Options) validate() error {
+	for _, item := range []struct {
+		field string
+		value *IntRange
+		max   int
+	}{
+		{"x_padding_bytes", o.XPaddingBytes, maxPaddingBytes},
+		{"sc_max_each_post_bytes", o.ScMaxEachPostBytes, maxPostBytes},
+		{"sc_min_posts_interval_ms", o.ScMinPostsInterval, maxIntervalMs},
+	} {
+		r := item.value
+		if r == nil || (item.field == "x_padding_bytes" && r.From == -1 && r.To == -1) {
+			continue
+		}
+		if r.From < 0 || r.To < r.From || r.To > item.max {
+			return fmt.Errorf("XHTTP: invalid %s range (0..%d)", item.field, item.max)
+		}
+	}
+	return o.Xmux.validate()
+}
+
 // ApplyExtra merges Xray's `extra` JSON (or camelCase fields) onto Options without overwriting explicit fields.
 func (o *Options) ApplyExtra() error {
 	raw := bytes.TrimSpace(o.Extra)
 	if len(raw) == 0 {
-		return nil
+		return o.validate()
 	}
 	// Unwrap stringified JSON objects (e.g. extra: "{\"xPaddingBytes\":\"100-500\"}")
 	if raw[0] == '"' {
@@ -208,7 +234,7 @@ func (o *Options) ApplyExtra() error {
 	if o.UplinkHTTPMethod == "" && ex.UplinkHTTPMethod != "" {
 		o.UplinkHTTPMethod = ex.UplinkHTTPMethod
 	}
-	return nil
+	return o.validate()
 }
 
 func (o *Options) NormalizedPath() string {
@@ -302,7 +328,7 @@ func (o *Options) BuildHeaders() http.Header {
 
 func (o *Options) ApplyPadding(req *http.Request) {
 	padLen := o.NormalizedPaddingRange().Rand()
-	if padLen <= 0 {
+	if padLen <= 0 || padLen > maxPaddingBytes {
 		return
 	}
 	padVal := strings.Repeat("X", padLen)

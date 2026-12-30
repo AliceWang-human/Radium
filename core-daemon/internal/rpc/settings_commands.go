@@ -58,6 +58,9 @@ func (s *Server) updateSettingsRPC(rawParams json.RawMessage) (any, error) {
 
 func (s *Server) checkSettingsPlan(prev model.AppSettings, plan settingsPlan) error {
 	candidate := plan.candidate
+	if _, err := model.ParseIntranet(candidate.IntranetBypass); err != nil {
+		return err
+	}
 	external := candidate.ExternalController
 	if model.DesktopNetwork() != nil {
 		if candidate.TunEnabled != prev.TunEnabled || candidate.SystemProxyEnabled != prev.SystemProxyEnabled {

@@ -1,5 +1,7 @@
 # Barium Rust Desktop Lab
 
+> 本文记录早期 Rust Desktop Lab，保留原版本语境。当前 Radium v1.0.6 使用 React、WebKit、Rust/Tauri 和 Go 网络核心。请从[构建与更新](../rust-desktop/UPDATES.md)或[维护说明](../docs/maintenance.md)进入。
+
 第 3 阶段的 [Radium（原 Rust Network Lab）](NETWORK.md) 使用独立安装目录、配置和辅助程序，支持系统代理、TUN、后台交接和恢复。第 4 阶段增加[可选的 Rust 更新与回退](UPDATES.md)。下文介绍保留的第 2 阶段无接管版本。各构建共用前端输出目录，请顺序构建。
 
 第 2 阶段在 Apple 芯片 Mac 上复用现有 React 页面、Go Lab 核心和规则集。Tauri 2 负责桌面窗口、原生菜单和进程管理。正式版仍使用 Electron。[上一阶段的只读原型](../rust-lab/README.md)保留独立入口。

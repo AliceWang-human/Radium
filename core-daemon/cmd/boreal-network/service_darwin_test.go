@@ -3,14 +3,18 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"io"
 	"net"
 	"os"
+	"os/exec"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -128,6 +132,10 @@ type testPeer struct {
 }
 
 func (f *fakeDrivers) connect(t *testing.T) *testPeer {
+	return f.connectContext(t, context.Background())
+}
+
+func (f *fakeDrivers) connectContext(t *testing.T, ctx context.Context) *testPeer {
 	t.Helper()
 	raw, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
 	if err != nil {
@@ -147,7 +155,7 @@ func (f *fakeDrivers) connect(t *testing.T) *testPeer {
 	t.Cleanup(p.disconnect)
 	go func() {
 		defer close(p.done)
-		f.handle(server)
+		f.serveSession(ctx, server)
 	}()
 	if err := client.SetDeadline(time.Now().Add(4 * time.Second)); err != nil {
 		t.Fatal(err)
@@ -524,11 +532,11 @@ func TestMacServiceProtectExternalProxy(t *testing.T) {
 
 func TestMacServiceCrashRecovery(t *testing.T) {
 	f := drivers(t)
-	f.fail["disable"] = 1
+	f.fail["disable"] = 3 // exhaust the bounded close retries
 	p := f.connect(t)
 	p.exchange(proxyFrame, replyOK)
 	p.disconnect()
-	f.check(t, "lock recover enable disable unlock")
+	f.check(t, "lock recover enable disable disable disable unlock")
 	probe := func(want byte) {
 		health := f.connect(t)
 		health.exchange(pingFrame, want)
@@ -634,4 +642,37 @@ func TestMacServicePingReportsExternalHandoff(t *testing.T) {
 	owner.exchange(closeFrame, replyOK)
 	owner.wait()
 	f.check(t, "lock recover enable disable unlock")
+}
+
+// Deliver SIGTERM only to a disposable copy of the test binary. Keep the
+// client socket open, as happens when the helper terminates before the UI.
+func TestMacServiceTerminateBeforeCore(t *testing.T) {
+	if os.Getenv("RADIUM_TEST_HELPER_TERM") != "1" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestMacServiceTerminateBeforeCore$")
+		cmd.Env = append(os.Environ(), "RADIUM_TEST_HELPER_TERM=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("termination: %s %v", out, err)
+		}
+		return
+	}
+	for _, tun := range []bool{false, true} {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+		f := drivers(t)
+		p := f.connectContext(t, ctx)
+		expected := "lock recover enable disable unlock"
+		if tun {
+			p.exchange(openFrame, replyOK).Close()
+			p.exchange(startFrame, replyOK)
+			p.exchange(tunProxyFrame, replyOK)
+			expected = "lock recover open start enable disable close unlock"
+		} else {
+			p.exchange(proxyFrame, replyOK)
+		}
+		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		p.wait()
+		stop()
+		f.check(t, expected)
+	}
 }

@@ -13,6 +13,27 @@ import (
 	N "github.com/sagernet/sing/common/network"
 )
 
+type egressPeerKey struct{}
+
+// Previews go only to the requesting desktop, including for a named policy
+// group. The final RPC reply remains authoritative if a preview is dropped.
+func (s *Server) egressPreview(ctx context.Context, id uint64, direct bool) func(model.EgressIpInfo) {
+	peer, _ := ctx.Value(egressPeerKey{}).(*clientConn)
+	if id == 0 || peer == nil {
+		return nil
+	}
+	return func(info model.EgressIpInfo) {
+		if ctx.Err() != nil {
+			return
+		}
+		info.IsDirect = info.IsDirect || direct
+		frame, err := marshalNotificationFrame("event/egressPreview", map[string]any{"previewId": id, "info": info})
+		if err == nil {
+			peer.enqueueNotification(frame, false, s.stopCh, false)
+		}
+	}
+}
+
 func (s *Server) statisticsCommands(probeCtx context.Context, method string, rawParams json.RawMessage) (any, error) {
 	switch method {
 	case "traffic/stats":
@@ -67,6 +88,7 @@ func (s *Server) statisticsCommands(probeCtx context.Context, method string, raw
 		var p struct {
 			OutboundTag string `json:"outboundTag"`
 			IdleOnce    bool   `json:"idleOnce"`
+			PreviewID   uint64 `json:"previewId"`
 		}
 		if len(rawParams) > 0 {
 			if err := json.Unmarshal(rawParams, &p); err != nil {
@@ -80,18 +102,22 @@ func (s *Server) statisticsCommands(probeCtx context.Context, method string, raw
 			return s.inspectIdleEgress(probeCtx, engine.InspectIdleEgressIP)
 		}
 		settings := s.store.Settings()
+		ctx, cancel := context.WithTimeout(probeCtx, 12*time.Second)
+		defer cancel()
 		proxyPort := 0
 		var proxyDialer N.Dialer
 		targetTag := strings.TrimSpace(p.OutboundTag)
 		isDirectTarget := false
 		if s.engine.IsRunning() && !strings.EqualFold(settings.OutboundMode, "DIRECT") {
 			proxyPort = settings.MixedPort
-			proxyDialer = s.engine.DialerForTag(targetTag)
+			var err error
+			proxyDialer, err = s.engine.EgressDialer(ctx, targetTag)
+			if err != nil {
+				return nil, err
+			}
 			isDirectTarget = s.engine.IsOutboundDirect(targetTag)
 		}
-		ctx, cancel := context.WithTimeout(probeCtx, 12*time.Second)
-		defer cancel()
-		info, err := engine.InspectEgressIP(ctx, proxyPort, proxyDialer)
+		info, err := engine.InspectEgressIP(ctx, proxyPort, proxyDialer, s.egressPreview(ctx, p.PreviewID, isDirectTarget))
 		if err != nil {
 			return nil, err
 		}

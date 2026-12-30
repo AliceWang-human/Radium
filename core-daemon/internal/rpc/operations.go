@@ -45,7 +45,7 @@ func (s *Server) scheduleRequest(owner *clientConn, req Request) action {
 	// trafficMu. The desktop can retire this poll while freezing all writes.
 	case "traffic/stats", "state/get", "ping", "core/stop", "urltest/cancel", "privilege/status", "logs/recent", "policy/list", "policy/runtimeGroups", "ruleset/list", "connections/list", "tailscale/status":
 		return s.streamDispatch(req)
-	case "ruleset/updateAll", "sync/push", "subscription/refreshAll":
+	case "ruleset/updateAll", "sync/push", "subscription/refreshAll", "backup/import", "sync/pull":
 		var p operationParams
 		if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
 			return immediate(nil, operation.ErrInvalid)
@@ -57,6 +57,8 @@ func (s *Server) scheduleRequest(owner *clientConn, req Request) action {
 			var budget time.Duration
 			switch req.Method {
 			case "ruleset/updateAll":
+				budget = 90 * time.Second
+			case "backup/import", "sync/pull":
 				budget = 90 * time.Second
 			case "sync/push":
 				budget = 35 * time.Second
@@ -79,13 +81,18 @@ func (s *Server) scheduleRequest(owner *clientConn, req Request) action {
 	if !s.operations.Enter() {
 		return immediate(nil, operation.ErrBusy)
 	}
-	dispatch := s.streamDispatch(req)
-	// On macOS the probe already has its stop-scoped context. Keep admission
-	// under the write fence, but do not count a network read as an active
-	// write until the HTTPS timeout. Stop and exitBackground cancel it.
-	if req.Method == "egress/inspect" && model.IsMacRelease() {
-		s.operations.Leave()
-		return dispatch
+	dispatch := s.clientDispatch(owner, req)
+	if spec, ok := writeSchemas[req.Method]; ok {
+		dispatch = spec.action(req.Params, dispatch)
+	}
+	// Each of these reads was bound to the current Mac stop generation
+	// in streamDispatch. Do not wait for a network timeout to authorize Stop.
+	if model.IsMacRelease() {
+		switch req.Method {
+		case "egress/inspect", "urltest/batch", "policy/testGroup", "tailscale/ping":
+			s.operations.Leave()
+			return dispatch
+		}
 	}
 	return func() (any, error) { defer s.operations.Leave(); return dispatch() }
 }
@@ -100,6 +107,9 @@ func operationResult(result any, err error) (json.RawMessage, string) {
 			return nil, errUploadReceipt.Error()
 		}
 		return nil, publicProblem(err).Code
+	}
+	if _, ok := result.(model.StateSnapshot); ok {
+		return json.RawMessage(`{"ok":true}`), ""
 	}
 	if data, ok := result.(map[string]any); ok {
 		summary := make(map[string]any)

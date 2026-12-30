@@ -1,7 +1,7 @@
 // A dropped reply does not imply that a write failed. Track durable IDs only
 // for the lifetime of the issuing core. A replacement may serve the same file.
 const batch = 'subscription/refreshAll'
-const tracked = new Set([batch, 'ruleset/updateAll', 'sync/push'])
+const tracked = new Set([batch, 'ruleset/updateAll', 'sync/push', 'sync/pull', 'backup/import'])
 type Call = <T>(method: string, params?: unknown) => Promise<T>
 export type OperationResult = {
   updatedGroups?: number
@@ -171,9 +171,11 @@ export class CoreOperations implements OperationBridge {
     this.release(s, job, !!status)
   }
 
-  async run<T>(method: string, params?: unknown): Promise<T> {
+  async run<T>(method: string, params?: unknown,
+    submit?: (receipt?: {operationId: string; operationInstance: string}) => Promise<T>
+  ): Promise<T> {
     const s = this.session
-    if (!s || !tracked.has(method)) return this.call<T>(method, params)
+    if (!s || !tracked.has(method)) return submit ? submit() : this.call<T>(method, params)
     if (Array.from(s.jobs.values()).some(j => j.status.method === method && !j.status.finished)) {
       throw new Error('operation_busy')
     }
@@ -185,7 +187,8 @@ export class CoreOperations implements OperationBridge {
     if (method === batch) void this.poll(s, job, true)
     let ack = true
     try {
-      const result = await this.call<T>(method, { ...payload, ...this.params(s, job) })
+      const receipt = this.params(s, job)
+      const result = await (submit ? submit(receipt) : this.call<T>(method, { ...payload, ...receipt }))
       if (s !== this.session) throw new Error(unknown)
       return result
     } catch (e) {

@@ -89,7 +89,7 @@ func TestMacProbeLiveAndBatchParity(t *testing.T) {
 	transient.Store(true)
 	check(ids[:1], true, 3)
 	reject.Store(true)
-	check(ids[:1], false, 2)
+	check(ids[:1], false, 1) // a captive portal is not a transient failure
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := s.runUrlTestBatchWithContext(ctx, urlTestRequest{ProfileIDs: ids[:1]}); !errors.Is(err, context.Canceled) {

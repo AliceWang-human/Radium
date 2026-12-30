@@ -23,7 +23,7 @@ func TestReviewV105A09Address(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := auditTransport(`{"ip":"` + tc.ip + `","isp":{"org":"Example"}}`)
 			idle, _ := inspectIdleEgressIP(context.Background(), tr)
-			active := raceEgressEndpoints(context.Background(), &http.Client{Transport: tr}, []egressEndpoint{ipQueryEndpoint}, false)
+			active, _ := raceEgressEndpoints(context.Background(), &http.Client{Transport: tr}, []egressEndpoint{ipQueryEndpoint}, false, nil)
 			t.Logf("AUDIT A09 address=%s idle_accepted=%t regular_accepted=%t", tc.name, idle != nil, active != nil)
 			if (idle != nil) != tc.valid || tc.valid != (net.ParseIP(tc.ip) != nil) {
 				t.Fatal("invalid idle control")

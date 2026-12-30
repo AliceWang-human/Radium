@@ -1,3 +1,4 @@
+import { probeTiming } from '@/utils/probeTiming'
 import { MacLocalPortPanel, MacPortDialog } from '@/components/MacLocalPort'
 import { defaultMixedPort, isMacDesktop, macEdition } from '@/utils/identity'
 import { macText, macEgressLabel, macActiveModes, macNetworkError, macPowerState, macProxyWarning, modeRequest, isCurrentRequest, type MacMode } from '@/utils/macAccess'
@@ -6,6 +7,7 @@ import { CountryFlagSvg } from '@/components/CountryFlagSvg'
 import {
   DesktopCompactBody,
   DesktopFocusBody,
+  EgressExpandedDrawer,
   DesktopLandmarkBody,
   DesktopStylePickerDialog,
   loadDesktopDashboardStyle,
@@ -13,7 +15,8 @@ import {
   type DesktopDashboardStyle,
   type DesktopIntakeItem
 } from '@/components/DashboardStylesDesktop'
-import { buildDesktopPolicyModels, probeFailureLabel, QuietLatencySpan } from '@/components/PolicyGroupsPanel'
+import { useDashboardRoute } from '@/components/useDashboardRoute'
+import { probeFailureLabel, QuietLatencySpan } from '@/components/PolicyGroupsPanel'
 import { TrafficChart } from '@/components/TrafficChart'
 import { resolveStrings, systemProxyBadge } from '@/i18n/strings'
 import { HacIcon } from '@/prism/HacIcon'
@@ -35,7 +38,7 @@ import {
   SectionHeader,
   TinyTagPill
 } from '@/prism/PrismKit'
-import { resolveActiveGroupId, useAppStore } from '@/store/useAppStore'
+import { useAppStore } from '@/store/useAppStore'
 import { formatBytes, formatDuration, formatSpeed, maskIp, protocolShortTag } from '@/utils/format'
 import { desktopNetwork, resolveMacSystemProxyCheck, resolveWinBridgeRuntimeState, type OutboundMode } from '@shared/types'
 
@@ -54,13 +57,9 @@ export const DashboardPage: React.FC = () => {
   const dismissRecovery = useAppStore(s => s.dismissMacRecovery)
   const stats = useAppStore((s) => s.stats)
   const history = useAppStore((s) => s.trafficHistory)
-  const groups = useAppStore((s) => s.groups)
-  const profiles = useAppStore((s) => s.profiles)
-  const policyGroups = useAppStore((s) => s.policyGroups)
-  const runtimeGroups = useAppStore((s) => s.runtimeGroups)
   const testingGroupTags = useAppStore((s) => s.testingGroupTags)
-  const egressTargetGroupTag = useAppStore((s) => s.egressTargetGroupTag)
-  const egressIp = useAppStore((s) => s.egressIp)
+  const egressIp = useAppStore((s) => s.egressPreview ?? s.egressIp)
+  const pendingOrg = useAppStore((s) => Boolean(s.egressPreview))
   const egressLoading = useAppStore((s) => s.egressLoading)
   const egressError = useAppStore((s) => s.egressError)
   const lastDirectCountryCode = useAppStore((s) => s.lastDirectCountryCode)
@@ -82,6 +81,7 @@ export const DashboardPage: React.FC = () => {
   const openGuide = useAppStore((s) => s.openGuide)
   const toast = useAppStore((s) => s.toast)
 
+  const [reclaiming, setReclaiming] = useState(false)
   const [ipRevealed, setIpRevealed] = useState(false)
   const [detailsExpanded, setDetailsExpanded] = useState(false)
   const [elapsedMs, setElapsedMs] = useState(0)
@@ -119,6 +119,19 @@ export const DashboardPage: React.FC = () => {
   const isStopping = status?.state === 'STOPPING'
   const isTransitioning = status?.state === 'STARTING' || isStopping || Boolean(networkAction)
   const t = macText(settings?.language)
+  async function reclaimProxy() {
+    if (reclaiming || status?.systemProxyChange !== 'disabled') return
+    setReclaiming(true)
+    try {
+      const result = await window.hacbox.rpc<{ ok: boolean }>('core/reclaimSystemProxy', {
+        instance: status.serverInstanceId, revision: status.statusRevision
+      })
+      if (!result.ok) throw new Error('changed')
+      toast(t('已重新接管系统代理', '已重新接管系統代理', 'System proxy reclaimed'), 'success')
+    } catch {
+      toast(t('未能接管，请检查系统代理是否已由其他应用启用。', '未能接管，請檢查系統代理是否已由其他應用程式啟用。', 'Could not reclaim the system proxy. Check for another active proxy.'), 'error')
+    } finally { setReclaiming(false) }
+  }
   const failureLabel = probeFailureLabel(strings.timeout, t)
   const offlineLabel = t('内核离线', '核心離線', 'Core offline')
   const unknownMode = t('网络状态未知', '網路狀態未知', 'Network status unknown')
@@ -155,36 +168,8 @@ export const DashboardPage: React.FC = () => {
     }
   }, [isRunning, isStopping, status?.connectedSinceMs])
 
-  const selectedProfile = status?.selectionRecoveryPending ? null : profiles.find((p) => p.id === settings?.selectedProfileId) || null
-  const activeGroupId = resolveActiveGroupId(groups, profiles, settings)
-  const isEnglish = (settings?.language || 'ZH_CN').toUpperCase().startsWith('EN')
-  const isPolicyMode = Boolean(settings?.policyGroupsEnabled)
-  const activeGroup = groups.find((g) => g.id === activeGroupId) || null
-  const scopedPolicyGroups = useMemo(() => {
-    if (!isPolicyMode) return []
-    const isFull =
-      activeGroup?.importMode === 'FULL_CONFIG' &&
-      policyGroups.some((pg) => (pg.originGroupId || 0) === activeGroup.id)
-    const originId = isFull && activeGroup ? activeGroup.id : 0
-    return policyGroups.filter((pg) => (pg.originGroupId || 0) === originId)
-  }, [isPolicyMode, policyGroups, activeGroup])
-  const policyModels = useMemo(() => {
-    if (!isPolicyMode) return []
-    return buildDesktopPolicyModels(
-      scopedPolicyGroups,
-      runtimeGroups,
-      profiles,
-      settings?.stripGroupEmojis ?? true,
-      isEnglish,
-      activeGroupId,
-      { summaryOnly: true, selectionPending: status?.selectionRecoveryPending }
-    )
-  }, [isPolicyMode, settings?.stripGroupEmojis, scopedPolicyGroups, runtimeGroups, profiles, isEnglish, activeGroupId, status?.selectionRecoveryPending])
-  const primaryPolicy = policyModels[0] || null
-  const activeEgressGroup = useMemo(() => {
-    if (!isPolicyMode || !isRunning || isDirectMode || policyModels.length === 0) return null
-    return policyModels.find((m) => m.tag === egressTargetGroupTag) || policyModels[0]
-  }, [isPolicyMode, isRunning, isDirectMode, policyModels, egressTargetGroupTag])
+  const { selectedProfile, activeGroupId, isEnglish, isPolicyMode, policyModels, primaryPolicy, activeEgressGroup } =
+    useDashboardRoute(settings, status)
   const dotColor = offline || warning || isTransitioning ? 'var(--hb-amber)' : isRunning ? 'var(--hb-primary)' : 'var(--hb-text-faint)'
 
   // The running bit and an exit IP alone cannot confirm a system-wide route.
@@ -437,7 +422,8 @@ export const DashboardPage: React.FC = () => {
     ? {text: t('风险未知','風險未知','Unknown risk'), color: 'var(--hb-text-muted)'} : null)
   const typeLabel = ipTypeText(egressIp?.ipType) ||
     (egressIp?.ipType === 'UNKNOWN' ? t('类型未知','類型未知','Unknown type') : '')
-  const orgSummary = egressIp ? (egressIp.org || egressIp.asn || '') : ''
+  const previousResult = Boolean(egressIp && !pendingOrg && (egressLoading || egressError))
+  const orgSummary = egressIp?.org || (pendingOrg ? strings.egressPendingOrg : egressIp?.asn || strings.egressDetailsLabel)
   const locationText = egressIp
     ? [egressIp.country || egressIp.countryCode, egressIp.city]
         .filter((v, i, arr) => Boolean(v) && (i === 0 || v?.toLowerCase() !== arr[0]?.toLowerCase()))
@@ -575,6 +561,8 @@ export const DashboardPage: React.FC = () => {
     testingGroupTags,
     egressIp,
     egressLoading,
+    pendingOrg,
+    previousResult,
     lastDirectCountryCode,
     ipRevealed,
     detailsExpanded,
@@ -605,7 +593,9 @@ export const DashboardPage: React.FC = () => {
     onToggleDetailsExpanded: () => setDetailsExpanded((v) => !v),
     onRefreshEgressIp: refreshEgress,
     onCopyIp: (ip: string) => {
-      void window.hacbox.writeClipboard(ip).then(() => toast(strings.copied, 'success'))
+      void window.hacbox.writeClipboard(ip)
+        .then(() => toast(strings.copied, 'success'))
+        .catch(() => toast(t('复制 IP 失败', '複製 IP 失敗', 'Could not copy IP'), 'error'))
     },
     onOpenTrafficStats: () => openSubPage('traffic_stats'),
     onOpenConnections: () => openSubPage('connections'),
@@ -639,6 +629,10 @@ export const DashboardPage: React.FC = () => {
               <div className="font-medium">{warning.local}</div>
               <span>{recovery ? macNetworkError(recoveryError, settings?.language) : warning.label}</span>
             </div>
+            {!recovery && status?.systemProxyChange === 'disabled' &&
+              <PrismPillButton size="sm" disabled={reclaiming || power.disabled} onClick={() => void reclaimProxy()}>
+                {t('重新接管', '重新接管', 'Reclaim')}
+              </PrismPillButton>}
             {warning.retry && <PrismPillButton size="sm" disabled={power.disabled} onClick={toggle}>{cancelLabel || warning.retry}</PrismPillButton>}
             {recovery && <button type="button" aria-label={recoveryLabel} title={recoveryLabel}
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 focus-visible:outline-2 cursor-pointer"
@@ -771,8 +765,8 @@ export const DashboardPage: React.FC = () => {
 
                       {egressIp && (
                         <TinyTagPill
-                          text={egressLoading || egressError
-                            ? t('上次结果', '上次結果', 'Previous result')
+                          text={previousResult
+                            ? strings.egressPrevious
                             : egressIp.isDirect ? strings.egressDirect : strings.egressProxy}
                           accentColor={egressIp.isDirect ? undefined : 'var(--hb-primary)'}
                         />
@@ -807,19 +801,24 @@ export const DashboardPage: React.FC = () => {
                 </PrismTooltip>
               </div>
 
-              {/* Dedicated full-width Organization row (click to expand untruncated ASN/Region/Full IP) */}
-              {egressIp && orgSummary && (
+              {egressIp && (
                 <div className="mt-3">
                   <button
                     type="button"
+                    aria-expanded={detailsExpanded}
+                    aria-label={strings.egressDetailsLabel}
                     onClick={() => setDetailsExpanded((v) => !v)}
                     className="w-full flex items-center justify-between gap-2 py-1 rounded-lg text-left cursor-pointer hover:opacity-85 transition-opacity"
                   >
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-[11px] font-medium shrink-0" style={{ color: 'var(--hb-text-faint)' }}>
-                        {strings.orgLabel}
+                      {!detailsExpanded && egressIp.org && (
+                        <span className="text-[11px] font-medium shrink-0" style={{ color: 'var(--hb-text-muted)' }}>
+                          {strings.orgLabel}
+                        </span>
+                      )}
+                      <span className="text-[12.5px] font-medium truncate">
+                        {detailsExpanded ? strings.egressDetailsLabel : orgSummary}
                       </span>
-                      <span className="text-[12.5px] font-medium truncate">{orgSummary}</span>
                     </div>
                     <HacIcon
                       glyph="ChevronDown"
@@ -832,31 +831,7 @@ export const DashboardPage: React.FC = () => {
                     />
                   </button>
 
-                  {detailsExpanded && (
-                    <div className="mt-2 pt-2.5 space-y-1.5 text-[12px]" style={{ borderTop: '1px solid var(--hb-divider)' }}>
-                      <DetailLine label={strings.orgLabel} value={egressIp.org || '--'} />
-                      {egressIp.asn && <DetailLine label="ASN" value={egressIp.asn} mono />}
-                      {locationText && <DetailLine label={strings.egressLocationLabel} value={locationText} />}
-                      <div className="flex items-center justify-between gap-2">
-                        <DetailLine label={strings.egressFullIpLabel} value={egressIp.ip} mono />
-                        <PrismTooltip content={strings.copyIp}>
-                          <button
-                            type="button"
-                            aria-label={strings.copyIp}
-                            onClick={async () => {
-                              await window.hacbox.writeClipboard(egressIp.ip)
-                              toast(strings.copied, 'success')
-                            }}
-                            className="h-6 w-6 rounded-full flex items-center justify-center shrink-0 cursor-pointer hover:opacity-80"
-                            style={{ backgroundColor: 'var(--hb-block)' }}
-                          >
-                            <HacIcon glyph="Copy" size={12} color="var(--hb-text-muted)" />
-                          </button>
-                        </PrismTooltip>
-                      </div>
-                      {egressIp.source && <DetailLine label={strings.egressSourceLabel} value={egressIp.source} mono />}
-                    </div>
-                  )}
+                  {detailsExpanded && <EgressExpandedDrawer p={sharedStyleProps} />}
                 </div>
               )}
             </div>
@@ -1022,6 +997,7 @@ export const DashboardPage: React.FC = () => {
                               e.stopPropagation()
                               void testProfiles([selectedProfile.id])
                             }}
+                            title={probeTiming(selectedProfile.measurement?.timing, settings?.language)}
                             className="px-1.5 py-1 rounded-[8px] cursor-pointer hover:opacity-80"
                           >
                             <QuietLatencySpan
@@ -1267,15 +1243,6 @@ export const DashboardPage: React.FC = () => {
     </PrismPageShell>
   )
 }
-
-const DetailLine: React.FC<{ label: string; value: string; mono?: boolean }> = ({ label, value, mono }) => (
-  <div className="flex items-baseline gap-3 min-w-0">
-    <span className="text-[11px] shrink-0 w-12" style={{ color: 'var(--hb-text-faint)' }}>
-      {label}
-    </span>
-    <span className={`text-[12px] break-all hb-select-text ${mono ? 'hb-mono' : ''}`}>{value}</span>
-  </div>
-)
 
 const IntakeSwitchTile: React.FC<{
   glyph: DesktopIntakeItem['glyph']

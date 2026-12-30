@@ -10,10 +10,22 @@ import (
 	"time"
 
 	"github.com/gofrs/uuid/v5"
-	"github.com/hacrubin/hacbox/core-shared/ssplugin"
 	"github.com/sagernet/sing-box/transport/sip003"
 	"github.com/sagernet/sing-shadowsocks2"
+
+	"github.com/hacrubin/hacbox/core-shared/ssplugin"
+	"github.com/hacrubin/hacbox/core-shared/transportopt"
 )
+
+// Hysteria2Obfs also normalizes profiles saved before import normalization.
+// Hysteria v1 uses this field differently and must keep its original bytes.
+func Hysteria2Obfs(raw string) string {
+	kind := strings.ToLower(strings.TrimSpace(raw))
+	if kind == "none" {
+		return ""
+	}
+	return kind
+}
 
 func SSCipher(raw string) string {
 	switch name := strings.ToLower(strings.TrimSpace(raw)); name {
@@ -103,6 +115,17 @@ func hopIntervals(raw string) (string, string, error) {
 // option values or subscription URLs in an error intended for the UI.
 func CompatibilityError(c ProxyConfig) error {
 	switch strings.ToUpper(string(c.Protocol)) {
+	case "MASQUE":
+		if v := transportopt.Masque(c.MasqueNetwork); v != "h2" && v != "h3" {
+			return errors.New("unsupported MASQUE transport (use h2 or h3)")
+		}
+	case "NAIVE":
+		if c.NaiveUot && (c.NaiveUotVersion < 0 || c.NaiveUotVersion > 2) {
+			return errors.New("unsupported Naive UDP over TCP version (use 1 or 2)")
+		}
+		if c.NaiveQuic && strings.TrimSpace(c.UtlsFingerprint) != "" {
+			return errors.New("Naive QUIC does not support browser fingerprints; clear the fingerprint or use HTTPS")
+		}
 	case "SHADOWSOCKS":
 		plugin := SSPlugin(c.Plugin)
 		if plugin != "" {
@@ -145,8 +168,8 @@ func CompatibilityError(c ProxyConfig) error {
 				return err
 			}
 		}
-		if strings.EqualFold(string(c.Protocol), "HYSTERIA2") && c.ObfsType != "" {
-			if (c.ObfsType != "salamander" && c.ObfsType != "gecko") || c.ObfsPassword == "" {
+		if kind := Hysteria2Obfs(c.ObfsType); strings.EqualFold(string(c.Protocol), "HYSTERIA2") && kind != "" {
+			if (kind != "salamander" && kind != "gecko") || c.ObfsPassword == "" {
 				return errors.New("invalid Hysteria2 obfuscation")
 			}
 		}
@@ -176,4 +199,33 @@ func CompatibilityError(c ProxyConfig) error {
 		}
 	}
 	return nil
+}
+
+// IncompatibleField turns the compiler result into a fixed, non-secret label.
+// It never evaluates a second set of compatibility rules.
+func IncompatibleField(err error) string {
+	if err == nil {
+		return ""
+	}
+	message := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(message, "udp over tcp"):
+		return "udp-over-tcp-version"
+	case strings.Contains(message, "fingerprint"):
+		return "fingerprint"
+	case strings.Contains(message, "plugin") || strings.Contains(message, "obfs"):
+		return "plugin / plugin-opts"
+	case strings.Contains(message, "cipher"):
+		return "cipher / password"
+	case strings.Contains(message, "hop interval"):
+		return "hop-interval"
+	case strings.Contains(message, "reality"):
+		return "reality"
+	case strings.Contains(message, "transport"):
+		return "transport"
+	case strings.Contains(message, "shadowsocksr"):
+		return "SSR"
+	default:
+		return "protocol"
+	}
 }

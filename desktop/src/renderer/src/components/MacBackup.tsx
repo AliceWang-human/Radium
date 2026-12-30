@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import { resolveStrings } from '@/i18n/strings'
-import { PrismDialog, PrismHairlineDivider, PrismPillButton, PrismSettingRow, PrismTextField } from '@/prism/PrismKit'
+import { PrismDialog, PrismHairlineDivider, PrismPillButton, PrismSettingRow, PrismSelect, PrismTextField } from '@/prism/PrismKit'
 import { useAppStore } from '@/store/useAppStore'
 import { macText } from '@/utils/macAccess'
 import {
-  missingRuleFiles, describeRuleFiles, missingPolicyNodes, validBackupPassword, type BackupCounts, type BackupIssue, type BackupSelection, type MacBackupBridge
+  missingRuleFiles, describeRuleFiles, missingPolicyNodes, validBackupPassword, type BackupCounts, type GroupPlan, type BackupIssue, type BackupSelection, type MacBackupBridge
 } from '@shared/mac-backup'
 
-type Step = { kind: 'save' } | { kind: 'unlock'; file: BackupSelection } |
+type Step = { kind: 'save'; group?: number; plan?: GroupPlan } | { kind: 'unlock'; file: BackupSelection } |
   { kind: 'review'; file: BackupSelection; counts: BackupCounts }
 
 export function MacBackupRows() {
   const lang = useAppStore(s => s.settings?.language ?? 'ZH_CN')
+  const groups = useAppStore(s => s.groups)
   const stopped = useAppStore(s => !s.coreDisconnected && s.status?.state === 'STOPPED' && !s.status.proxyRecoveryPending)
   const offline = useAppStore(s => s.coreDisconnected)
   const toast = useAppStore(s => s.toast)
@@ -29,6 +30,7 @@ export function MacBackupRows() {
       'Stop the proxy manually before restoring.'),
     backup_missing_node: t('有节点已失效，请先检查策略组、路由和代理链。', '有節點已失效，請先檢查策略組、路由和代理鏈。',
       'Missing nodes. Check policy groups, rules and proxy chains before exporting.'),
+    backup_unconfirmed: t('上次恢复结果待核对。请先查看分组，避免重复导入。','請先查看群組，避免重複匯入。','Check the local groups before repeating this restore.'),
     backup_failed: t('备份操作失败，请检查文件或核心连接。', '備份操作失敗，請檢查檔案或核心連線。',
       'Backup failed. Check the file and core connection.')
   }
@@ -110,13 +112,28 @@ export function MacBackupRows() {
     else await preview(bridge, file, '')
   })
 
+  const pickScope = (id: number) => {
+    if (working.current) return
+    setStep({ kind: 'save', group: id })
+    if (id) void run(async bridge => {
+      if (!bridge.planGroup) return
+      const result = await bridge.planGroup(id)
+      if (!active.current) return
+      if (result.ok) setStep({ kind: 'save', group: id, plan: result.value })
+      else toast(issues[result.error], 'error')
+    })
+  }
+
   const mismatch = step?.kind === 'save' && repeat !== password
   const submit = () => {
     if (!step || !validBackupPassword(password) || mismatch) return
     void run(async bridge => {
       if (step.kind === 'unlock') return preview(bridge, step.file, password)
       if (step.kind !== 'save') return
-      const result = await bridge.save(password)
+      if (step.group && !(step.plan && bridge.saveGroup)) return
+      const result = step.group
+        ? await bridge.saveGroup!(step.group, step.plan!.token, password)
+        : await bridge.save(password)
       if (!active.current) return
       close()
       if (!result.ok && result.error === 'backup_missing_node') {
@@ -181,24 +198,44 @@ export function MacBackupRows() {
               {!!step.counts.ruleDependencies?.length && <p className="text-xs max-h-40 overflow-auto whitespace-pre-wrap break-words">
                 {describeRuleFiles(step.counts.ruleDependencies, t)}
               </p>}
+               {step.counts.appendGroup ? (
+                <p>{t('新增一个本地分组，原有分组和规则保持不变。', '新增一個本機群組，既有群組和規則保持不變。', 'Add one local group. Existing groups and rules are kept.')}</p>
+              ) : <>
               {window.hacbox.macShare && <p className="font-semibold">{t('包含所有分组。不会与本机数据合并，建议先导出当前配置。',
                 '包含所有群組。不會與本機資料合併，建議先匯出目前設定。',
                 'All groups will be replaced. Export the current configuration first if you need a copy.')}</p>}
               <p>{t('恢复将替换现有配置。本机的端口、系统代理、TUN 开关、启动和同步设置会保留。',
                 '還原將取代目前設定。本機的連接埠、系統代理、TUN 開關、啟動和同步設定會保留。',
                 'Restoring replaces your configuration. This Mac keeps its ports, system proxy and TUN switches, startup and sync settings.')}</p>
+              </>}
               {!stopped && <p role="alert">{issues.backup_requires_stopped}</p>}
               <div className="flex justify-end gap-2">
                 <PrismPillButton variant="ghost" disabled={busy} onClick={close}>{strings.cancel}</PrismPillButton>
-                <PrismPillButton variant="danger" disabled={busy || !stopped || missingRuleFiles(step.counts.ruleDependencies)} onClick={confirm}>
-                  {t('确认替换并恢复', '確認取代並還原', 'Replace and restore')}
+                <PrismPillButton variant={step.counts.appendGroup ? "primary" : "danger"} disabled={busy || !stopped || missingRuleFiles(step.counts.ruleDependencies)} onClick={confirm}>
+                  {step.counts.appendGroup ? t('添加分组', '新增群組', 'Add group') : t('确认替换并恢复', '確認取代並還原', 'Replace and restore')}
                 </PrismPillButton>
               </div>
             </div>
           ) : (
             <form autoComplete="off" className="space-y-4 text-[13px] leading-relaxed"
               onSubmit={event => { event.preventDefault(); submit() }}>
-              {step.kind === 'save' && window.hacbox.macShare && (
+              {step.kind === 'save' && window.hacbox.macBackup?.planGroup && (
+                <PrismSelect size="field" value={String(step.group || 0)}
+                  options={[{ value: '0', label: t('全部配置', '全部設定', 'Full backup') }, ...groups.map(g => ({
+                    value: String(g.id), label: t('单组', '單一群組', 'Group') + ' · ' + g.name
+                  }))]} onChange={value => pickScope(Number(value))} />
+              )}
+              {step.kind === 'save' && !!step.group && (
+                <div className="space-y-1 max-h-36 overflow-auto break-words">
+                  <p>{t('包含节点凭据和组内策略，不含订阅网址、Hosts 和路由。', '包含節點憑證和群組內策略，不含訂閱網址、Hosts 和路由。', 'Includes node credentials and self-contained policies. Excludes the feed URL, hosts and routes.')}</p>
+                  {step.plan && <>
+                    <p>{t('节点', '節點', 'Nodes')} {step.plan.profiles} · {t('策略组', '策略群組', 'Policies')} {step.plan.policyGroups}</p>
+                    {!!step.plan.skippedPolicies?.length && <p>{t('跨组或缺少依赖', '跨群組或缺少依賴', 'External or missing dependencies')} · {step.plan.skippedPolicies.join('、')}</p>}
+                    {!!step.plan.skippedRules?.length && <p>{t('未包含的规则', '未包含的規則', 'Excluded rules')} · {step.plan.skippedRules.join('、')}</p>}
+                  </>}
+                </div>
+              )}
+              {step.kind === 'save' && !step.group && window.hacbox.macShare && (
                 <p>{t('导出全部分组、节点凭据、订阅网址和规则。请将密码与加密文件分开传递。',
                   '匯出所有群組、節點憑證、訂閱網址和規則。請將密碼和加密檔案分開傳送。',
                   'Includes every group, node credentials, subscription URLs and rules. Send the password separately.')}</p>
@@ -222,7 +259,7 @@ export function MacBackupRows() {
               <div className="flex justify-end gap-2">
                 <PrismPillButton variant="ghost" disabled={busy} onClick={close}>{strings.cancel}</PrismPillButton>
                 <PrismPillButton type="submit" variant="primary"
-                  disabled={busy || offline || !validBackupPassword(password) || mismatch || (step.kind === 'unlock' && !stopped)}>
+                  disabled={busy || offline || (step.kind === 'save' && !!step.group && !step.plan) || !validBackupPassword(password) || mismatch || (step.kind === 'unlock' && !stopped)}>
                   {step.kind === 'save' ? t('选择保存位置', '選擇儲存位置', 'Save as…') : t('预览', '預覽', 'Preview')}
                 </PrismPillButton>
               </div>

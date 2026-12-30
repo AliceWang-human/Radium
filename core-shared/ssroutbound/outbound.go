@@ -168,15 +168,36 @@ type lazyAddrConn struct {
 	writeMu   sync.Mutex
 }
 
+// Server-first protocols need the address even when the client has no
+// payload. If another writer is already sending it, let reads progress.
+func (c *lazyAddrConn) Read(p []byte) (int, error) {
+	if len(p) > 0 && c.writeMu.TryLock() {
+		var err error
+		if !c.sentAddr {
+			_, err = c.writeLocked(nil)
+		}
+		c.writeMu.Unlock()
+		if err != nil {
+			return 0, err
+		}
+	}
+	return c.Conn.Read(p)
+}
+
 func (c *lazyAddrConn) Write(p []byte) (int, error) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	return c.writeLocked(p)
+}
+
+func (c *lazyAddrConn) writeLocked(p []byte) (int, error) {
 	if !c.sentAddr {
 		c.sentAddr = true
 		combined := make([]byte, len(c.addrBytes)+len(p))
 		copy(combined, c.addrBytes)
 		copy(combined[len(c.addrBytes):], p)
 		if _, err := c.Conn.Write(combined); err != nil {
+			_ = c.Conn.Close()
 			return 0, err
 		}
 		return len(p), nil

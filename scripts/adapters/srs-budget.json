@@ -1,0 +1,42 @@
+{
+  "id": "srs-budget",
+  "module": "github.com/sagernet/sing-box",
+  "version": "v1.14.6",
+  "file": "common/srs/binary.go",
+  "darwinOnly": true,
+  "purpose": "限制规则集实际解压数据、嵌套条目、地址范围和耗时，验证流结尾",
+  "regression": "TestMacRuleSetDecodeBudget",
+  "removeWhen": "上游在解压与递归解析时提供等效的大小和条目限制",
+  "edits": [
+    {
+      "before": "bReader := bufio.NewReader(compressReader)",
+      "after": "defer compressReader.Close()\n bReader := newRuleSetReader(compressReader)",
+      "count": 1
+    },
+    {
+      "before": "ruleSetCompat.Version = version",
+      "after": "if err=chargeRules(bReader,length);err!=nil{return}\nruleSetCompat.Version = version",
+      "count": 1
+    },
+    {
+      "before": "ruleSetCompat.Options.Rules = append(ruleSetCompat.Options.Rules, rule)\n\t}\n\treturn",
+      "after": "ruleSetCompat.Options.Rules = append(ruleSetCompat.Options.Rules, rule)\n}\nerr=bReader.finish()\nreturn",
+      "count": 1
+    },
+    {
+      "before": "var result []string",
+      "after": "if err=chargeItems(reader,length);err!=nil{return nil,err}\nvar result []string",
+      "count": 1
+    },
+    {
+      "before": "for i := range length {\n\t\tvar rule option.HeadlessRule\n\t\trule, err = readRule(reader, recovery, depth+1)",
+      "after": "if err=chargeRules(reader,length);err!=nil{return}\nfor i := range length {\n\t\tvar rule option.HeadlessRule\n\t\trule, err = readRule(reader, recovery, depth+1)",
+      "count": 1
+    },
+    {
+      "before": "for j := uint64(0); j < prefixCount; j++ {",
+      "after": "if err=chargeItems(reader,prefixCount);err!=nil{return}\nfor j := uint64(0); j < prefixCount; j++ {",
+      "count": 2
+    }
+  ]
+}

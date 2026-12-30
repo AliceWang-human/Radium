@@ -1,4 +1,6 @@
+import { writes } from '@shared/write-contract'
 import { commandError } from '@shared/rpc-errors'
+import type { BackupResult, BackupIssue } from '@shared/mac-backup'
 import { CoreOperations } from '@shared/operations'
 import { canMacHandoff, macNetworkAuthorized, type StateSnapshot, type DesktopUpdateState, type LoginItemState } from '@shared/types'
 import type { HacBoxBridge } from '../../desktop/src/preload'
@@ -75,8 +77,10 @@ let connectedGeneration = 0
 let transportEpoch = 0
 const directRpc = async <T>(method: string, params?: unknown) => {
   const epoch = transportEpoch
+  const spec = writes.get(method)
+  if (spec && !spec.request(params)) throw new Error('invalid_command_fields')
   const result = await request<T>('desktop_rpc', { method, params: params ?? {} })
-  if (epoch !== transportEpoch) throw new Error('operation_outcome_unknown')
+  if (epoch !== transportEpoch || (spec && !spec.result(result))) throw new Error('operation_outcome_unknown')
   return result
 }
 const operations = new CoreOperations(directRpc)
@@ -136,6 +140,7 @@ const api: HacBoxBridge = {
   } as const) : undefined,
   macEdition: network ? 'release' : 'lab',
   ...(network && { macOperations: operations, macHandoff: () => perform('handoff') }),
+  macDashboard: network ? () => native<void>('dashboard') : undefined,
   macMcp: network ? action => native<string>('mcp-' + action) : undefined,
   rpc,
   retryCore: async () => { await retryCore() },
@@ -154,17 +159,34 @@ const api: HacBoxBridge = {
     save: (format, text) => native<boolean>(format === 'png' ? 'share-png' : 'share-txt', text)
   } : undefined,
   macBackup: {
+    storage: select => native('storage', select),
+    planGroup: id => request('backup', { action: 'planGroup', id: String(id) }),
+    saveGroup: (id, token, password) => request('backup', { action: 'saveGroup', id: id + ':' + token, password }),
     save: password => request('backup', { action: 'save', password }),
     choose: () => request('backup', { action: 'choose' }),
     preview: (id, password) => request('backup', { action: 'preview', id, password }),
-    confirm: id => request('backup', { action: 'confirm', id }),
+    confirm: async id => {
+      try {
+        // Only the native file picker owns the payload, password and preview.
+        const result = await operations.run<{ok: boolean}>('backup/import', undefined, async receipt => {
+          const r = await request<BackupResult<boolean>>('backup', { action: 'confirm', id, receipt })
+          if (!r.ok) throw new Error(r.error)
+          return { ok: r.value }
+        })
+        return { ok: true, value: result.ok }
+      } catch (error) {
+        const code = (error as Error).message
+        const issue: BackupIssue = code?.startsWith('backup_') ? code as BackupIssue : 'backup_unconfirmed'
+        return { ok: false, error: issue }
+      }
+    },
     discard: id => request('backup', { action: 'discard', id })
   },
   windowAction: action => native(action),
   isMaximized: () => native('maximized'),
   readClipboard: () => native('clipboard'),
   readClipboardImage: () => native('image'),
-  writeClipboard: text => native('copy', text),
+  writeClipboard: (text, sensitive = false) => native(network && sensitive ? 'copy-sensitive' : 'copy', text),
   pickPath: mode => native('pick', mode),
   openDataDir: () => native('data'),
   openExternal: url => native('external', url),
@@ -318,13 +340,26 @@ async function bindMenu(store: typeof useAppStore, route: (item: string) => void
     void request<string | null>('menu_state', { state: { ...state, version: sent } }).then(action => {
       // Only a single menu click made while the renderer was absent, bound
       // to this exact session and mode, can be returned by the native host.
-      if (typeof action === 'string' && sent === version) return perform(action)
+      if (typeof action === 'string' && sent === version) return runMenuAction(action)
     }).catch(() => {
       if (sent === version) {
         previous = ''
         app.toast(text()('无法刷新托盘', '無法重新整理選單', 'Could not refresh the menu'), 'error')
       }
     })
+  }
+
+  function menuError(item: string) {
+    const t = text()
+    if (item.startsWith('copy-')) return t('未能复制代理地址，请检查端口和剪贴板', '未能複製代理位址，請檢查連接埠與剪貼簿', 'Could not copy the proxy address. Check the port and clipboard.')
+    if (item.startsWith('node/')) return t('切换节点失败', '切換節點失敗', 'Could not switch nodes.')
+    if (item === 'handoff') return t('切换到后台运行失败', '切換到背景執行失敗', 'Could not switch to background mode.')
+    if (['LIGHT', 'DARK', 'SYSTEM'].includes(item)) return t('更改主题失败', '變更主題失敗', 'Could not change the theme.')
+    if (['RULE', 'GLOBAL', 'DIRECT'].includes(item)) return t('切换出站模式失败', '切換出站模式失敗', 'Could not change the outbound mode.')
+    return t('更改代理状态失败，请在仪表盘查看详情', '變更代理狀態失敗，請在儀表板查看詳情', 'Could not change proxy status. Check the dashboard.')
+  }
+  function runMenuAction(item: string) {
+    return perform(item).catch(() => store.getState().toast(menuError(item), 'error'))
   }
 
   perform = async item => {
@@ -458,16 +493,17 @@ async function bindMenu(store: typeof useAppStore, route: (item: string) => void
   await event.listen<string>('lab-menu', ({ payload }) => {
     const split = payload.indexOf('/')
     if (split > 0 && payload.slice(0, split) === String(version)) {
-      void perform(payload.slice(split + 1)).catch(() => store.getState().toast(text()('菜单操作失败，请检查连接状态', '選單操作失敗，請檢查連線狀態', 'Menu action failed. Check the connection.'), 'error'))
+      void runMenuAction(payload.slice(split + 1))
     }
   })
   store.subscribe((next, prev) => {
     // A latency batch cannot change membership. Ignore measurements not
     // visible in the quick picker before projecting the large profile list.
-    if (next.probeChanges && next.probeChanges !== prev.probeChanges &&
-        !menu?.profiles.some(p => next.probeChanges?.has(p.id))) return
-    if (next.settings !== prev.settings || next.status !== prev.status ||
-      next.profiles !== prev.profiles || next.policyGroups !== prev.policyGroups ||
+    const changes = next.probeChanges !== prev.probeChanges && next.probeChanges
+    const visibleProfileChange = next.profiles !== prev.profiles && (!changes ||
+      menu?.profiles.some(p => changes.has(p.id)) || (menu?.activeProfile && changes.has(menu.activeProfile.id)))
+    if (next.settings !== prev.settings || next.status !== prev.status || next.systemProxyCheck !== prev.systemProxyCheck ||
+      next.groups !== prev.groups || next.rules !== prev.rules || visibleProfileChange || next.policyGroups !== prev.policyGroups ||
       next.runtimeGroups !== prev.runtimeGroups || next.macNetworkAction !== prev.macNetworkAction ||
       next.macServiceAction !== prev.macServiceAction || next.privilege !== prev.privilege ||
       next.connectionEpoch !== prev.connectionEpoch || next.macCommandId !== prev.macCommandId ||

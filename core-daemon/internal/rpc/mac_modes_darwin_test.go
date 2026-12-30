@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"testing"
 	"time"
 
@@ -30,30 +31,7 @@ func TestMacOutboundSwitchKeepsStreamsAndRoutesNewFlows(t *testing.T) {
 		io.WriteString(w, "direct")
 	}))
 	defer origin.Close()
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect {
-			io.WriteString(w, "proxy")
-			return
-		}
-		c, rw, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			return
-		}
-		defer c.Close()
-		c.SetDeadline(time.Now().Add(4 * time.Second))
-		io.WriteString(c, "HTTP/1.1 200 OK\r\n\r\n")
-		if _, err := http.ReadRequest(rw.Reader); err == nil {
-			io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nproxy")
-		}
-	}))
-	defer proxy.Close()
-	_, err := s.store.SaveProfile(model.ProxyProfile{
-		Name: "fixture", Protocol: model.ProtocolHTTP,
-		Config: model.ProxyConfig{Protocol: model.ProtocolHTTP, Server: "127.0.0.1", ServerPort: proxy.Listener.Addr().(*net.TCPAddr).Port},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	addFixtureProxy(t, s)
 	runContinuity(t, s, "RULE")
 	if st := s.store.Settings(); !st.BypassLan || !st.BypassLanInCore || !st.SystemProxyEnabled || !d.active {
 		t.Fatal("expected default private address bypass and an active simulated system proxy")
@@ -144,4 +122,81 @@ func TestMacOutboundMissingNodePreservesDirect(t *testing.T) {
 		}
 		check()
 	}
+}
+
+func addFixtureProxy(t *testing.T, s *Server) {
+	t.Helper()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			io.WriteString(w, "proxy")
+			return
+		}
+		c, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(4 * time.Second))
+		io.WriteString(c, "HTTP/1.1 200 OK\r\n\r\n")
+		if _, err := http.ReadRequest(rw.Reader); err == nil {
+			io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nproxy")
+		}
+	}))
+	t.Cleanup(proxy.Close)
+	_, err := s.store.SaveProfile(model.ProxyProfile{
+		Name: "fixture", Protocol: model.ProtocolHTTP,
+		Config: model.ProxyConfig{Protocol: model.ProtocolHTTP, Server: "127.0.0.1", ServerPort: proxy.Listener.Addr().(*net.TCPAddr).Port},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMacRangePriorityOnLiveTraffic(t *testing.T) {
+	s, _ := continuityServer(t)
+	s.instanceID = "range"
+	addFixtureProxy(t, s)
+	save := func(out, ports string) int64 {
+		r, err := s.store.SaveRule(model.RoutingRule{Domains: "office.invalid", Enabled: true, Ports: ports, Outbound: out})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.ID
+	}
+	lower, higher := save("proxy", ""), save("block", "1000-1030")
+	runContinuity(t, s, "RULE")
+	socks, _ := url.Parse("socks5://" + localAddress(s.store.Settings().MixedPort))
+	client := http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(socks), DisableKeepAlives: true}}
+	check := func(host string, port int, blocked bool) {
+		t.Helper()
+		q := map[string]any{"host": host, "port": port, "network": "tcp"}
+		result, err := auditRPC(t, s, "rule/explain", q)
+		if err != nil || (result.(routePreview).Action == "reject") != blocked {
+			t.Fatal("explanation", host, port, err)
+		}
+		res, err := client.Get(fmt.Sprintf("http://%s:%d/", host, port))
+		if err != nil {
+			if !blocked || os.IsTimeout(err) {
+				t.Fatal(host, port, err)
+			}
+			return
+		}
+		defer res.Body.Close()
+		body, err := io.ReadAll(res.Body)
+		if blocked || err != nil || string(body) != "proxy" {
+			t.Fatal("live path", host, port, res.StatusCode, err)
+		}
+	}
+	for _, p := range []int{999, 1000, 1030, 1031} {
+		check("office.invalid", p, p >= 1000 && p <= 1030)
+	}
+	check("unrelated.invalid", 1001, false)
+	if _, err := auditRPC(t, s, "rule/swapOrder", map[string]any{"first": higher, "second": lower, "instance": s.instanceID, "revision": s.store.ConfigRevision()}); err != nil {
+		t.Fatal(err)
+	}
+	check("office.invalid", 1000, false)
+	if _, err := auditRPC(t, s, "config/undo", map[string]any{"token": s.stateSnapshot().UndoToken}); err != nil {
+		t.Fatal(err)
+	}
+	check("office.invalid", 1000, true)
 }

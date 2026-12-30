@@ -11,6 +11,7 @@ import {
   PrismGroupedCard,
   PrismHairlineDivider,
   PrismPillButton,
+  PrismSelect,
   PrismSettingRow,
   PrismTextField,
   PrismTopIconButton
@@ -50,6 +51,7 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
   const goBack = useAppStore((s) => s.goBack)
   const toast = useAppStore((s) => s.toast)
 
+  const [content, setContent] = useState('')
   const [busy, setBusy] = useState<CloudAction | null>(null)
   const pending = useRef(false)
   const [remoteMeta, setRemoteMeta] = useState<CloudRemoteMeta | null>(null)
@@ -73,7 +75,7 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
     setPushPreview(null)
     setRemoteMeta(null)
     setConfirmPullOpen(false)
-  }, [epoch, settings?.webdavUrl, settings?.webdavUsername, settings?.syncFileName])
+  }, [epoch, content, settings?.webdavUrl, settings?.webdavUsername, settings?.syncFileName])
 
   if (!settings) return null
 
@@ -107,6 +109,12 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
   const canRestore = canSync && (!isMacDesktop || stopped)
   const stopHint = t('请先手动停止代理，再从云端恢复。', '請先手動停止代理，再從雲端還原。',
     'Stop the proxy manually before restoring from the cloud.')
+  const contentInfo = content === 'subscriptions'
+    ? t('按订阅地址合并，更新对应分组的节点。保留本地规则、策略、其他分组和设备设置。','按訂閱網址合併並更新對應節點。保留本機規則、策略、其他群組和裝置設定。','Match feeds by URL and refresh their nodes. Other groups, rules, policies and settings stay local.')
+    : content === 'routing'
+      ? t('同步订阅和路由依赖的分组。替换路由、策略和规则集，保留设备设置。','同步訂閱和路由依賴的群組。取代路由、策略和規則集，保留裝置設定。','Sync feeds and groups used for routing. Replace routes, policies and rule sets. Keep device settings.')
+      : ''
+  const cloudFile = (settings.syncFileName || defaultSyncFile).replace(/\.json$/, (content ? '.' + content : '') + '.json')
   const clearLabel = t('清除此密码', '清除此密碼', 'Clear this password')
   const keepLabel = t('已设置，留空保留', '已設定，留空保留', 'Set. Leave blank to keep it.')
   const closePass = () => {
@@ -134,12 +142,14 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
     const message = typeof (error as Error)?.message === 'string' ? (error as Error).message : String(error)
     if (message.includes('operation_outcome_unknown')) {
       setPushPreview(null)
+      if (pending.current && confirmPullOpen) return toast(t('请先核对本机恢复结果，再决定是否重新恢复。','請先核對本機還原結果，再決定是否重試。','Check local data before retrying the restore.'), 'error')
       return toast(t('云端写入结果待核对。请先检查云端快照。','雲端寫入結果待核對。請先檢查雲端快照。','Upload not yet confirmed. Inspect the remote snapshot first.'),'error')
     }
     if (message.includes('sync_remote_written_local_pending')) {
       setPushPreview(null)
       return toast(t('云端已写入，本机记录待核对。再次点上传会先读取云端并核对。','雲端已寫入，本機記錄待核對。再次點上傳會先讀取雲端並核對。','Cloud copy saved. Choose Upload again to verify the remote copy and reconcile the local record.'),'error')
     }
+    if (message.includes('sync_content_conflict')) return toast(t('缺少所选内容、存在同名依赖或跨组引用。请检查分组后重试，或选择完整备份。','缺少所選內容、存在同名依賴或跨群組參照。請檢查群組，或選擇完整備份。','No matching data or ambiguous group dependencies. Review groups or choose a full backup.'), 'error')
     if (message.includes('sync_no_etag')) return toast(t('服务器未提供可靠版本标识，请更换云端文件名另存。', '伺服器未提供可靠版本識別，請更換雲端檔名另存。', 'No strong version tag. Save under a new backup filename.'), 'error')
     if (message.includes('sync_remote_conflict') || message.includes('backup_stale')) {
       setPushPreview(null)
@@ -212,7 +222,7 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
     if (!canSync || (restore && isMacDesktop && !restoreIdle()) || !begin('inspect')) return
     try {
       await ensureWebDavSaved()
-      const meta = await window.hacbox.rpc<CloudRemoteMeta>('sync/inspect')
+      const meta = await window.hacbox.rpc<CloudRemoteMeta>('sync/inspect', content ? { content } : undefined)
       if (!sameTarget()) return
       if (restore && isMacDesktop && meta.exists && !meta.token) throw new Error('backup_stale')
       setRemoteMeta(restore ? meta : { ...meta, token: undefined })
@@ -250,7 +260,7 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
         ruleCount: number
         encrypted: boolean
         state: StateSnapshot
-      } | PushPreview>('sync/push', token ? { token } : undefined)
+      } | PushPreview>('sync/push', content ? { content, token } : token ? { token } : undefined)
       if (!sameTarget()) return
       if ('conflict' in res) {
         setPushPreview(res)
@@ -289,7 +299,7 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
         profileCount: number
         ruleCount: number
         state: StateSnapshot
-      }>('sync/pull', isMacDesktop ? { token: remoteMeta?.token, confirm: true } : undefined)
+      }>('sync/pull', isMacDesktop ? { token: remoteMeta?.token, confirm: true, ...(content ? { content } : {}) } : undefined)
       if (!sameTarget()) return
       if (res.state) applySnapshot(res.state)
       toast(isEn ? 'Restored from cloud' : '已从云端恢复', 'success')
@@ -385,6 +395,16 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
               {!stopped && <p>{stopHint}</p>}
             </div>
           )}
+          {isRadium && <div className="space-y-2">
+            <PrismSelect size="field" value={content} options={[
+              { value: '', label: t('完整备份','完整備份','Full backup') },
+              { value: 'subscriptions', label: t('仅订阅','僅訂閱','Subscriptions only') },
+              { value: 'routing', label: t('订阅、路由与依赖','訂閱、路由與依賴','Subscriptions, routes and dependencies') }
+            ]} onChange={value => { if (!pending.current) setContent(value) }} />
+            {content && <p className="text-xs leading-relaxed break-words" style={{ color: 'var(--hb-text-muted)' }}>
+              {contentInfo} {t('独立文件','獨立檔案','Separate file')} · {cloudFile}
+            </p>}
+          </div>}
           <div className="grid grid-cols-2 gap-2.5 pt-1">
             <PrismPillButton
               size="md"
@@ -485,9 +505,9 @@ export const CloudSyncPage: React.FC<{ embedded?: boolean }> = ({ embedded = fal
       >
         <div className="space-y-4">
           <p className="text-[13px] leading-relaxed" style={{ color: 'var(--hb-text-muted)' }}>
-            {isEn
+            {contentInfo || (isEn
               ? 'Local groups, nodes, and routing rules will be replaced by the cloud snapshot.'
-              : '将使用云端快照替换本机订阅分组、节点与分流规则。'}
+              : '将使用云端快照替换本机订阅分组、节点与分流规则。')}
           </p>
           {isMacDesktop && (
             <p className="text-[13px]">

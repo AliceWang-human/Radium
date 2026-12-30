@@ -17,6 +17,7 @@ import (
 const TypeMasque = "masque"
 
 type OutboundOptions struct {
+	Transport string `json:"transport,omitempty"`
 	option.DialerOptions
 	option.ServerOptions
 	PrivateKey        string                           `json:"private_key,omitempty"`

@@ -193,6 +193,9 @@ func parseNetworkOptions(ctx context.Context, configJson string, tunEnabled bool
 		if opts.Log != nil {
 			opts.Log.Output = nullLogOutput()
 		}
+		if err := checkMacResources(ctx, &opts); err != nil {
+			return option.Options{}, err
+		}
 		if err := validateMacTun(opts, *policy, tunEnabled); err != nil {
 			return option.Options{}, err
 		}
@@ -211,16 +214,20 @@ func (e *Engine) CheckConfigWithController(configJson string, external controlle
 	return e.CheckConfigWithNetworkMode(configJson, external, false)
 }
 
-// CheckConfigWithNetworkMode verifies the local setting against the final
-// configuration after subscription, raw profile and override processing.
-func (e *Engine) CheckConfigWithNetworkMode(configJson string, external controller.Settings, tunEnabled bool) error {
+func validateControllers(configJson string, external controller.Settings) error {
 	if err := model.CheckLabController(external); err != nil {
 		return err
 	}
 	if err := external.Validate(0); err != nil {
 		return err
 	}
-	if err := controller.CheckEffectiveConflicts(configJson, external); err != nil {
+	return controller.CheckEffectiveConflicts(configJson, external)
+}
+
+// CheckConfigWithNetworkMode verifies the local setting against the final
+// configuration after subscription, raw profile and override processing.
+func (e *Engine) CheckConfigWithNetworkMode(configJson string, external controller.Settings, tunEnabled bool) error {
+	if err := validateControllers(configJson, external); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(e.newBaseContext())
@@ -442,7 +449,7 @@ func (e *Engine) closeBoxBounded(cancel context.CancelFunc, closer io.Closer, tr
 }
 
 func (e *Engine) startWithModes(configJson string, external controller.Settings, profiles controller.RuntimeProfiles, tunEnabled bool, modes *macModes) error {
-	if err := model.CheckLabController(external); err != nil {
+	if err := validateControllers(configJson, external); err != nil {
 		return err
 	}
 	release, ok := e.acquireLife(engineStartTimeout)
@@ -477,6 +484,10 @@ func (e *Engine) startWithModes(configJson string, external controller.Settings,
 			return err
 		}
 	}
+	if err := external.Apply(&opts); err != nil {
+		cancel()
+		return err
+	}
 	// Replace any previous instance. Detach under mu, close outside it,
 	// bounded: if the old instance will not close, fail this start rather
 	// than racing its listener (the old error was silently discarded).
@@ -504,10 +515,6 @@ func (e *Engine) startWithModes(configJson string, external controller.Settings,
 	}
 	e.logHub.SetMaxLevel(maxLogLevel)
 
-	if err := external.Apply(&opts); err != nil {
-		cancel()
-		return err
-	}
 	coreruntime.EnsureImplicitCacheFile(&opts)
 	if external.Enabled {
 		ctx = controller.WithProfileNames(ctx, opts, profiles.Names)
@@ -874,11 +881,36 @@ func (e *Engine) ProxyDialer() N.Dialer {
 
 // DialerForTag returns the dialer for the requested outbound/policy group tag, falling back to primaryTag.
 func (e *Engine) DialerForTag(preferredTag string) N.Dialer {
+	dialer, _ := e.outboundForTag(preferredTag)
+	return dialer
+}
+
+func (e *Engine) EgressDialer(ctx context.Context, tag string) (N.Dialer, error) {
+	dialer, instance := e.outboundForTag(tag)
+	if dialer == nil || instance == nil {
+		return nil, nil
+	}
+	if err := coreruntime.WaitForEndpointWithManagers(ctx, dialer, instance.Outbound(), instance.Endpoint()); err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return nil, ErrEgressTimeout
+		}
+		return nil, ErrEgressUnavailable
+	}
+	e.mu.Lock()
+	current := e.box == instance
+	e.mu.Unlock()
+	if !current {
+		return nil, context.Canceled
+	}
+	return dialer, nil
+}
+
+func (e *Engine) outboundForTag(preferredTag string) (N.Dialer, *box.Box) {
 	e.mu.Lock()
 	// A retained proxy outbound is for existing streams only in Direct mode.
 	if e.macDirectLocked() {
 		e.mu.Unlock()
-		return nil
+		return nil, nil
 	}
 	inst := e.box
 	tag := strings.TrimSpace(preferredTag)
@@ -887,12 +919,12 @@ func (e *Engine) DialerForTag(preferredTag string) N.Dialer {
 	}
 	e.mu.Unlock()
 	if inst == nil {
-		return nil
+		return nil, nil
 	}
 	if d := coreruntime.ResolveProxyDialer(inst, tag); d != nil {
-		return d
+		return d, inst
 	}
-	return lookupDialer(inst, "proxy")
+	return lookupDialer(inst, "proxy"), inst
 }
 
 // IsOutboundDirect reports whether the requested outbound/policy group resolves to direct.
@@ -948,19 +980,19 @@ func (e *Engine) IsDevicePaused() bool {
 	return pm != nil && pm.IsDevicePaused()
 }
 
-func (e *Engine) ResetNetwork() {
+func (e *Engine) ResetNetwork() bool {
 	e.mu.Lock()
 	inst := e.box
 	ctx := e.ctx
 	e.mu.Unlock()
 	if inst == nil {
-		return
+		return false
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if ctx.Err() != nil {
-		return
+		return false
 	}
 	resetCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -968,11 +1000,14 @@ func (e *Engine) ResetNetwork() {
 		nm.ResetNetwork(resetCtx)
 	} else if r := inst.Router(); r != nil {
 		r.ResetNetwork()
+	} else {
+		return false
 	}
 	if dnsRouter := service.FromContext[adapter.DNSRouter](ctx); dnsRouter != nil {
 		dnsRouter.ClearCache()
 	}
 	inst.CloseIdleConnections()
+	return resetCtx.Err() == nil && e.IsRunning()
 }
 
 // TrafficSource lets the stop owner settle the exact tracker that was

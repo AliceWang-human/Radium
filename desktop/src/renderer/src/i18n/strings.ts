@@ -72,6 +72,10 @@ export interface DesktopStrings {
   egressLocationLabel: string
   egressFullIpLabel: string
   egressSourceLabel: string
+  egressTypeLabel: string
+  egressDetailsLabel: string
+  egressPendingOrg: string
+  egressPrevious: string
   ipTypeResidential: string
   ipTypeMobile: string
   ipTypeDatacenter: string
@@ -716,7 +720,11 @@ const ZH_CN: DesktopStrings = {
   orgLabel: '组织',
   egressLocationLabel: '地区',
   egressFullIpLabel: '完整 IP',
-  egressSourceLabel: '探测源',
+  egressSourceLabel: '探测员',
+  egressTypeLabel: '类型',
+  egressDetailsLabel: '出口详情',
+  egressPendingOrg: '正在查询组织…',
+  egressPrevious: '上次结果',
   ipTypeResidential: '住宅 IP',
   ipTypeMobile: '移动网络',
   ipTypeDatacenter: '机房 IP',
@@ -1265,6 +1273,25 @@ const ZH_CN: DesktopStrings = {
 
 const ZH_TW: DesktopStrings = {
   ...ZH_CN,
+  egressIp: '出口節點',
+  egressDetecting: '正在探測出口 IP…',
+  egressTapToRetry: '探測失敗，點擊重試',
+  egressDirect: '本機直連',
+  egressProxy: '代理出口',
+  orgLabel: '組織',
+  egressLocationLabel: '地區',
+  egressFullIpLabel: '完整 IP',
+  egressSourceLabel: '探測員',
+  egressTypeLabel: '類型',
+  egressDetailsLabel: '出口詳情',
+  egressPendingOrg: '正在查詢組織…',
+  egressPrevious: '上次結果',
+  ipTypeResidential: '住宅 IP',
+  ipTypeMobile: '行動網路',
+  ipTypeDatacenter: '機房 IP',
+  ipTypeBusiness: '商用寬頻 IP',
+  ipTypeEducation: '教育網',
+  copyIp: '複製 IP',
   autoLightweightLabel: '自動進入輕量模式',
   lightweightModeLabel: '輕量模式行為',
   lightweightTray: '保留系統匣',
@@ -1602,6 +1629,10 @@ const EN: DesktopStrings = {
   egressLocationLabel: 'Region',
   egressFullIpLabel: 'Full IP',
   egressSourceLabel: 'Source',
+  egressTypeLabel: 'Type',
+  egressDetailsLabel: 'Egress details',
+  egressPendingOrg: 'Looking up organization…',
+  egressPrevious: 'Previous result',
   ipTypeResidential: 'Residential',
   ipTypeMobile: 'Mobile',
   ipTypeDatacenter: 'Datacenter',

@@ -1,5 +1,8 @@
 //! Native orchestration. The WebView never supplies a download, path, PID or version.
-use super::{updater::Updater, *};
+use super::{
+    updater::{InstallStep, Updater},
+    *,
+};
 
 const BUSY: &str = "mac_update_busy";
 
@@ -93,9 +96,10 @@ pub async fn update(window: WebviewWindow, app: AppHandle, action: String) -> Re
                 return Err("mac_update_cancelled".into());
             }
             trusted(&window)?;
-            if !window.is_visible().unwrap_or(false) || d.closing.swap(true, Ordering::AcqRel) {
+            if !window.is_visible().unwrap_or(false) || !d.shutdown.reserve() {
                 return Err(BUSY.into());
             }
+            u.install_progress(InstallStep::CheckingApp);
             let staged = install::stage(
                 &package.image,
                 &package.version,
@@ -103,7 +107,7 @@ pub async fn update(window: WebviewWindow, app: AppHandle, action: String) -> Re
                 package.size,
             );
             if staged.is_err() {
-                d.closing.store(false, Ordering::Release);
+                d.shutdown.finish(false);
             }
             staged
         };
@@ -112,16 +116,13 @@ pub async fn update(window: WebviewWindow, app: AppHandle, action: String) -> Re
             Err(e) => return Ok(result(u.install_failed(&e))),
         };
         let switch = || -> Result<(), String> {
-            {
-                let mut owner = d.session.acquire()?;
-                owner.live.as_mut().ok_or(BUSY)?.shutdown_for_update()?;
-                d.vault.clear();
-                drop(owner.live.take());
-            }
+            u.install_progress(InstallStep::RestoringNetwork);
+            d.stop_session(&app, true)?;
+            u.install_progress(InstallStep::PreparingRestart);
             staged.launch()
         };
         if let Err(e) = switch() {
-            d.closing.store(false, Ordering::Release);
+            d.shutdown.finish(false);
             if d.client().is_err() || d.client().is_ok_and(|c| c.closed()) {
                 if d.connect(&app).is_ok() {
                     let _ = d.notify_connected(&app);
@@ -132,7 +133,7 @@ pub async fn update(window: WebviewWindow, app: AppHandle, action: String) -> Re
             return Ok(result(u.install_failed(&e)));
         }
         u.shutdown();
-        d.exit_ready.store(true, Ordering::Release);
+        d.shutdown.finish(true);
         app.exit(0);
         Ok(result(u.state()))
     })

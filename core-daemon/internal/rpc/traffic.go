@@ -287,6 +287,9 @@ func (s *Server) monitorLoop() {
 			s.trafficMu.Unlock()
 			if stats.Running {
 				s.broadcast("event/stats", stats)
+				if tickCount%5 == 0 {
+					s.observeProxy()
+				}
 			}
 			if tickCount%10 == 0 && (stats.Running || s.writer.failed.Load()) {
 				s.queueTrafficSave()

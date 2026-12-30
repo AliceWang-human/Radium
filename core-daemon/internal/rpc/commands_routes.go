@@ -12,6 +12,8 @@ import (
 
 func (s *Server) routesCommands(probeCtx context.Context, method string, rawParams json.RawMessage) (any, error) {
 	switch method {
+	case "rule/explain":
+		return s.explainRoute(probeCtx, rawParams)
 	case "rule/save":
 		var p ruleEdit
 		if err := json.Unmarshal(rawParams, &p); err != nil {
@@ -63,26 +65,38 @@ func (s *Server) routesCommands(probeCtx context.Context, method string, rawPara
 		s.broadcast("event/stateSync", snap)
 		return snap, nil
 
-	case "rule/resetDefaults":
+	case "rule/resetDefaults", "rule/swapOrder":
 		var p struct {
 			ProfileID string  `json:"profileId"`
+			First     int64   `json:"first"`
+			Second    int64   `json:"second"`
 			Revision  *uint64 `json:"revision"`
+			Instance  string  `json:"instance"`
 		}
 		if err := json.Unmarshal(rawParams, &p); err != nil {
 			return nil, err
 		}
-		targetID := strings.TrimSpace(p.ProfileID)
-		if targetID == "" {
+		swap := method == "rule/swapOrder"
+		reason := "routing rule reset"
+		if swap {
+			reason = "routing rule swap"
+			if p.Instance == "" || p.Instance != s.instanceID || p.Revision == nil {
+				return nil, store.ErrStagedRevisionConflict
+			}
+		} else if strings.TrimSpace(p.ProfileID) == "" {
 			return nil, fmt.Errorf("profileId is required to reset routing rules")
 		}
 		var undo *store.Undo
 		s.opMu.Lock()
-		err := s.applyStagedRuntimeMutationLocked("routing rule reset", func(v *store.Store) (bool, error) {
+		err := s.applyStagedRuntimeMutationLocked(reason, func(v *store.Store) (bool, error) {
 			if p.Revision != nil && v.StageRevision() != *p.Revision {
 				return false, store.ErrStagedRevisionConflict
 			}
 			undo = v.UndoFor("rules")
-			_, err := v.ResetDefaultRules(targetID)
+			if swap {
+				return true, v.SwapRuleOrder(p.First, p.Second)
+			}
+			_, err := v.ResetDefaultRules(strings.TrimSpace(p.ProfileID))
 			return true, err
 		})
 		if err == nil {

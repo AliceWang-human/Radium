@@ -12,6 +12,30 @@ import (
 	"github.com/hacrubin/hacbox/core-daemon/internal/operation"
 )
 
+func TestMacQuitCancelsMeasurementsAcrossWriteFreeze(t *testing.T) {
+	if !model.IsMacRelease() {
+		t.Skip("mac release only")
+	}
+	s, _ := continuityServer(t)
+	cc := &clientConn{}
+	defer s.operations.Release(cc)
+	var pending []action
+	for _, method := range []string{"egress/inspect", "urltest/batch", "policy/testGroup", "tailscale/ping"} {
+		pending = append(pending, s.scheduleRequest(cc, Request{Method: method, Params: json.RawMessage(`{}`)}))
+	}
+	if _, err := s.scheduleRequest(cc, Request{Method: "core/freezeWrites"})(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.scheduleRequest(cc, Request{Method: "core/stop"})(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range pending {
+		if _, err := p(); !errors.Is(err, errMacProbeCancelled) {
+			t.Fatal("probe not cancelled", err)
+		}
+	}
+}
+
 func TestMacStopCancelsEgressAcrossWriteFreeze(t *testing.T) {
 	if !model.IsMacRelease() {
 		t.Skip("mac release only")

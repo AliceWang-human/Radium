@@ -25,6 +25,19 @@ const FAILED: &str = "backup_failed";
 const LARGE: &str = "backup_too_large";
 const TTL: Duration = Duration::from_secs(300);
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Receipt {
+    operation_id: String,
+    operation_instance: String,
+}
+
+pub struct Input {
+    pub id: String,
+    pub password: String,
+    pub receipt: Option<Receipt>,
+}
+
 fn password_ok(password: &str) -> bool {
     password.len() <= 1024
         && password.chars().count() >= 12
@@ -140,6 +153,9 @@ impl FileTicket {
             return Err(INVALID.into());
         }
         let mut counts = json!({});
+        if p["appendGroup"] == true {
+            counts["appendGroup"] = json!(true);
+        }
         for name in ["profiles", "groups", "rules", "policyGroups"] {
             counts[name] = json!(p[name].as_u64().filter(|n| *n < (1 << 53)).ok_or(INVALID)?);
         }
@@ -149,15 +165,17 @@ impl FileTicket {
         self.confirmed = Some((password, token.into()));
         Ok(counts)
     }
-    fn confirm(mut self, client: &Client) -> Reply {
+    fn confirm(mut self, client: &Client, receipt: Option<Receipt>) -> Reply {
         let (password, token) = self.confirmed.take().ok_or(STALE)?;
         if Instant::now() >= self.expires {
             return Err(STALE.into());
         }
-        client.request(
-            "backup/import",
-            json!({"json":self.raw,"password":password,"token":token,"confirm":true}),
-        )?;
+        let mut params = json!({"json":self.raw,"password":password,"token":token,"confirm":true});
+        if let Some(receipt) = receipt {
+            params["operationId"] = json!(receipt.operation_id);
+            params["operationInstance"] = json!(receipt.operation_instance);
+        }
+        client.request("backup/import", params)?;
         Ok(json!(true))
     }
 }
@@ -253,9 +271,14 @@ impl Vault {
         win: &WebviewWindow,
         client: &Client,
         action: &str,
-        id: &str,
-        password: String,
+        input: Input,
     ) -> Value {
+        let Input {
+            id,
+            password,
+            receipt,
+        } = input;
+        let id = id.as_str();
         let fail = |s: &str| json!({"ok":false,"error":s});
         if action == "discard" {
             self.discard(id);
@@ -271,11 +294,27 @@ impl Vault {
                 return Err(STALE.into());
             }
             match action {
-                "save" => {
+                "planGroup" => {
+                    let group = id.parse::<u64>().ok().filter(|id| *id > 0).ok_or(INVALID)?;
+                    client.request("backup/preview", json!({"groupId":group}))
+                }
+                "save" | "saveGroup" => {
                     if !password_ok(&password) {
                         return Err("backup_password".into());
                     }
-                    let payload = client.request("backup/export", json!({"password":password}))?;
+                    let mut request = json!({"password":password});
+                    if action == "saveGroup" {
+                        let (group, token) = id.split_once(':').ok_or(STALE)?;
+                        request["groupId"] = json!(
+                            group
+                                .parse::<u64>()
+                                .ok()
+                                .filter(|id| *id > 0)
+                                .ok_or(INVALID)?
+                        );
+                        request["token"] = json!(token);
+                    }
+                    let payload = client.request("backup/export", request)?;
                     if !active() {
                         return Err(STALE.into());
                     }
@@ -310,7 +349,7 @@ impl Vault {
                     Ok(out)
                 }
                 "preview" => self.preview(epoch, id, |file| file.preview(client, password), active),
-                "confirm" => self.consume(epoch, id)?.confirm(client),
+                "confirm" => self.consume(epoch, id)?.confirm(client, receipt),
                 _ => Err(INVALID.into()),
             }
         })();
@@ -323,6 +362,8 @@ impl Vault {
                 | "backup_too_large"
                 | "backup_stale"
                 | "backup_requires_stopped"
+                | "operation_outcome_unknown"
+                | "operation_registered"
                 | "backup_missing_node" => fail(&s),
                 _ => fail(FAILED),
             },
@@ -472,7 +513,7 @@ mod tests {
             return Err(INVALID.into());
         }
         assert_eq!(selected()?, 2);
-        vault.consume(0, &id)?.confirm(client)?;
+        vault.consume(0, &id)?.confirm(client, None)?;
         assert_eq!(selected()?, 1);
         assert!(vault.consume(0, &id).is_err());
         Ok(())

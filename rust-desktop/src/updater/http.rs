@@ -149,7 +149,7 @@ impl Job {
                 continue;
             }
             let result = read(headers, &mut stream)?;
-            guard.finish()?;
+            guard.finish(deadline)?;
             return Ok(result);
         }
         Err(DOWNLOAD_FAILED)
@@ -160,18 +160,37 @@ impl Job {
 // Network reads do not hold the mutex, so Pause/Cancel can interrupt a stall.
 struct Request<'a>(&'a Job);
 impl Request<'_> {
-    fn finish(self) -> Result<()> {
-        let result = self.0.child.lock().unwrap().take().unwrap().wait();
-        if result.is_ok_and(|exit| exit.success()) {
-            Ok(())
-        } else {
-            Err(DOWNLOAD_FAILED)
+    fn finish(self, deadline: Instant) -> Result<()> {
+        loop {
+            self.0.running()?;
+            let status = self
+                .0
+                .child
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .try_wait()
+                .map_err(|_| DOWNLOAD_FAILED)?;
+            if let Some(exit) = status {
+                self.0.running()?;
+                return if exit.success() {
+                    Ok(())
+                } else {
+                    Err(DOWNLOAD_FAILED)
+                };
+            }
+            if Instant::now() >= deadline {
+                return Err(DOWNLOAD_FAILED);
+            }
+            std::thread::sleep(Duration::from_millis(15));
         }
     }
 }
 impl Drop for Request<'_> {
     fn drop(&mut self) {
-        if let Some(mut task) = self.0.child.lock().unwrap().take() {
+        let child = self.0.child.lock().unwrap().take();
+        if let Some(mut task) = child {
             let _ = task.kill();
             let _ = task.wait();
         }
@@ -320,4 +339,19 @@ pub(super) fn proxy_address(text: &str) -> Result<Option<String>> {
         return Err(UNAVAILABLE);
     }
     Ok(None)
+}
+
+#[test]
+fn cancel_reaches_the_child_after_body_eof() {
+    let job = Job::default();
+    *job.child.lock().unwrap() = Some(Command::new("/bin/sleep").arg("5").spawn().unwrap());
+    let start = Instant::now();
+    std::thread::scope(|s| {
+        let done = s.spawn(|| Request(&job).finish(start + Duration::from_secs(4)));
+        std::thread::sleep(Duration::from_millis(50));
+        job.cancel();
+        assert_eq!(done.join().unwrap(), Err(CANCELLED));
+    });
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(job.child.lock().unwrap().is_none());
 }

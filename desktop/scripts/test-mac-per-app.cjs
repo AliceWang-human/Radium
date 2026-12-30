@@ -77,6 +77,7 @@ function screen(edition = 'release', network = release) {
   mocks['@shared/operations'] = load('shared/operations.ts')
   mocks['@shared/types'] = load('shared/types.ts')
   mocks['@/utils/macAccess'] = load('renderer/src/utils/macAccess.ts')
+  mocks['@/utils/probeTiming'] = load('renderer/src/utils/probeTiming.ts')
   mocks['@/i18n/strings'] = load('renderer/src/i18n/strings.ts')
   let current
   function render(name = current, props = { scope: 'tun', embedded: true }) {
@@ -729,7 +730,7 @@ async function radiumFixture(preference) {
 test('Radium checks the IP and organization once on launch and once after a confirmed disconnect', async () => {
   const { get, api, snapshot, tick, polls, idle } = await radiumFixture()
   assert.equal(get().refreshIdleIp, true)
-  await tick(500)
+  await tick(120)
   assert.deepEqual(polls, [{ idleOnce: true }])
   assert.deepEqual(get().egressIp, idle)
   get().setAppForeground(false)
@@ -738,23 +739,24 @@ test('Radium checks the IP and organization once on launch and once after a conf
   get().setDashboardVisible(true)
   get().applySnapshot(snapshot('STOPPED'))
   await get().inspectEgressIp({ force: true })
-  await tick(500)
+  await tick(120)
   assert.equal(polls.length, 1)
   api.emit('coreState', snapshot('RUNNING').status)
   await tick(80)
   assert.equal(get().egressIp.isDirect, false)
   await get().toggleCore()
-  await tick(500)
-  assert.deepEqual(polls, [{ idleOnce: true }, undefined, { idleOnce: true }])
+  await tick(120)
+  assert.ok(polls[1].previewId > 0)
+  assert.deepEqual(polls, [{ idleOnce: true }, { previewId: polls[1].previewId }, { idleOnce: true }])
   assert.equal(get().egressIp.org, idle.org)
   api.emit('coreState', snapshot('STOPPED').status)
-  await tick(500)
+  await tick(120)
   assert.equal(polls.length, 3)
 })
 
 test('Radium waits for cleanup and foreground, respects opt-out and skips automatic probes while installing', async () => {
   const { get, store, snapshot, tick, polls, persist } = await radiumFixture('off')
-  await tick(500)
+  await tick(120)
   assert.equal(polls.length, 0)
   get().setRefreshIdleIp(true)
   assert.equal(persist.get('radium:refreshIdleIp'), 'on')
@@ -762,26 +764,26 @@ test('Radium waits for cleanup and foreground, respects opt-out and skips automa
   get().applySnapshot(snapshot('STOPPING'))
   for (const prop of ['coreCleanupPending', 'proxyRecoveryPending', 'macStopDeferred', 'systemProxyActive', 'tunActive', 'systemProxyWaiting']) {
     get().applySnapshot(snapshot('STOPPED', { [prop]: true }))
-    await tick(500)
+    await tick(120)
     assert.equal(polls.length, 0)
   }
   get().setAppForeground(false)
   get().applySnapshot(snapshot('STOPPED'))
-  await tick(500)
+  await tick(120)
   assert.equal(polls.length, 0)
   get().setAppForeground(true)
-  await tick(500)
+  await tick(120)
   assert.deepEqual(polls, [{ idleOnce: true }])
   get().applySnapshot(snapshot('RUNNING'))
   store.setState({ installPending: true })
   get().applySnapshot(snapshot('STOPPED'))
   store.setState({ installPending: false })
-  await tick(500)
+  await tick(120)
   assert.equal(polls.length, 1)
   get().applySnapshot(snapshot('RUNNING'))
   get().applySnapshot(snapshot('STOPPED'))
   get().setRefreshIdleIp(false)
-  await tick(500)
+  await tick(120)
   assert.equal(polls.length, 1)
   assert.equal(persist.get('radium:refreshIdleIp'), 'off')
 })
@@ -790,7 +792,7 @@ test('Radium ignores late direct results and does not repeat a failed automatic 
   const { get, api, snapshot, tick, polls, idle } = await radiumFixture()
   let finish
   api.inspect = () => new Promise(resolve => { finish = resolve })
-  await tick(500)
+  await tick(120)
   get().applySnapshot(snapshot('RUNNING'))
   api.inspect = undefined
   await tick(80)
@@ -799,7 +801,7 @@ test('Radium ignores late direct results and does not repeat a failed automatic 
   assert.equal(get().egressIp.ip, '192.0.2.47')
   api.inspect = () => { throw new Error('offline') }
   get().applySnapshot(snapshot('STOPPED'))
-  await tick(500)
+  await tick(120)
   assert.equal(get().egressIp, null)
   assert.ok(get().egressError)
   for (const delay of [1200, 15000, 45000]) await tick(delay)
@@ -820,4 +822,87 @@ test('Radium MCP actions ignore repeats and stale replies after transport loss',
   await opening
   assert.equal(get().mcpEndpoint, null)
   assert.equal(get().mcpBusy, false)
+})
+
+test('Radium previews only the current exit and ignores stale, invalid and cross-route replies', async () => {
+  const { get, api, snapshot, tick, polls } = await radiumFixture('off')
+  const finish = []
+  api.inspect = () => new Promise(resolve => finish.push(resolve))
+  get().applySnapshot(snapshot('RUNNING'))
+  await tick(80)
+  assert.equal(polls.length, 1)
+  const previewId = polls[0].previewId
+  const info = { ip: '192.0.2.31', source: 'ipapi.is', isDirect: false }
+  for (const p of [{ previewId: previewId - 1, info }, { previewId, info: { ...info, isDirect: true } },
+    { previewId, info: { ...info, ip: 'not-an-address' } }]) {
+    api.emit('egressPreview', p)
+    assert.equal(get().egressPreview, null)
+  }
+  api.emit('egressPreview', { previewId, info })
+  assert.equal(get().egressPreview.ip, info.ip)
+  assert.equal(get().egressIp, null)
+  assert.equal(get().egressLoading, true)
+  finish[0]({ ...info, source: 'ipquery.io', org: 'Example' })
+  await flush()
+  api.emit('egressPreview', { previewId, info })
+  assert.equal(get().egressPreview, null)
+  assert.equal(get().egressIp.org, 'Example')
+  assert.equal(get().egressIp.source, 'ipquery.io')
+  assert.equal(polls.length, 1)
+  const second = get().inspectEgressIp({ force: true, manual: true })
+  api.emit('egressPreview', { previewId: polls[1].previewId, info })
+  assert.ok(get().egressPreview)
+  get().applySnapshot(snapshot('STOPPED'))
+  api.emit('egressPreview', { previewId: polls[1].previewId, info })
+  finish[1](info)
+  await second
+  assert.equal(get().egressPreview, null)
+  assert.equal(get().egressIp, null)
+})
+
+test('Radium reuses a result only for the same live route, then replaces it with a fresh reply', async () => {
+  const { get, snapshot, tick, polls, api } = await radiumFixture('off')
+  const apply = (id, host = 'one.invalid') => {
+    const snap = snapshot('RUNNING')
+    snap.settings = { ...snap.settings, outboundMode: 'RULE', selectedProfileId: id }
+    snap.profiles = [1, 2].map(id => ({id, protocol: 'HTTP', config: { server: id === 1 ? host : 'two.invalid' }}))
+    get().applySnapshot(snap)
+  }
+  const info = n => ({ ip: '192.0.2.' + n, isDirect: false, org: 'Exit ' + n })
+  api.inspect = () => info(polls.length)
+  apply(1)
+  await tick(80)
+  assert.equal(get().egressIp.org, 'Exit 1')
+  apply(2)
+  assert.equal(get().egressIp, null)
+  await tick(120)
+  assert.equal(get().egressIp.org, 'Exit 2')
+  apply(1)
+  assert.equal(get().egressLoading, true)
+  assert.equal(get().egressIp.org, 'Exit 1')
+  await tick(120)
+  assert.equal(get().egressIp.org, 'Exit 3')
+  apply(1, 'replacement.invalid')
+  assert.equal(get().egressIp, null)
+  await tick(120)
+  assert.equal(get().egressIp.org, 'Exit 4')
+  get().onHostNetworkChanged(true)
+  apply(2)
+  assert.equal(get().egressIp, null)
+  assert.equal(polls.length, 4)
+})
+
+test('Radium does not immediately repeat a timed-out or rate-limited provider race', async () => {
+  for (const code of ['mac_egress_timeout', 'mac_egress_limited']) {
+    const { get, api, snapshot, tick, polls } = await radiumFixture('off')
+    api.inspect = () => { throw new Error(code) }
+    get().applySnapshot(snapshot('RUNNING'))
+    await tick(80)
+    await tick(1200)
+    assert.equal(polls.length, 1)
+    assert.equal(get().egressLoading, false)
+    assert.equal(get().egressError, code)
+    await tick(15000)
+    assert.equal(polls.length, 2)
+  }
 })

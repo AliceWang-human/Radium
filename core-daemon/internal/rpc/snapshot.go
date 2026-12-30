@@ -74,8 +74,10 @@ func (s *Server) captureSnapshot(read runtimeSnapshotReader) model.StateSnapshot
 		runtimeGroups = []model.OutboundGroupSnapshot{}
 		tailscaleStatus = model.TailscaleStatusSnapshot{Peers: []model.TailscalePeerStatus{}}
 	}
-	var hasWebDAV, hasEncryption bool
+	var hasWebDAV, hasEncryption, hasTailscaleKey bool
 	if runtime.GOOS == "darwin" {
+		hasTailscaleKey = ss.Settings.Tailscale.AuthKey != ""
+		ss.Settings.Tailscale.AuthKey = ""
 		hasWebDAV = ss.Settings.WebdavPassword != ""
 		hasEncryption = strings.TrimSpace(ss.Settings.SyncEncryptionPassword) != ""
 		ss.Settings.WebdavPassword = ""
@@ -88,6 +90,7 @@ func (s *Server) captureSnapshot(read runtimeSnapshotReader) model.StateSnapshot
 	return model.StateSnapshot{
 		OperationProtocol: 1, RuntimePending: pending, RuntimeGeneration: generation,
 		ConfigRevision: ss.ConfigRevision, UndoToken: undoToken, UndoKind: undoKind,
+		TailscaleAuthKeySet:       hasTailscaleKey,
 		WebdavPasswordSet:         hasWebDAV,
 		SyncEncryptionPasswordSet: hasEncryption,
 		DeferredSubscriptionIDs:   deferred,

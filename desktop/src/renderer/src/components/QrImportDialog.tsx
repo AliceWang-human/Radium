@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { HacIcon } from '@/prism/HacIcon'
 import { PrismDialog, PrismPillButton, PrismSegmentedControl } from '@/prism/PrismKit'
 
@@ -191,6 +191,8 @@ export const QrImportDialog: React.FC<QrImportDialogProps> = ({ open, isEnglish,
     return () => window.removeEventListener('paste', onPaste)
   }, [open, mode, busy, decodeFile, handlePasteClipboardImage])
 
+  // Parent callbacks change with snapshots. Keep one stream per camera session.
+  const importFrame = useEffectEvent(handlePayload)
   useEffect(() => {
     if (!open || mode !== 'camera') {
       setCameraReady(false)
@@ -200,6 +202,11 @@ export const QrImportDialog: React.FC<QrImportDialogProps> = ({ open, isEnglish,
     let stream: MediaStream | null = null
     let timerId: number | null = null
 
+    const release = () => {
+      stream?.getTracks().forEach((t) => t.stop())
+      if (videoRef.current?.srcObject === stream && videoRef.current) videoRef.current.srcObject = null
+      stream = null
+    }
     const startCamera = async () => {
       setErrorMsg(null)
       setCameraReady(false)
@@ -214,18 +221,15 @@ export const QrImportDialog: React.FC<QrImportDialogProps> = ({ open, isEnglish,
           video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
           audio: false
         })
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop())
-          return
-        }
         const video = videoRef.current
-        if (!video) return
+        if (cancelled || !video) return release()
         video.srcObject = stream
         await video.play()
         if (cancelled) return
         setCameraReady(true)
 
-        const scanFrame = () => {
+        let rejected: string | undefined
+        const scanFrame = async () => {
           if (cancelled || handledRef.current) return
           const v = videoRef.current
           if (v && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
@@ -244,9 +248,13 @@ export const QrImportDialog: React.FC<QrImportDialogProps> = ({ open, isEnglish,
               const imgData = ctx.getImageData(0, 0, w, h)
               const hit = jsQR(imgData.data, w, h, { inversionAttempts: 'attemptBoth' })
               const text = hit?.data?.trim()
-              if (text) {
-                void handlePayload(text)
-                return
+              // Ignore a stationary invalid code until it leaves the frame.
+              if (!text) rejected = undefined
+              else if (text !== rejected) {
+                setErrorMsg(null)
+                await importFrame(text)
+                if (cancelled || handledRef.current) return
+                rejected = text
               }
             }
           }
@@ -254,6 +262,7 @@ export const QrImportDialog: React.FC<QrImportDialogProps> = ({ open, isEnglish,
         }
         timerId = window.setTimeout(scanFrame, 220)
       } catch {
+        release()
         if (!cancelled) {
           setErrorMsg(
             isEnglish
@@ -268,10 +277,10 @@ export const QrImportDialog: React.FC<QrImportDialogProps> = ({ open, isEnglish,
     return () => {
       cancelled = true
       if (timerId !== null) window.clearTimeout(timerId)
-      if (stream) stream.getTracks().forEach((t) => t.stop())
+      release()
       canvasRef.current = null
     }
-  }, [open, mode, handlePayload, isEnglish])
+  }, [open, mode, isEnglish])
 
   const stageLabel =
     stage === 'reading'

@@ -1,0 +1,20 @@
+[
+  ["init", "a", 2, true],
+  ["status", "a", 6, true],
+  ["snapshot", "a", 4, false],
+  ["snapshot", "a", 6, true],
+  ["snapshot", "a", 6, true],
+  ["status", "a", 6, true],
+  ["status", "a", 1, false],
+  ["status", "a", 9007199254740992, false],
+  ["init", "b", 1, true],
+  ["snapshot", "a", 20, false],
+  ["status", "a", 20, false],
+  ["status", "b", 4, true],
+  ["snapshot", "b", 4, true],
+  ["snapshot", "b", 3, false],
+  ["init", "c", 1, true],
+  ["status", "a", 88, false],
+  ["snapshot", "b", 8, false],
+  ["snapshot", "c", 2, true]
+]

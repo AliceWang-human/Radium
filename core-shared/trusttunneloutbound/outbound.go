@@ -1,11 +1,11 @@
 package trusttunneloutbound
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -13,12 +13,14 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/hacrubin/hacbox/core-shared/internal/conntrack"
+	"github.com/hacrubin/hacbox/core-shared/internal/destination"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/common/dialer"
@@ -27,6 +29,7 @@ import (
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common/baderror"
+	"github.com/sagernet/sing/common/bufio/deadline"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
@@ -70,7 +73,6 @@ type Outbound struct {
 	ctx         context.Context
 	logger      logger.ContextLogger
 	dnsRouter   adapter.DNSRouter
-	queryOpts   adapter.DNSQueryOptions
 	serverAddr  M.Socksaddr
 	serverHost  string
 	authHeader  string
@@ -169,17 +171,12 @@ func NewOutbound(ctx context.Context, _ adapter.Router, logger log.ContextLogger
 	}
 
 	dnsRouter := service.FromContext[adapter.DNSRouter](ctx)
-	var queryOpts adapter.DNSQueryOptions
-	if rd, ok := outboundDialer.(dialer.ResolveDialer); ok {
-		queryOpts = rd.QueryOptions()
-	}
 
 	return &Outbound{
 		Adapter:     outbound.NewAdapterWithDialerOptions(TypeTrustTunnel, tag, []string{N.NetworkTCP, N.NetworkUDP}, options.DialerOptions),
 		ctx:         ctx,
 		logger:      logger,
 		dnsRouter:   dnsRouter,
-		queryOpts:   queryOpts,
 		serverAddr:  serverAddr,
 		serverHost:  serverHost,
 		authHeader:  authHeader,
@@ -268,52 +265,32 @@ func (h *Outbound) openConnectStream(ctx context.Context, targetAuthority, userA
 	h.acquireStream()
 	keepSession := adapter.KeepSessionFromContext(ctx)
 
-	pipeReader, pipeWriter := io.Pipe()
-	reqCtx, cancelReq := context.WithCancel(context.Background())
-	req := h.newConnectRequest(reqCtx, targetAuthority, userAgent, pipeReader)
-
-	type roundTripRes struct {
-		resp *http.Response
-		err  error
+	requestBody, writer := net.Pipe()
+	reqCtx, cancel := context.WithCancel(h.ctx)
+	stop := context.AfterFunc(ctx, cancel)
+	resp, err := h.transport.RoundTrip(h.newConnectRequest(reqCtx, targetAuthority, userAgent, requestBody))
+	if !stop() || ctx.Err() != nil {
+		err = ctx.Err()
 	}
-	resCh := make(chan roundTripRes, 1)
-	go func() {
-		resp, err := h.transport.RoundTrip(req)
-		resCh <- roundTripRes{resp: resp, err: err}
-	}()
-
-	var resp *http.Response
-	var err error
-	select {
-	case <-ctx.Done():
-		cancelReq()
-		_ = pipeWriter.Close()
-		_ = pipeReader.Close()
-		h.releaseStream(keepSession)
-		return nil, ctx.Err()
-	case r := <-resCh:
-		resp, err = r.resp, r.err
+	if err == nil && resp.StatusCode != http.StatusOK {
+		err = fmt.Errorf("trusttunnel: unexpected CONNECT status %d", resp.StatusCode)
 	}
 	if err != nil {
-		cancelReq()
-		_ = pipeWriter.Close()
-		_ = pipeReader.Close()
+		cancel()
+		_ = writer.Close()
+		_ = requestBody.Close()
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		h.releaseStream(keepSession)
 		return nil, baderror.WrapH2(err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		_ = resp.Body.Close()
-		cancelReq()
-		_ = pipeWriter.Close()
-		_ = pipeReader.Close()
-		h.releaseStream(keepSession)
-		return nil, fmt.Errorf("trusttunnel: unexpected CONNECT status %d", resp.StatusCode)
-	}
-
 	return &ttStreamConn{
-		reader: resp.Body,
-		writer: pipeWriter,
-		cancel: cancelReq,
+		body:   resp.Body,
+		reader: deadline.NewReader(responseBody{resp.Body}),
+		writer: writer,
+		ctx:    reqCtx,
+		cancel: cancel,
 		remote: M.ParseSocksaddr(targetAuthority),
 		onClose: func() {
 			h.releaseStream(keepSession)
@@ -348,13 +325,20 @@ func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
 	return &ttPacketConn{
 		stream:    stream,
 		dnsRouter: h.dnsRouter,
-		queryOpts: h.queryOpts,
 	}, nil
 }
 
+// HTTP response bodies lack native deadlines. sing's deadline reader owns
+// one pending read, including across a timeout followed by a deadline reset.
+type responseBody struct{ io.Reader }
+
+func (responseBody) SetReadDeadline(time.Time) error { return os.ErrInvalid }
+
 type ttStreamConn struct {
-	reader    io.ReadCloser
-	writer    *io.PipeWriter
+	ctx       context.Context
+	body      io.Closer
+	reader    deadline.Reader
+	writer    net.Conn
 	cancel    context.CancelFunc
 	remote    M.Socksaddr
 	onClose   func()
@@ -391,8 +375,8 @@ func (c *ttStreamConn) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
 		_ = c.writer.Close()
-		err = c.reader.Close()
 		c.cancel()
+		err = c.body.Close()
 		if c.onClose != nil {
 			c.onClose()
 		}
@@ -403,19 +387,25 @@ func (c *ttStreamConn) Close() error {
 func (c *ttStreamConn) LocalAddr() net.Addr  { return M.Socksaddr{} }
 func (c *ttStreamConn) RemoteAddr() net.Addr { return c.remote.TCPAddr() }
 func (c *ttStreamConn) SetDeadline(t time.Time) error {
-	return nil
+	if err := c.SetReadDeadline(t); err != nil {
+		return err
+	}
+	return c.SetWriteDeadline(t)
 }
 func (c *ttStreamConn) SetReadDeadline(t time.Time) error {
-	return nil
+	return c.reader.SetReadDeadline(t)
 }
 func (c *ttStreamConn) SetWriteDeadline(t time.Time) error {
-	return nil
+	return c.writer.SetWriteDeadline(t)
 }
+
+const udpHeaderSize = 36
+const maxDatagramSize = math.MaxUint16
 
 type ttPacketConn struct {
 	stream    *ttStreamConn
+	frames    *bufio.Reader
 	dnsRouter adapter.DNSRouter
-	queryOpts adapter.DNSQueryOptions
 	readMu    sync.Mutex
 	writeMu   sync.Mutex
 }
@@ -424,39 +414,38 @@ func (c *ttPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
 
-	var hdr [4 + 16 + 2 + 16 + 2]byte
-	if _, err := io.ReadFull(c.stream, hdr[:]); err != nil {
+	// Do not consume part of a datagram on a deadline. The next ReadFrom
+	// can resume at the same frame, including after a truncated caller buffer.
+	if c.frames == nil {
+		c.frames = bufio.NewReaderSize(c.stream, 4+udpHeaderSize+maxDatagramSize)
+	}
+	hdr, err := c.frames.Peek(4)
+	if err != nil {
 		return 0, nil, err
 	}
-	length := binary.BigEndian.Uint32(hdr[0:4])
-	if length < 36 {
+	length := binary.BigEndian.Uint32(hdr)
+	if length < udpHeaderSize || length > udpHeaderSize+maxDatagramSize {
+		_ = c.Close()
 		return 0, nil, E.New("trusttunnel: invalid udp packet length: ", length)
 	}
-	payloadLen := int(length) - 36
-	var src16 [16]byte
-	copy(src16[:], hdr[4:20])
-	srcAddr := parse16BytesIP(src16)
-	srcPort := binary.BigEndian.Uint16(hdr[20:22])
-
-	if payloadLen <= len(p) {
-		if _, err := io.ReadFull(c.stream, p[:payloadLen]); err != nil {
-			return 0, nil, err
-		}
-		return payloadLen, &net.UDPAddr{IP: srcAddr.AsSlice(), Port: int(srcPort)}, nil
-	}
-	if _, err := io.ReadFull(c.stream, p); err != nil {
+	packet, err := c.frames.Peek(4 + int(length))
+	if err != nil {
 		return 0, nil, err
 	}
-	if _, err := io.CopyN(io.Discard, c.stream, int64(payloadLen-len(p))); err != nil {
-		return 0, nil, err
-	}
-	return len(p), &net.UDPAddr{IP: srcAddr.AsSlice(), Port: int(srcPort)}, nil
+	src := parse16BytesIP([16]byte(packet[4:20]))
+	port := binary.BigEndian.Uint16(packet[20:22])
+	n := copy(p, packet[4+udpHeaderSize:])
+	_, _ = c.frames.Discard(len(packet))
+	return n, &net.UDPAddr{IP: src.AsSlice(), Port: int(port)}, nil
 }
 
 func (c *ttPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
+	if len(p) > maxDatagramSize {
+		return 0, E.New("trusttunnel: UDP packet too large")
+	}
 	dst := M.SocksaddrFromNet(addr)
 	if !dst.IsValid() {
 		return 0, E.New("trusttunnel: invalid destination address")
@@ -488,30 +477,20 @@ func (c *ttPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	copy(frame[41:41+len(appName)], appName)
 	copy(frame[41+len(appName):], p)
 
-	if _, err := c.stream.Write(frame); err != nil {
+	if n, err := c.stream.Write(frame); err != nil {
+		if n > 0 {
+			_ = c.Close()
+		}
 		return 0, err
 	}
 	return len(p), nil
 }
 
 func (c *ttPacketConn) resolveIP(domain string) (netip.Addr, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(c.stream.ctx, 5*time.Second)
 	defer cancel()
-	if c.dnsRouter != nil {
-		addrs, err := c.dnsRouter.Lookup(ctx, domain, c.queryOpts)
-		if err != nil {
-			return netip.Addr{}, err
-		}
-		if len(addrs) == 0 {
-			return netip.Addr{}, errors.New("no IP records")
-		}
-		return addrs[0].Unmap(), nil
-	}
-	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", domain)
-	if err != nil || len(ips) == 0 {
-		if err == nil {
-			err = errors.New("no IP records")
-		}
+	ips, err := destination.Lookup(ctx, c.dnsRouter, domain)
+	if err != nil {
 		return netip.Addr{}, err
 	}
 	return ips[0].Unmap(), nil

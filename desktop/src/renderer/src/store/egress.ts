@@ -20,8 +20,10 @@ export function validEgressAddress(ip: unknown): boolean {
   try { return new URL('https://[' + ip + ']/').hostname.startsWith('[') } catch { return false }
 }
 
+export type EgressPreview = { previewId: number; info: EgressIpInfo }
+
 type Egress = Pick<AppStoreState,
-  'egressTargetGroupTag' | 'egressIp' | 'egressLoading' | 'egressError' |
+  'egressTargetGroupTag' | 'egressIp' | 'egressPreview' | 'egressLoading' | 'egressError' |
   'refreshIdleIp' | 'setRefreshIdleIp' | 'lastDirectCountryCode' | 'setEgressTargetGroupTag' |
   'inspectEgressIp' | 'setAppForeground' | 'setDashboardVisible' | 'onHostNetworkChanged'
 >
@@ -31,6 +33,7 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
   macProbeCancelled: (error: unknown) => boolean) {
   const { egressCache, getFreshEgressCache, putEgressCache } = createEgressCache()
   let egressProbeSeq = 0
+  let preview: ((id: number, info: EgressIpInfo) => void) | null = null
   let coreEpoch = 0
   let hostEpoch = 0
   let routeEpoch = 0
@@ -68,7 +71,9 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
   function refreshIdleIfDue(s: AppStoreState) {
     if (!idleIpDue || !appForeground || !canRefreshIdleIp(s)) return
     idleIpDue = false
-    void s.inspectEgressIp({ idleOnce: true, force: true, delayMs: 500 })
+    // Status already confirms restoration. Coalesce a quick stop/start without
+    // imposing the former half-second wait on every direct address lookup.
+    void s.inspectEgressIp({ idleOnce: true, force: true, delayMs: 120 })
   }
 
   function clearEgressTimers(): void {
@@ -83,15 +88,16 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
     }
   }
 
-  function cancelMacEgress() {
+  function cancelMacEgress(keepRoutes = false) {
     egressProbeSeq++
     clearEgressTimers()
     pendingEgressResync = false
     inFlightProbeKey = null
     lastEgressProbeKey = null
     lastEgressSuccessMs = 0
-    egressCache.clear()
-    return { egressIp: null, egressLoading: false, egressError: null }
+    if (!keepRoutes) egressCache.clear()
+    preview = null
+    return { egressIp: null, egressPreview: null, egressLoading: false, egressError: null }
   }
 
   type PathState = Pick<AppStoreState,'runtimeGroups'|'profiles'|'policyGroups'|'egressTargetGroupTag'>
@@ -154,6 +160,7 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
     return {
       egressTargetGroupTag: null,
       egressIp: null,
+      egressPreview: null,
       egressLoading: false,
       egressError: null,
       refreshIdleIp: idleIpPreference(),
@@ -175,7 +182,7 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
           if (state.status && state.settings) lastCommittedRouteSig = signature(state.status, {
             ...state, settings: state.settings, egressTargetGroupTag: clean
           }, state.runtimeSync !== 'ready')
-          set({ egressTargetGroupTag: clean, ...cancelMacEgress() })
+          set({ egressTargetGroupTag: clean, ...cancelMacEgress(true) })
           void get().inspectEgressIp({ force: true })
         }
       },
@@ -232,13 +239,17 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
 
         clearEgressTimers()
         const seq = ++egressProbeSeq
+        preview = null
         inFlightProbeKey = probeKey
         pendingEgressResync = false
-        const clearStaleInfo = pathFlipped || (routeChanged && useProxy)
+        // Revisit a known live route without showing a different node's IP.
+        // Cached results are provisional and never suppress the fresh request.
+        const clearStaleInfo = pathFlipped || (useProxy && (routeChanged || !existingInfo))
         const cachedPreview =
-          clearStaleInfo && cacheKey ? getFreshEgressCache(cacheKey, Date.now(), expectedDirect) : null
+          clearStaleInfo && !expectedDirect && cacheKey ? getFreshEgressCache(cacheKey, Date.now(), expectedDirect) : null
         set({
           egressIp: clearStaleInfo ? cachedPreview : existingInfo,
+          egressPreview: null,
           egressLoading: true,
           egressError: null
         })
@@ -259,14 +270,25 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
             return
           }
           try {
-            const inspectParams = idleOnce ? { idleOnce: true } : targetGroupTag ? { outboundTag: targetGroupTag } : undefined
+            const target = targetGroupTag ? { outboundTag: targetGroupTag } : undefined
+            const inspectParams = idleOnce ? { idleOnce: true } : isRadium ? { ...target, previewId: seq } : target
+            if (isRadium && !idleOnce) {
+              // The first address can paint while the same lookup waits for an
+              // organization. Do not put provisional data in the route cache.
+              preview = (id, info) => {
+                if (id !== seq || !currentProbe() || !validEgressAddress(info?.ip) ||
+                    info.isDirect !== expectedDirect || !get().egressLoading) return
+                set({ egressPreview: info })
+              }
+            }
             let info: EgressIpInfo
             try {
               info = await scope.host.rpc<EgressIpInfo>('egress/inspect', inspectParams)
             } catch (firstErr) {
               // Two-stage failure confirmation (1:1 Android CoreController.kt):
               // transient route-settle failure right after toggle/handoff silently confirms once after 1.2s
-              if (!force && !macProbeCancelled(firstErr) && retryStep === 0 && currentProbe()) {
+              const exhausted = isRadium && /mac_egress_(limited|timeout)/.test(String(firstErr))
+              if (!force && !exhausted && !macProbeCancelled(firstErr) && retryStep === 0 && currentProbe()) {
                 await scope.wait(EGRESS_CONFIRM_RETRY_MS)
                 if (!currentProbe()) return
                 info = await scope.host.rpc<EgressIpInfo>('egress/inspect', inspectParams)
@@ -279,6 +301,7 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
             const nowMs = Date.now()
             lastEgressProbeKey = probeKey
             lastEgressSuccessMs = nowMs
+            preview = null
             inFlightProbeKey = null
             let nextDirectCountry = get().lastDirectCountryCode
             if (hostEpoch === probeHostEpoch) {
@@ -292,12 +315,14 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
             }
             set({
               egressIp: info,
+              egressPreview: null,
               egressLoading: false,
               egressError: null,
               lastDirectCountryCode: nextDirectCountry
             })
           } catch (err) {
             if (!currentProbe()) return
+            preview = null
             inFlightProbeKey = null
             if (macProbeCancelled(err)) {
               set(cancelMacEgress())
@@ -308,6 +333,7 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
             }
             set((s) => ({
               egressIp: clearStaleInfo ? null : s.egressIp,
+              egressPreview: null,
               egressLoading: false,
               egressError: (err as Error)?.message || 'Inspection failed'
             }))
@@ -413,7 +439,9 @@ export function createEgressSession(scope: SessionResources, epochOf: () => numb
 
   return {
     actions, advance, watch, refreshIdleIfDue,
-    clear: cancelMacEgress,
+    preview(event: EgressPreview) { preview?.(event.previewId, event.info) },
+    moveRoute: () => cancelMacEgress(true),
+    clear: () => cancelMacEgress(),
     disconnected() { lastCommittedCoreSig = lastCommittedRouteSig = null }
   }
 }

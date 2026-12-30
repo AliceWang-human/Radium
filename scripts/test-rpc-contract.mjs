@@ -44,20 +44,20 @@ const original = {
 
 test('published commands retain their exact audience, extra operation calls are explicit', () => {
   const status = ['operation/ack', 'operation/get', 'operation/list']
-  assert.deepEqual(list(m => m.gate === 'Smoke'), original.Smoke)
+  assert.deepEqual(list(m => m.gate === 'Smoke'), [...original.Smoke, 'rule/explain', 'rule/swapOrder', 'settings/preview', 'config/activity'].sort())
   assert.deepEqual(list(m => m.gate === 'Network'), original.Network)
-  assert.deepEqual(list(m => m.gate === 'Interactive'), [...original.Interactive, ...status, 'operation/cancel'].sort())
+  assert.deepEqual(list(m => m.gate === 'Interactive'), [...original.Interactive, 'core/reclaimSystemProxy','core/resetNetwork', ...status, 'operation/cancel'].sort())
   assert.deepEqual(list(m => m.trial), [...original.Trial, ...status].sort())
   assert.deepEqual(list(m => m.gate === 'Private'), names(`
     auth ping core/prepareBackground core/cancelBackground core/exitBackground core/powerEvent
-    core/freezeWrites core/thawWrites backup/import backup/export backup/preview
+    core/freezeWrites core/thawWrites dashboard/open backup/import backup/export backup/preview
   `))
   assert.equal(new Set(entries.map(m => m.name)).size, entries.length)
-  assert.equal(entries.length, 91)
+  assert.equal(entries.length, 98)
   assert.deepEqual(list(m => m.trial && ['Change','Tracked'].includes(m.effect)), [])
   assert.deepEqual(list(m => m.wait === 'STOP'), ['core/exitBackground','core/stop'])
   assert.deepEqual(list(m => m.wait === '150'), original.Network)
-  assert.ok(entries.every(m => ['6','10','35','100','150','STOP'].includes(m.wait)))
+  assert.ok(entries.every(m => ['6','10','12','35','100','150','STOP'].includes(m.wait)))
 })
 
 test('each Mac command has a core destination and only registered writes use result recovery', () => {
@@ -77,6 +77,6 @@ test('each Mac command has a core destination and only registered writes use res
   const batch = bridge.match(/const batch = '([^']+)'/)[1]
   const registered = bridge.match(/const tracked = new Set\(\[([^\]]+)\]\)/)[1].replace(/\bbatch\b/, "'"+batch+"'")
   assert.deepEqual([...registered.matchAll(/'([^']+)'/g)].map(m => m[1]).sort(), tracked)
-  assert.deepEqual(tracked, ['ruleset/updateAll','subscription/refreshAll','sync/push'])
+  assert.deepEqual(tracked, ['backup/import','ruleset/updateAll','subscription/refreshAll','sync/pull','sync/push'])
   assert.ok(entries.filter(m => tracked.includes(m.name)).every(m => m.wait === '100'))
 })

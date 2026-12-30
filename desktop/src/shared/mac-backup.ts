@@ -44,7 +44,16 @@ export function describeRuleFiles(items: RuleDependency[], t: (cn: string, tw: s
   ].filter(Boolean).join(' · ')).join('\n')
 }
 
+export interface GroupPlan {
+  token: string
+  profiles: number
+  policyGroups: number
+  skippedPolicies?: string[] | null
+  skippedRules?: string[] | null
+}
+
 export interface BackupCounts {
+  appendGroup?: boolean
   ruleDependencies?: RuleDependency[]
   profiles: number
   groups: number
@@ -53,11 +62,28 @@ export interface BackupCounts {
 }
 
 export type BackupIssue = 'backup_invalid' | 'backup_password' | 'backup_too_large' |
-  'backup_stale' | 'backup_requires_stopped' | 'backup_missing_node' | 'backup_failed'
+  'backup_stale' | 'backup_requires_stopped' | 'backup_missing_node' | 'backup_failed' | 'backup_unconfirmed'
 
 export type BackupResult<T> = { ok: true; value: T } | { ok: false; error: BackupIssue }
 
+export interface StorageReport {
+  state: number
+  temporary: number
+  local: number
+  other: number
+  rules: number
+  total: number
+  files: number
+  skipped: number
+  tailscale: boolean
+  target: 'empty' | 'occupied' | 'overlap' | 'space' | 'unavailable' | null
+  available: number | null
+}
+
 export interface MacBackupBridge {
+  storage?(select: boolean): Promise<StorageReport | null>
+  planGroup?(id: number): Promise<BackupResult<GroupPlan>>
+  saveGroup?(id: number, token: string, password: string): Promise<BackupResult<boolean>>
   save(password: string): Promise<BackupResult<boolean>>
   choose(): Promise<BackupResult<BackupSelection | null>>
   preview(id: string, password: string): Promise<BackupResult<BackupCounts>>

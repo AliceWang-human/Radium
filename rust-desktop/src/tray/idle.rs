@@ -5,7 +5,7 @@ use super::*;
 use crate::{Reply, lifecycle};
 use serde_json::{Value, json};
 use std::{
-    sync::{OnceLock, atomic::Ordering, mpsc},
+    sync::{OnceLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -19,7 +19,7 @@ unsafe extern "C" {
 struct Schedule {
     hidden: Option<Instant>,
     suspended: bool,
-    tracking: bool,
+    menu_depth: usize,
     parked: bool,
     generation: u64,
     retry: Option<Instant>,
@@ -31,6 +31,15 @@ struct Schedule {
 }
 
 impl Schedule {
+    fn menu_tracking(&mut self, open: bool) -> bool {
+        if open {
+            self.menu_depth += 1;
+        } else {
+            self.menu_depth = self.menu_depth.saturating_sub(1);
+        }
+        self.invalidate();
+        self.menu_depth == 0
+    }
     fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.retry = None;
@@ -52,7 +61,7 @@ impl Schedule {
     fn deadline(&self) -> Option<Instant> {
         if self.parked
             || self.suspended
-            || self.tracking
+            || self.menu_depth != 0
             || self.attempt
             || !self.current.automatic
             || !self.current.enabled()
@@ -124,12 +133,10 @@ extern "C" fn native_event(event: i32) {
     match event {
         0 | 1 => visibility(app, event == 1),
         _ => {
-            let open = event == 2;
-            app.state::<Control>().change(|s| {
-                s.tracking = open;
-                s.invalidate()
-            });
-            if !open {
+            if app
+                .state::<Control>()
+                .change(|s| s.menu_tracking(event == 2))
+            {
                 let _ = app.emit_to("main", "lab-reprobe", ());
             }
         }
@@ -249,7 +256,7 @@ pub async fn idle_ready(window: WebviewWindow, generation: u64, version: u64, co
     crate::worker(move || {
         let app = window.app_handle();
         let d = app.state::<Desktop>();
-        if d.test || d.closing.load(Ordering::Acquire) || !away(&window) || !package_idle(app) {
+        if d.test || d.shutdown.closing() || !away(&window) || !package_idle(app) {
             return Ok(Value::Null);
         }
         let ctrl = app.state::<Control>();
@@ -267,7 +274,7 @@ pub async fn idle_ready(window: WebviewWindow, generation: u64, version: u64, co
         }
         let current = || {
             let s = ctrl.state.lock().unwrap();
-            s.generation == generation && s.hidden.is_some() && !s.tracking && !s.suspended
+            s.generation == generation && s.hidden.is_some() && s.menu_depth == 0 && !s.suspended
         };
         let result = (|| {
             let client = d.client()?;
@@ -297,7 +304,7 @@ pub async fn idle_ready(window: WebviewWindow, generation: u64, version: u64, co
                 return Err("busy".into());
             }
             client.request("logs/setStream", json!({"enabled":false}))?;
-            if !current() || !away(&window) || d.closing.load(Ordering::Acquire) {
+            if !current() || !away(&window) || d.shutdown.closing() {
                 return Err("busy".into());
             }
             // Commit on the AppKit thread, serialized with show/minimize.
@@ -315,7 +322,7 @@ pub async fn idle_ready(window: WebviewWindow, generation: u64, version: u64, co
                             || s.hidden.is_none()
                             || s.parked
                             || s.suspended
-                            || s.tracking
+                            || s.menu_depth != 0
                         {
                             return false;
                         }
@@ -397,9 +404,12 @@ mod tests {
         assert!(s.accepts(s.generation, 4, true, due));
         s.current.status = "STOPPED".into();
         assert!(s.accepts(s.generation, 4, false, due));
-        s.tracking = true;
+        assert!(!s.menu_tracking(true));
+        assert!(!s.menu_tracking(true));
+        assert!(!s.menu_tracking(false));
         assert!(s.deadline().is_none());
-        s.tracking = false;
+        assert!(s.menu_tracking(false));
+        assert!(s.deadline().is_some());
         s.current.automatic = false;
         assert!(s.deadline().is_none());
     }

@@ -1,0 +1,17 @@
+{
+  "id": "srs-addresses",
+  "module": "github.com/sagernet/sing-box",
+  "version": "v1.14.6",
+  "file": "common/srs/ip_set.go",
+  "darwinOnly": true,
+  "purpose": "限制规则集实际解压数据、嵌套条目、地址范围和耗时，验证流结尾",
+  "regression": "TestMacRuleSetDecodeBudget",
+  "removeWhen": "上游在解压与递归解析时提供等效的大小和条目限制",
+  "edits": [
+    {
+      "before": "mySet := &myIPSet{}",
+      "after": "if err=chargeItems(reader,length);err!=nil{return nil,err}\nmySet := &myIPSet{}",
+      "count": 1
+    }
+  ]
+}

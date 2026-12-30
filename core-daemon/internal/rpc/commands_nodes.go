@@ -224,15 +224,16 @@ func (s *Server) nodesCommands(probeCtx context.Context, method string, rawParam
 			}
 			return filtered[i].ID < filtered[j].ID
 		})
-		links, exported, skipped := parser.ExportGroupShareLinks(filtered)
+		links, exported, skipped, fields := parser.GroupShareDetails(filtered)
 		return map[string]any{
 			"links":    links,
 			"exported": exported,
-			"skipped":  skipped,
+			"skipped":  skipped, "fields": fields,
 		}, nil
 
 	case "profile/exportLink":
 		var p struct {
+			Explain   bool  `json:"explain"`
 			ProfileID int64 `json:"profileId"`
 		}
 		if err := json.Unmarshal(rawParams, &p); err != nil {
@@ -242,7 +243,10 @@ func (s *Server) nodesCommands(probeCtx context.Context, method string, rawParam
 		if !ok {
 			return nil, fmt.Errorf("profile not found")
 		}
-		link := parser.ExportShareLink(prof.Name, prof.Config)
+		link, fields := parser.ShareLinkDetails(prof.Name, prof.Config)
+		if p.Explain && len(fields) > 0 {
+			return map[string]any{"link": "", "fields": fields}, nil
+		}
 		if strings.TrimSpace(link) == "" {
 			return nil, fmt.Errorf("this node cannot be exported as a portable share link")
 		}

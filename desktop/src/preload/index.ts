@@ -73,7 +73,7 @@ const api = {
   readClipboardImage: (): Promise<string | null> =>
     ipcRenderer.invoke('hacbox:clipboard:readImage'),
 
-  writeClipboard: (text: string): Promise<void> =>
+  writeClipboard: (text: string, _sensitive?: boolean): Promise<void> =>
     ipcRenderer.invoke('hacbox:clipboard:write', text),
 
   pickPath: (mode: 'file' | 'directory', title?: string): Promise<string | null> =>
@@ -174,6 +174,7 @@ export type HacBoxBridge = typeof api & {
   /** An explicit request to leave the running proxy in a separate process. */
   macHandoff?: () => Promise<void>
   /** Only the local endpoint is returned. Native code handles the access token. */
+  macDashboard?: () => Promise<void>
   macMcp?: (action: 'status' | 'enable' | 'disable' | 'rotate' | 'copy-config' | 'copy-token') => Promise<string>
   /** ServiceManagement owns the Rust desktop login item, independently of the core. */
   macLoginItem?: (enabled?: boolean) => Promise<LoginItemState>

@@ -2,7 +2,7 @@ import type { ProxyGroup, ProxyProfile } from '@shared/types'
 
 export type ShareTarget = { groupId: number; nodeId?: number }
 export type ShareScope = 'selection' | 'group' | 'subscription'
-export type Portable = { links: string; exported: number; skipped: number }
+export type Portable = { links: string; exported: number; skipped: number; fields?: string[] }
 export const bytes = (s: string) => new TextEncoder().encode(s).length
 export const qrFits = (text: string) => text.length > 0 && text.length <= 2000 && bytes(text) <= 2000
 
@@ -32,7 +32,7 @@ function valid(line: string) {
 
 export async function prepareShare(
   group: ProxyGroup, rows: ProxyProfile[], scope: ShareScope, selected: ReadonlySet<number>,
-  api: { group: (id: number) => Promise<Portable>; one: (id: number) => Promise<string>; current: () => boolean }
+  api: { group: (id: number) => Promise<Portable>; one: (id: number) => Promise<string | { link: string; fields?: string[] }>; current: () => boolean }
 ) {
   const check = () => { if (!api.current()) throw new Error('changed') }
   check()
@@ -46,8 +46,10 @@ export async function prepareShare(
   const chosen = scope === 'group' ? all : all.filter(p => selected.has(p.id))
   if (!chosen.length || (scope === 'selection' && chosen.length !== selected.size)) throw new Error('selection')
   let lines: string[]
+  const fields = new Set<string>()
   if (chosen.length === all.length) {
     const result = await api.group(group.id)
+    result.fields?.forEach(f => fields.add(f))
     lines = result.links ? result.links.split('\n') : []
     if (result.exported !== lines.length || result.skipped !== chosen.length - lines.length || result.skipped < 0)
       throw new Error('incomplete')
@@ -57,8 +59,16 @@ export async function prepareShare(
     for (let i = 0; i < chosen.length; i += 4) {
       check()
       const batch = await Promise.all(chosen.slice(i, i + 4).map(async p => {
-        if (['CUSTOM', 'CHAIN'].includes(p.config.protocol) || p.config.detourRef?.trim()) return ''
-        try { return await api.one(p.id) }
+        if (['CUSTOM', 'CHAIN'].includes(p.config.protocol) || p.config.detourRef?.trim()) {
+          fields.add(p.config.detourRef?.trim() ? 'detourRef' : p.config.protocol === 'CHAIN' ? 'chain' : 'rawSingBoxJson')
+          return ''
+        }
+        try {
+          const result = await api.one(p.id)
+          if (typeof result === 'string') return result
+          result.fields?.forEach(f => fields.add(f))
+          return result.link
+        }
         catch (e) {
           if (e instanceof Error && e.message === 'profile_not_portable') return ''
           throw e
@@ -69,5 +79,5 @@ export async function prepareShare(
   }
   check()
   if (!lines.every(valid) || bytes(lines.join('\n')) > 8 << 20) throw new Error('invalid')
-  return { lines, skipped: chosen.length - lines.length }
+  return { lines, skipped: chosen.length - lines.length, ...(fields.size ? { fields: [...fields].sort() } : {}) }
 }

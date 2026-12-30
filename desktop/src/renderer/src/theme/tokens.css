@@ -829,3 +829,72 @@ html.hb-tray-mode #root {
   .radium-icon-wrapper, .radium-update-hero .radium-icon-wrapper { --icon-size: 102px }
   .radium-update-hero > * + * { margin-top: 10px }
 }
+
+/* The same six cells are shared by all four dashboard layouts. */
+.hb-egress-details {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  container-type: inline-size;
+  gap: 8px;
+  margin: 8px 0 0;
+}
+.hb-egress-details > div {
+  min-width: 0;
+  padding: 9px 11px 10px;
+  border-radius: 12px;
+  background: var(--hb-block);
+}
+.hb-egress-details dt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  color: var(--hb-text-muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+.hb-egress-details dd {
+  margin: 4px 0 0;
+  color: var(--hb-text);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+.hb-egress-details dt button {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  margin: -4px 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.hb-egress-details dt button:hover, .hb-egress-details dt button:focus-visible {
+  color: var(--hb-primary);
+  background: var(--hb-divider);
+}
+@container (max-width: 365px) {
+  .hb-egress-details > div { padding: 7px; border-radius: 10px; }
+  .hb-egress-details dd { font-size: 11px; }
+}
+.hb-sidebar-route {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--hb-text-muted);
+  overflow-wrap: anywhere;
+}
+.hb-sidebar-route > :last-child {
+  flex-shrink: 0;
+  padding-inline: 6px;
+  font-size: 10.5px;
+  border-radius: 6px;
+  background: var(--hb-block);
+  color: var(--hb-text);
+}

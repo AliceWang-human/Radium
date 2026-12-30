@@ -282,8 +282,7 @@ mod arm64 {
         let app = Updater::new("1.0.5", dir, |_| {});
         let (release, newer) = release::decode(&fixture(), "1.0.5").unwrap();
         let mut state = app.lock();
-        state.release = Some(release);
-        state.newer = newer;
+        state.accept(dir, release, newer);
         drop(state);
         app
     }
@@ -307,11 +306,33 @@ mod arm64 {
         assert_eq!(pkg.digest, format!("{:x}", Sha256::digest(DATA)));
         assert_eq!(pkg.size, DATA.len() as u64);
         assert!(pkg.image.is_absolute());
+        let mut rev = app.state()["macRevision"].as_u64().unwrap();
+        for (step, label) in [
+            (InstallStep::CheckingApp, "checkingApp"),
+            (InstallStep::RestoringNetwork, "restoringNetwork"),
+            (InstallStep::PreparingRestart, "preparingRestart"),
+        ] {
+            app.install_progress(step);
+            let state = app.state();
+            assert_eq!(state["phase"], "INSTALLING");
+            assert_eq!(state["macInstallStep"], label);
+            assert!(state["macRevision"].as_u64().unwrap() > rev);
+            rev = state["macRevision"].as_u64().unwrap();
+            assert_eq!(app.action("cancel").unwrap(), state);
+            assert!(app.begin_install().is_err());
+        }
         assert_eq!(app.action("cancel").unwrap()["phase"], "INSTALLING");
         assert!(app.begin_install().is_err());
         assert!(app.install_failed(CANCELLED)["error"].is_null());
+        app.install_progress(InstallStep::PreparingRestart);
+        assert!(app.state()["macInstallStep"].is_null());
         app.begin_install().unwrap();
         assert_eq!(app.install_failed(BUSY)["phase"], "READY");
+        app.begin_install().unwrap();
+        let retry = app.install_failed(crate::install::MOUNT_BUSY);
+        assert_eq!(retry["phase"], "READY");
+        assert_eq!(retry["error"], crate::install::MOUNT_BUSY);
+        assert!(pkg.image.is_file());
         app.begin_install().unwrap();
         assert_eq!(
             app.install_failed("private error")["error"],
@@ -350,10 +371,10 @@ mod arm64 {
     }
 
     #[test]
-    fn interrupted_download_and_tampered_bytes_can_retry_from_zero() {
+    fn empty_oversize_or_tampered_download_can_retry_from_zero() {
         let dir = tempfile::tempdir().unwrap();
         let app = candidate(dir.path());
-        for data in [&DATA[..2], b"modified!", b"toolong!123"] {
+        for data in [&DATA[..0], b"modified!", b"toolong!123"] {
             let failed = download(&app, data);
             assert_eq!(failed["phase"], "FAILED");
             assert_eq!(failed["downloadedBytes"], 0);
@@ -367,6 +388,139 @@ mod arm64 {
     }
 
     #[test]
+    fn an_interrupted_body_can_resume_or_restart_but_needs_the_full_digest() {
+        for scenario in ["resume", "restart", "tampered", "cancel", "quit", "disk"] {
+            let dir = tempfile::tempdir().unwrap();
+            let app = candidate(dir.path());
+            let prefix = if scenario == "tampered" {
+                b"not!"
+            } else {
+                &DATA[..4]
+            };
+            let paused = download(&app, prefix);
+            assert_eq!(paused["phase"], "PAUSED");
+            assert_eq!(paused["error"], INTERRUPTED);
+            assert_eq!(paused["downloadedBytes"], 4);
+            assert_eq!(paused["sha256Verified"], false);
+            assert_eq!(app.check(false, |_| panic!()), paused);
+            assert!(app.begin_install().is_err());
+            match scenario {
+                "cancel" => {
+                    app.action("cancel").unwrap();
+                }
+                "quit" => {
+                    app.shutdown();
+                    let next = candidate(dir.path());
+                    assert_eq!(next.state()["downloadedBytes"], 4);
+                    assert_eq!(next.state()["phase"], "PAUSED");
+                    assert!(next.begin_install().is_err());
+                    assert_eq!(download(&next, &DATA[4..])["phase"], "READY");
+                    next.action("cancel").unwrap();
+                }
+                scenario => {
+                    let done = app.download(|job, asset, offset| {
+                        assert_eq!(offset, 4);
+                        if scenario == "disk" {
+                            return Err(DOWNLOAD_FAILED);
+                        }
+                        let start = if scenario == "restart" { 0 } else { offset };
+                        app.write_body(job, asset, start, &mut &DATA[start as usize..])
+                    });
+                    if matches!(scenario, "tampered" | "disk") {
+                        assert_eq!(done["phase"], "FAILED");
+                        assert!(!done["sha256Verified"].as_bool().unwrap());
+                    } else {
+                        assert_eq!(done["phase"], "READY");
+                        assert_eq!(done["sha256Verified"], true);
+                        assert!(done["error"].is_null());
+                        app.action("cancel").unwrap();
+                    }
+                }
+            }
+            assert_eq!(app.state()["downloadedBytes"], 0);
+            assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+        }
+    }
+
+    #[test]
+    fn reopen_requires_fresh_metadata_and_the_entire_digest() {
+        for change in [
+            "asset",
+            "digest",
+            "size",
+            "version",
+            "installed",
+            "unchanged",
+            "tamper",
+            "permissions",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let app = candidate(dir.path());
+            download(&app, &DATA[..4]);
+            let file = app.lock().image.as_ref().unwrap().path().to_owned();
+            app.shutdown();
+            assert!(file.is_file());
+            let installed = if change == "installed" {
+                "1.0.4"
+            } else {
+                "1.0.5"
+            };
+            let newer = Updater::new(installed, dir.path(), |_| {});
+            assert_eq!(newer.state()["phase"], "IDLE");
+            assert_eq!(newer.state()["downloadedBytes"], 0);
+            assert!(newer.begin_install().is_err());
+            let mut data = fixture();
+            let tag = "v1.0.7";
+            let asset = &mut data["assets"][0];
+            match change {
+                "asset" => asset["id"] = json!(77),
+                "digest" => asset["digest"] = json!(format!("sha256:{}", "d".repeat(64))),
+                "size" => asset["size"] = json!(DATA.len() + 1),
+                "version" => {
+                    asset["name"] = json!(asset["name"].as_str().unwrap().replace("v1.0.6", tag));
+                    asset["browser_download_url"] = json!(
+                        asset["browser_download_url"]
+                            .as_str()
+                            .unwrap()
+                            .replace("v1.0.6", tag)
+                    );
+                    data["tag_name"] = json!(tag);
+                    data["html_url"] = json!(format!(
+                        "https://github.com/AliceWang-human/Radium/releases/tag/{tag}"
+                    ));
+                }
+                "tamper" => fs::write(&file, b"oops").unwrap(),
+                "permissions" => {
+                    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap()
+                }
+                _ => {}
+            }
+            let (release, yes) = release::decode(&data, installed).unwrap();
+            assert!(yes && release.installer_asset.is_some());
+            newer.lock().accept(dir.path(), release, yes);
+            if matches!(change, "unchanged" | "tamper") {
+                assert_eq!(newer.state()["phase"], "PAUSED");
+                assert_eq!(newer.state()["error"], "mac_update_recovered");
+                let state = download(&newer, &DATA[4..]);
+                assert_eq!(state["sha256Verified"], change == "unchanged");
+                if change == "tamper" {
+                    assert_eq!(state["error"], INVALID)
+                }
+                newer.action("cancel").unwrap();
+            } else {
+                assert_eq!(newer.state()["downloadedBytes"], 0);
+                if change == "permissions" {
+                    assert_eq!(newer.state()["error"], "mac_update_cache_invalid");
+                    assert!(!file.exists());
+                    assert_eq!(download(&newer, DATA)["sha256Verified"], true);
+                } else {
+                    assert!(!file.exists(), "{change}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pause_and_resume_excludes_stale_worker_writes() {
         for restart in [false, true] {
             let dir = tempfile::tempdir().unwrap();
@@ -374,7 +528,7 @@ mod arm64 {
             let finished = app.download(|job, asset, _| {
                 assert_eq!(
                     app.write_body(job, asset, 0, &mut &DATA[..4]),
-                    Err(DOWNLOAD_FAILED)
+                    Err(INTERRUPTED)
                 );
                 let paused = app.action("pause").unwrap();
                 assert_eq!(paused["phase"], "PAUSED");

@@ -196,13 +196,13 @@ func TestMultiGroupCompileHotSwitchAndFallback(t *testing.T) {
 			OrderIndex: 2,
 		},
 		{
-			ID:         4,
-			Tag:        "故障转移",
-			Type:       "fallback",
-			MemberRefs: []string{"node:1", "node:2"},
-			IntervalSec: 600,
+			ID:             4,
+			Tag:            "故障转移",
+			Type:           "fallback",
+			MemberRefs:     []string{"node:1", "node:2"},
+			IntervalSec:    600,
 			IdleTimeoutSec: 1800,
-			OrderIndex: 3,
+			OrderIndex:     3,
 		},
 	}
 
@@ -355,12 +355,12 @@ func TestChainCycleDetectionAndSharedMiddleHopCloning(t *testing.T) {
 
 func TestStripLeadingEmoji(t *testing.T) {
 	cases := map[string]string{
-		"🚀 节点选择":   "节点选择",
-		"⚡ 自动选择":   "自动选择",
-		"🤖 AI 服务":  "AI 服务",
-		"🇭🇰 香港节点":  "香港节点",
-		"主选择":      "主选择",
-		"🚀":        "🚀",
+		"🚀 节点选择":  "节点选择",
+		"⚡ 自动选择":  "自动选择",
+		"🤖 AI 服务": "AI 服务",
+		"🇭🇰 香港节点": "香港节点",
+		"主选择":     "主选择",
+		"🚀":       "🚀",
 	}
 	for in, want := range cases {
 		if got := topology.StripLeadingEmoji(in); got != want {
@@ -456,4 +456,22 @@ func TestPhase2ZeroBloatProtocolsValidateWithSingBox(t *testing.T) {
 	inst, _, cancel := validateWithSingBox(t, res)
 	defer cancel()
 	_ = inst.Close()
+}
+
+func TestBatchCompilerCancellationDoesNotPoisonGroup(t *testing.T) {
+	base := topology.ProxyConfig{Protocol: "SOCKS5", Server: "unit.example", ServerPort: 1080}
+	via := base
+	via.DetourRef = "pg:entry"
+	b := topology.NewBatchUrlTestCompiler([]topology.ProfileInput{
+		{ID: 1, GroupID: 1, Name: "edge", Protocol: "SOCKS5", Config: via},
+		{ID: 2, GroupID: 1, Name: "start", Protocol: "SOCKS5", Config: base},
+	}, []topology.PolicyGroupInput{{OriginGroupID: 1, Tag: "entry", IncludeAllNodes: true, IncludeRegex: "^start$"}}, "", "")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := b.CompileTargetContext(ctx, 1, "probe", 1); err != context.Canceled {
+		t.Fatal(err)
+	}
+	if _, err := b.CompileTargetContext(t.Context(), 1, "probe", 1); err != nil {
+		t.Fatal(err)
+	}
 }

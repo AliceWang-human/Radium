@@ -136,3 +136,36 @@ func BenchmarkDarwinMatch(b *testing.B) {
 		}
 	})
 }
+
+func TestMacSnapshotWaiterDoesNotCrossNetworkChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newDarwinConnectionFinder(time.Second)
+		var builds atomic.Int32
+		slow := make(chan struct{})
+		f.builder = func(string) (darwinSnapshot, error) {
+			if builds.Add(1) == 1 {
+				<-slow
+			}
+			return darwinSnapshot{createdAt: time.Now()}, nil
+		}
+		for range 2 {
+			go func() {
+				if _, _, err := f.loadSnapshot("tcp", nil); err != ErrNotFound {
+					t.Errorf("stale result: %v", err)
+				}
+			}()
+		}
+		synctest.Wait()
+		f.resetCache()
+		fresh, _, err := f.loadSnapshot("tcp", nil)
+		if err != nil || fresh.ports == nil {
+			t.Fatal("missing new snapshot")
+		}
+		close(slow)
+		synctest.Wait()
+		reused, hit, err := f.loadSnapshot("tcp", nil)
+		if err != nil || !hit || reused.ports != fresh.ports || builds.Load() != 2 {
+			t.Fatal("stale read replaced new snapshot")
+		}
+	})
+}

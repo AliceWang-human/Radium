@@ -119,7 +119,7 @@ func ProxyAlive() bool {
 	defer proxy.Unlock()
 	c := proxy.conn
 	if t := proxy.tun; t != nil && t.proxy {
-		c = t.c
+		return !t.disconnected.Load() && !t.closing.Load()
 	}
 	if c == nil {
 		return false
@@ -142,6 +142,31 @@ func ProxyAlive() bool {
 	return false
 }
 
+// RecoverOnLaunch uses the existing authenticated one-shot command. No
+// prompt on first launch, no new grant and no competing live owner.
+func RecoverOnLaunch() error {
+	proxy.Lock()
+	defer proxy.Unlock()
+	if proxy.conn != nil || proxy.tun != nil {
+		return ErrBusy
+	}
+	if _, err := coreGrant(); err != nil {
+		return nil
+	}
+	return cleanLocked()
+}
+
+func cleanLocked() error {
+	c, err := dial()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	_, err = exchange(c, Request{Op: "clean"})
+	proxy.pending = err != nil
+	return err
+}
+
 func ClearProxy() error {
 	proxy.Lock()
 	defer proxy.Unlock()
@@ -157,16 +182,7 @@ func ClearProxy() error {
 		if !proxy.pending {
 			return nil
 		}
-		c, err := dial()
-		if err != nil {
-			return err
-		}
-		defer c.Close()
-		_, err = exchange(c, Request{Op: "clean"})
-		if err == nil {
-			proxy.pending = false
-		}
-		return err
+		return cleanLocked()
 	}
 	_, err := exchange(proxy.conn, Request{Op: "close"})
 	proxy.pending = errors.Is(err, ErrLost)
@@ -180,13 +196,14 @@ func ClearProxy() error {
 // Tunnel holds the control socket. The descriptor is owned independently by
 // the caller. Both copies must be released, even if either process crashes.
 type Tunnel struct {
-	c       *net.UnixConn
-	proxy   bool // guarded by proxy.Mutex, includes writes awaiting rollback
-	replies chan error
-	waiting atomic.Bool
-	closing atomic.Bool
-	once    sync.Once
-	err     error
+	c            *net.UnixConn
+	proxy        bool // guarded by proxy.Mutex, includes writes awaiting rollback
+	replies      chan error
+	waiting      atomic.Bool
+	disconnected atomic.Bool
+	closing      atomic.Bool
+	once         sync.Once
+	err          error
 }
 
 func OpenTunnel(cfg TunConfig) (*Tunnel, int, error) {
@@ -233,6 +250,7 @@ func (t *Tunnel) watch(lost func()) {
 		}
 		t.replies <- err
 	}
+	t.disconnected.Store(true)
 	t.c.Close()
 	close(t.replies)
 	if !t.closing.Load() {
@@ -266,6 +284,9 @@ func (t *Tunnel) Close() error {
 		}
 		t.closing.Store(true)
 		t.err = t.request(Request{Op: "close"})
+		if proxy.tun != t {
+			return
+		}
 		proxy.tun = nil
 		if t.proxy {
 			proxy.pending = t.err != nil

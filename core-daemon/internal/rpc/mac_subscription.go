@@ -16,34 +16,35 @@ var errSubscriptionDeferred = errors.New("subscription update deferred to preser
 
 // A scheduler tick must never tear down a working listener. Keep the current
 // revision and timestamp when deferring. The next due tick fetches fresh data.
-func (s *Server) publishMacSubscription(view *store.Store, commit func() error, remap map[int64]int64, automatic bool) error {
+func (s *Server) publishMacSubscription(view *store.Store, commit func() error, remap map[int64]int64, automatic bool) (string, error) {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	if !s.store.StageCurrent(view) {
-		return store.ErrStagedRevisionConflict
+		return "", store.ErrStagedRevisionConflict
 	}
 	if s.state != model.StateRunning {
-		return s.commitSubscription(commit, remap)
+		return "inactive", s.commitSubscription(commit, remap)
 	}
 
 	built, seq, degraded, err := s.buildAndCheckStagedRuntimeLocked("subscription refresh", view)
 	if err != nil {
-		return err
+		return "", err
 	}
 	next := view.Settings()
-	if s.sameSubscriptionRuntimeLocked(view, built, next) {
-		return s.commitSubscription(commit, remap)
+	reason := s.subscriptionReloadReasonLocked(view, built, next)
+	if reason == "" {
+		return "unchanged", s.commitSubscription(commit, remap)
 	}
 	if automatic {
-		return errSubscriptionDeferred
+		return "deferred", errSubscriptionDeferred
 	}
 
 	// The store is still the last known good configuration until commit.
 	// A preflight rejection leaves the original generation running.
 	if !s.store.StageCurrent(view) {
-		return store.ErrStagedRevisionConflict
+		return "", store.ErrStagedRevisionConflict
 	}
 	generation := s.runtimeGen
 	err = s.startCoreWithOptionsLocked(built, startCoreOptions{
@@ -53,40 +54,58 @@ func (s *Server) publishMacSubscription(view *store.Store, commit func() error, 
 		// Activation and its rollback both failed. The OS could still point
 		// to this listener. Leave it running for recovery, never publish
 		// unconfirmed nodes/metadata or try to restart through a pending lease.
-		return fmt.Errorf("%s%w", macRestoreFailed, errMacProxyPending)
+		return "", fmt.Errorf("%s%w", macRestoreFailed, errMacProxyPending)
 	}
 	if err == nil {
 		err = s.commitSubscription(commit, remap)
 		if err == nil {
-			return nil
+			return reason, nil
 		}
 	}
 	if s.runtimeGen != generation {
 		if restoreErr := s.startCoreLocked(); restoreErr != nil {
-			return errors.Join(err, fmt.Errorf("restoring prior subscription runtime: %w", restoreErr))
+			return "", errors.Join(err, fmt.Errorf("restoring prior subscription runtime: %w", restoreErr))
 		}
 	}
-	return fmt.Errorf("subscription refresh rejected; previous data retained: %w", err)
+	return "", fmt.Errorf("subscription refresh rejected; previous data retained: %w", err)
 }
 
-func (s *Server) sameSubscriptionRuntimeLocked(view *store.Store, built *config.RuntimeBuildOutput, next model.AppSettings) bool {
-	if s.activeBuilt == nil || s.activeConfigJSON == "" || s.activeConfigJSON != built.ConfigJSON ||
-		built.PrimaryTag != s.activeBuilt.PrimaryTag || !s.matchesLiveSelections(built.DesiredSelections) ||
-		next.TunEnabled != s.tunActive || next.SystemProxyEnabled != s.activeSysProxy ||
-		next.ExternalController != s.activeController {
-		return false
+// Compare the candidate actually used by the running core. Subscription
+// timestamps, quotas and unused group members alone never justify a restart.
+func (s *Server) subscriptionReloadReasonLocked(view *store.Store, built *config.RuntimeBuildOutput, next model.AppSettings) string {
+	if s.activeBuilt == nil || s.activeConfigJSON == "" {
+		return "runtime"
+	}
+	if next.TunEnabled != s.tunActive || next.SystemProxyEnabled != s.activeSysProxy || next.ExternalController != s.activeController {
+		return "services"
 	}
 	id := int64(-1)
 	if !strings.EqualFold(next.OutboundMode, "DIRECT") {
 		id = next.SelectedProfileId
 		if id != s.activeProfileID {
-			return false
+			return "selection"
 		}
 	}
-	if !reflect.DeepEqual(runtimeProfiles(view, built, id, next.ExternalController.Enabled), s.activeProfiles) {
-		return false
+	if built.PrimaryTag != s.activeBuilt.PrimaryTag || !s.matchesLiveSelections(built.DesiredSelections) {
+		return "selection"
 	}
-	return !next.SystemProxyEnabled || slices.Equal(s.effectiveSysProxyBypassDomainsFromStore(view, next), s.effectiveSysProxyBypassDomains(s.store.Settings()))
+	if s.activeConfigJSON != built.ConfigJSON {
+		if id > 0 {
+			previous, _ := s.store.GetProfile(id)
+			selected, _ := view.GetProfile(id)
+			if !reflect.DeepEqual(previous.Config, selected.Config) {
+				return "node"
+			}
+		}
+		return "runtime"
+	}
+	if !reflect.DeepEqual(runtimeProfiles(view, built, id, next.ExternalController.Enabled), s.activeProfiles) {
+		return "controller"
+	}
+	if next.SystemProxyEnabled && !slices.Equal(s.effectiveSysProxyBypassDomainsFromStore(view, next), s.effectiveSysProxyBypassDomains(s.store.Settings())) {
+		return "bypass"
+	}
+	return ""
 }
 
 // A live selector may have been pinned without rebuilding the core.

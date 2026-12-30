@@ -4,6 +4,9 @@ package masqueoutbound
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"errors"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
@@ -53,5 +56,30 @@ func TestMasqueResetCancelsOpenAndCloseIsFinal(t *testing.T) {
 	h.InterfaceUpdated(ctx)
 	if _, err := h.ensureTunnel(ctx); !errors.Is(err, net.ErrClosed) {
 		t.Fatal("closed outbound reopened")
+	}
+}
+
+func TestClientCertificateRenewalReusesIdentity(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	selectCert, err := clientCertificate(priv, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := selectCert(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(24 * time.Hour)
+	if same, err := selectCert(nil); err != nil || same != first {
+		t.Fatalf("early renewal: %v", err)
+	}
+	now = now.Add(24 * time.Hour)
+	renewed, err := selectCert(nil)
+	if err != nil || renewed == first || renewed.PrivateKey != priv || !now.Before(renewed.Leaf.NotAfter) {
+		t.Fatalf("bad renewal: %v", err)
 	}
 }

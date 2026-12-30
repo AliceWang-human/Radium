@@ -135,6 +135,7 @@ func BuildPayload(
 			DirectDnsStrategy:    settings.DirectDnsStrategy,
 			ServerDomainStrategy: settings.ServerDomainStrategy,
 			EnableDnsRouting:     settings.EnableDnsRouting,
+			SkipDirectDnsProbe:   &settings.SkipDirectDnsProbe,
 			EnableFakeDns:        settings.EnableFakeDns,
 			UrlTestUrl:           settings.UrlTestUrl,
 			UrlTestConcurrency:   settings.UrlTestConcurrency,
@@ -197,6 +198,9 @@ func MergePayloadIntoSettings(local model.AppSettings, payload *SyncPayload) mod
 		merged.ServerDomainStrategy = s.ServerDomainStrategy
 	}
 	merged.EnableDnsRouting = s.EnableDnsRouting
+	if s.SkipDirectDnsProbe != nil {
+		merged.SkipDirectDnsProbe = *s.SkipDirectDnsProbe
+	}
 	merged.EnableFakeDns = s.EnableFakeDns
 	if s.UrlTestUrl != "" {
 		merged.UrlTestUrl = s.UrlTestUrl

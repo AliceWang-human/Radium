@@ -254,3 +254,34 @@ func TestXMUXRetiredTransportNotAcquiredConcurrently(t *testing.T) {
 		}
 	}
 }
+
+func TestOptionLimitsBeforeClientCreation(t *testing.T) {
+	huge := &IntRange{From: 1, To: 1 << 30}
+	invalid := []Options{
+		{XPaddingBytes: huge}, {ScMaxEachPostBytes: huge}, {ScMinPostsInterval: huge},
+		{XPaddingBytes: &IntRange{From: 4, To: 2}},
+		{Extra: []byte(`{"xPaddingBytes":"1-99999999"}`)},
+		{Extra: []byte(`{"scMaxEachPostBytes":"4-2"}`)},
+	}
+	for _, options := range invalid {
+		if err := options.ApplyExtra(); err == nil {
+			t.Errorf("accepted invalid range: %+v", options)
+		}
+	}
+	for _, padding := range []int{-1, 0, 1, maxPaddingBytes} {
+		o := Options{XPaddingBytes: &IntRange{padding, padding}, ScMaxEachPostBytes: &IntRange{1, maxPostBytes}}
+		if err := o.ApplyExtra(); err != nil {
+			t.Error(err)
+		}
+	}
+}
+func TestPacketAddrRejectsDomainsOnBothUDPPaths(t *testing.T) {
+	h := &vmessXHTTPDialer{packetAddr: true}
+	dst := M.ParseSocksaddr("example.invalid:53")
+	if _, err := h.ListenPacket(t.Context(), dst); err == nil {
+		t.Error("packetaddr listen accepted domain")
+	}
+	if _, err := h.DialContext(t.Context(), "udp", dst); err == nil {
+		t.Error("packetaddr dial accepted domain")
+	}
+}

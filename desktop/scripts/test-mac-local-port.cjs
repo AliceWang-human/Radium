@@ -934,3 +934,22 @@ test('Mac settings reopen the same localized notice without asking for consent a
     }
   }
 })
+
+test('Radium drawer keeps six localized cells, an intact IPv6 and a copy control without an organization', () => {
+  const load = renderer({}, { hacbox: { macEdition: 'release' }, innerWidth: 1100 })
+  const { EgressExpandedDrawer } = load('@/components/DashboardStylesDesktop')
+  const ip = '2001:db8:8a2e::1234:7f90:1:1234'
+  for (const language of ['ZH_CN', 'ZH_TW', 'EN']) {
+    const strings = load('@/i18n/strings').resolveStrings(language)
+    const p = { strings, egressIp: { ip, source: 'iplocate.io' }, typeLabel: '—' }
+    const html = renderToStaticMarkup(React.createElement(EgressExpandedDrawer, {p}))
+    assert.equal(html.match(/<dt>/g).length, 6)
+    assert.ok(html.replace(/<wbr\s*\/?>/g, '').includes(ip))
+    assert.ok(html.includes('iplocate.io'))
+    assert.ok(html.includes(strings.copyIp))
+    const fields = [strings.orgLabel, 'ASN', strings.egressLocationLabel, strings.egressTypeLabel, strings.egressFullIpLabel, strings.egressSourceLabel]
+    const labels = [...html.matchAll(/<dt>([^<]+)/g)].map(match => match[1])
+    assert.deepEqual(labels, fields)
+    if (language === 'ZH_CN') assert.deepEqual(labels, ['组织', 'ASN', '地区', '类型', '完整 IP', '探测员'])
+  }
+})

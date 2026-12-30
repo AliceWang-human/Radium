@@ -27,15 +27,30 @@ var loadSystemConfiguration = sync.OnceValues(func() (*systemConfiguration, erro
 	}
 	sc, err := purego.Dlopen("/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration", purego.RTLD_NOW)
 	if err != nil {
+		_ = purego.Dlclose(cf)
 		return nil, err
 	}
 	api := new(systemConfiguration)
-	purego.RegisterLibFunc(&api.stringCreate, cf, "CFStringCreateWithCString")
-	purego.RegisterLibFunc(&api.dataCreate, cf, "CFDataCreate")
-	purego.RegisterLibFunc(&api.parsePlist, cf, "CFPropertyListCreateWithData")
-	purego.RegisterLibFunc(&api.release, cf, "CFRelease")
-	purego.RegisterLibFunc(&api.createStore, sc, "SCDynamicStoreCreate")
-	purego.RegisterLibFunc(&api.addTemporary, sc, "SCDynamicStoreAddTemporaryValue")
+	for _, entry := range []struct {
+		lib  uintptr
+		fn   any
+		name string
+	}{
+		{cf, &api.stringCreate, "CFStringCreateWithCString"},
+		{cf, &api.dataCreate, "CFDataCreate"},
+		{cf, &api.parsePlist, "CFPropertyListCreateWithData"},
+		{cf, &api.release, "CFRelease"},
+		{sc, &api.createStore, "SCDynamicStoreCreate"},
+		{sc, &api.addTemporary, "SCDynamicStoreAddTemporaryValue"},
+	} {
+		addr, err := purego.Dlsym(entry.lib, entry.name)
+		if err != nil || addr == 0 {
+			_ = purego.Dlclose(sc)
+			_ = purego.Dlclose(cf)
+			return nil, errors.New("cannot load TUN DNS function: " + entry.name)
+		}
+		purego.RegisterFunc(entry.fn, addr)
+	}
 	return api, nil
 })
 

@@ -68,7 +68,7 @@ func (s *Server) newMeasurement(ids []int64) string {
 	return run
 }
 
-func (s *Server) publishMeasurement(target model.ProxyProfile, ms int, run string, probeID uint64, detail string, settings model.AppSettings) bool {
+func (s *Server) publishMeasurement(target model.ProxyProfile, ms int, run string, probeID uint64, detail string, settings model.AppSettings, timing model.ProbeTiming) bool {
 	s.measurementMu.Lock()
 	defer s.measurementMu.Unlock()
 	reason := "failed"
@@ -77,7 +77,7 @@ func (s *Server) publishMeasurement(target model.ProxyProfile, ms int, run strin
 	} else if strings.HasSuffix(detail, ": timeout") {
 		reason = "timeout"
 	}
-	measured, ok := s.store.RecordProbe(target, ms, run, reason)
+	measured, ok := s.store.RecordTimedProbe(target, ms, run, reason, timing)
 	if !ok {
 		return false
 	}

@@ -8,6 +8,14 @@ feature=network
 if [[ "${BARIUM_TEST_UPDATER:-0}" == 1 ]]; then feature=updater; fi
 export TAURI_CONFIG="$(cat rust-desktop/tauri.network.conf.json)"
 shasum -a 256 -c rust-desktop/icons/SHA256SUMS
+# sips creates a private system temporary file outside TMPDIR. Exercise
+# conversion only on our icon in a disposable bundle, never on installed apps.
+(
+  export RADIUM_ICON_FIXTURE="$PWD/rust-desktop/icons/Radium.icns"
+  cd core-daemon
+  GOTOOLCHAIN=local GOPROXY=off CGO_ENABLED=0 go test -mod=readonly -trimpath -count=1 \
+    -run '^TestMacAppBundleResources$' ./internal/appscan
+)
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy BARIUM_DESKTOP_RESOURCES
 BARIUM_RUST_NETWORK=1 node rust-desktop/ui/build.mjs
 node - <<'NODE'
@@ -28,7 +36,7 @@ assert(fs.readdirSync(assets).some(f => {
 NODE
 node rust-desktop/ui/test-menu.cjs
 node rust-desktop/ui/test-sharing.cjs
-node --test desktop/scripts/test-review.cjs desktop/scripts/test-subscription-ui.cjs
+node --test desktop/scripts/test-{review,review-105,mac-backup,subscription-ui}.cjs
 node rust-desktop/ui/check-qr.cjs
 (
   cd rust-desktop

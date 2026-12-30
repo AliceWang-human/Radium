@@ -86,6 +86,7 @@ export interface ProxyConfig {
   muxPadding?: boolean
   naiveQuic?: boolean
   naiveUot?: boolean
+  naiveUotVersion?: number
   naiveInsecureConcurrency?: number
   socksVersion?: string
   upMbps?: number
@@ -149,6 +150,7 @@ export interface ProxyConfig {
   masqueLocalAddresses?: string[]
   masqueUri?: string
   masqueMtu?: number
+  masqueNetwork?: string
   ovpnMode?: string
   ovpnNetwork?: string
   ovpnCaCert?: string
@@ -225,6 +227,7 @@ export interface ProxyGroup {
   type: GroupType
   subscriptionUrl?: string
   userAgent?: string
+  proxyOnly?: boolean
   autoUpdate: boolean
   autoUpdateIntervalHr: number
   lastUpdatedMs: number
@@ -242,8 +245,20 @@ export interface ProxyGroup {
   routingProfileId?: string
 }
 
+export interface ProbeTiming {
+  live?: boolean
+  startup?: number
+  dns?: number
+  setup?: number
+  tls?: number
+  firstByte?: number
+  reusedRTT?: number
+  retry?: number
+  total: number
+}
+
 export interface ProxyProfile {
-  measurement?: { run?: string; at: number; reason?: string; lastSuccess?: number }
+  measurement?: { run?: string; at: number; reason?: string; lastSuccess?: number; timing?: ProbeTiming }
   id: number
   groupId: number
   name: string
@@ -265,6 +280,7 @@ export interface RoutingRule {
   domains: string
   domainSuffixes: string
   domainKeywords: string
+  domainRegexes?: string
   ipCidrs: string
   ruleSets: string
   ports: string
@@ -281,9 +297,21 @@ export interface RoutingRule {
   profileId?: string
 }
 
+// Editor feedback only. The core parses and normalizes the saved constraint.
+export function validRulePorts(value: string): boolean {
+  if (!value.trim()) return true
+  const items = value.split(/[,;\r\n/]/).filter(Boolean)
+  return items.length > 0 && items.every(item => {
+    const range = item.trim().match(/^(\d+)(?:\s*[-:]\s*(\d+))?$/)
+    if (!range) return false
+    const low = Number(range[1]), high = Number(range[2] ?? range[1])
+    return 1 <= low && low <= high && high <= 65535
+  })
+}
+
 // Scope, identity and ordering belong to the daemon, never to an edit.
 const editableRuleFields = [
-  'name', 'enabled', 'domains', 'domainSuffixes', 'domainKeywords', 'ipCidrs', 'ruleSets', 'ports',
+  'name', 'enabled', 'domains', 'domainSuffixes', 'domainKeywords', 'domainRegexes', 'ipCidrs', 'ruleSets', 'ports',
   'packages', 'network', 'processNames', 'processPaths', 'processPathRegexes', 'invert',
   'allowDrop', 'rejectMethod', 'outbound'
 ] as const satisfies readonly (keyof RoutingRule)[]
@@ -418,6 +446,7 @@ export interface AppSettings {
   resolveDestination: boolean
   bypassLan: boolean
   bypassLanInCore: boolean
+  intranetBypass?: string
   ruleSetSource: 'JSDELIVR_FIRST' | 'GITHUB_FIRST'
   remoteDns: string
   remoteDnsStrategy: string
@@ -425,6 +454,7 @@ export interface AppSettings {
   directDnsStrategy: string
   serverDomainStrategy: string
   enableDnsRouting: boolean
+  skipDirectDnsProbe?: boolean
   enableFakeDns: boolean
   perAppEnabled: boolean
   perAppBypassMode: boolean
@@ -576,6 +606,7 @@ export interface DesktopUpdateState {
   /** Rust orders command replies and events from the same update session. */
   macRevision?: number
   macResult?: 'installed' | 'rolled-back'
+  macInstallStep?: 'checkingApp' | 'restoringNetwork' | 'preparingRestart' | null
   phase: DesktopUpdatePhase
   currentVersion: string
   checkedAtMs: number
@@ -646,6 +677,7 @@ export interface CoreStatus {
   activeProfileName: string
   connectedSinceMs: number
   systemProxyActive: boolean
+  systemProxyChange?: 'external' | 'disabled'
   systemProxyWaiting?: boolean
   tunActive: boolean
   winBridgeActive: boolean
@@ -679,6 +711,7 @@ export function resolveMacSystemProxyCheck(
   enabled: boolean
 ): SystemProxyCheck {
   if (!enabled || status?.state !== 'RUNNING') return 'OFF'
+  if (status.systemProxyChange) return 'EXTERNAL'
   if (status.systemProxyWaiting) return 'CHECKING'
   return status.systemProxyActive ? 'ACTIVE' : 'FAILED'
 }
@@ -713,6 +746,9 @@ export function extractSnapshotMeta(snapshot: StateSnapshot | null | undefined):
 }
 
 export class SnapshotVersionGuard {
+  // The native bridge announces a new session before any new process can
+  // publish events. Only reset() admits a different instance on that channel.
+  constructor(private readonly pinned = false) {}
   private lastRevision = 0
   private hasSeenVersioned = false
   private lastInstanceId = ''
@@ -747,6 +783,8 @@ export class SnapshotVersionGuard {
   public accept(meta: VersionedPayloadMeta): boolean {
     const { revision, instanceId } = meta
     // Never accept late snapshots or status events from a confirmed-retired daemon instance.
+    if (this.pinned && (!Number.isSafeInteger(revision) ||
+      (instanceId && this.lastInstanceId && instanceId !== this.lastInstanceId))) return false
     if (instanceId && this.retiredInstanceIds.has(instanceId)) {
       return false
     }
@@ -1058,6 +1096,7 @@ export interface StateSnapshot {
   undoToken?: string
   undoKind?: string
   syncEncryptionPasswordSet?: boolean
+  tailscaleAuthKeySet?: boolean
   webdavPasswordSet?: boolean
   deferredSubscriptionIds?: number[]
   toolSyncWarning?: boolean

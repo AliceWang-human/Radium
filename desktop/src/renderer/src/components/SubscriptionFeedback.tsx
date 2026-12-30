@@ -63,6 +63,13 @@ const warningsPerPage = 20
 function WarningList({ warnings, language }: { warnings: string[]; language: AppLanguage }) {
   const [requested, setPage] = useState(0)
   const t = macText(language)
+  const displayWarning = (warning: string) => {
+    const change = /^静态 DNS 映射发生变化，涉及 (\d+) 个域名。/.exec(warning)
+    return change
+      ? t(warning, `靜態 DNS 對應有變更，涉及 ${change[1]} 個網域。確認後將使用訂閱指定的位址。`,
+          `Static DNS mappings changed (${change[1]} names). Approving applies addresses supplied by the subscription.`)
+      : warning
+  }
   const count = warnings.length
   const page = Math.min(requested, Math.max(0, Math.ceil(count / warningsPerPage) - 1))
   const start = page * warningsPerPage
@@ -83,7 +90,7 @@ function WarningList({ warnings, language }: { warnings: string[]; language: App
         </div>
       )}
       <ul className="pl-5 list-disc space-y-1 text-[13px] leading-relaxed break-words">
-        {warnings.slice(start, end).map((warning, i) => <li key={start + i}>{warning}</li>)}
+        {warnings.slice(start, end).map((warning, i) => <li key={start + i}>{displayWarning(warning)}</li>)}
       </ul>
     </div>
   )
@@ -113,7 +120,12 @@ export function SubscriptionReviewDialog({
             'The source changed since your last review. Check the updated preview below.')}
         </p>
       )}
-      <WarningList key={review.previewId ?? groupId} warnings={warnings} language={language} />
+      {review.firstBlock && (
+        <p className="text-[13px] mt-3 break-words" role="alert">
+          {t('仅可导入节点，首个阻断项', '僅可匯入節點，首個阻擋項', 'Nodes only · First blocking item')} · {review.firstBlock}
+        </p>
+      )}
+      <WarningList key={review.previewId ?? groupId} warnings={review.firstBlock ? warnings.filter(w => w !== review.firstBlock) : warnings} language={language} />
       <p className="text-[12px] mt-3" style={{ color: 'var(--hb-text-muted)' }}>
         {blocked
           ? t('请修正源配置，或新建配置并选择「仅节点」。', '請修正來源設定，或新增設定並選擇「僅節點」。',

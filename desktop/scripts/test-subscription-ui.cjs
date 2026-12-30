@@ -414,3 +414,41 @@ for (const [language, keep, remove, submit] of [
     assert.deepEqual(f.snapshots, [state])
   })
 }
+
+test('camera retries after a rejected QR and drops a stationary duplicate', async () => {
+  const name = 'components/QrImportDialog.tsx'
+  const code = ts.transpile(fs.readFileSync(path.join(__dirname, '../src/renderer/src', name), 'utf8'),
+    {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX}, name)
+  const attempts = [], effects = [], exports = {}
+  let next, payload = 'invalid', stopped = 0, closed = 0
+  const video = {readyState:2, videoWidth:100, videoHeight:100, async play() {}}
+  const react = {
+    useState: value => [value === 'image' ? 'camera' : value, () => {}],
+    useRef: value => ({current: value}), useEffect: fn => effects.push(fn),
+    useCallback: fn => fn, useEffectEvent: fn => fn
+  }
+  function jsx(tag, props) { if (tag === 'video') props.ref.current = video }
+  const mocks = {react, 'react/jsx-runtime': {jsx, jsxs:jsx}, jsqr: {default: () => ({data:payload})}}
+  vm.runInNewContext(code, {exports, require: key => mocks[key] ?? {}, requestAnimationFrame: fn => fn(),
+    window: {setTimeout(fn) { next = fn; return 1 }, clearTimeout() { next = null }},
+    document: {createElement: () => ({getContext: () => ({drawImage(){},getImageData: () => ({data:[]})})})},
+    navigator: {mediaDevices: {getUserMedia: async () => ({getTracks: () => [{stop(){stopped++}}]})}}
+  })
+  exports.QrImportDialog({open:true, isEnglish:true, onClose(){closed++}, async onDecoded(text) {
+    attempts.push(text)
+    if (text === 'invalid') throw new Error('invalid')
+  }})
+  const cleanups = effects.map(fn => fn())
+  await new Promise(setImmediate)
+  async function scan() { const fn = next; next = null; await fn() }
+  await scan()
+  await scan()
+  payload = 'valid'
+  await scan()
+  assert.deepEqual(attempts, ['invalid','valid'])
+  assert.equal(closed, 1)
+  assert.equal(next, null)
+  cleanups.forEach(fn => fn?.())
+  assert.equal(stopped, 1)
+  assert.equal(video.srcObject, null)
+})

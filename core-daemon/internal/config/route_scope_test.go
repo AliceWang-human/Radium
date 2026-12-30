@@ -91,3 +91,31 @@ func TestInvertedRulesAvoidGlobalShortcuts(t *testing.T) {
 		}
 	}
 }
+
+func TestUnmatchedDNSProbeCanBeDisabled(t *testing.T) {
+	s := model.DefaultAppSettings()
+	s.OutboundMode, s.EnableDnsRouting, s.BypassLanInCore = "RULE", true, true
+	for _, skip := range []bool{false, true} {
+		s.SkipDirectDnsProbe = skip
+		cfg, err := buildDnsObject(s, []model.RoutingRule{{Enabled: true, Domains: "office.test", Outbound: "direct"}}, true, false, map[string]bool{"geoip-cn": true}, nil, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe, explicit := false, false
+		for _, raw := range cfg["rules"].([]any) {
+			r := raw.(map[string]any)
+			if r["server"] != "dns-direct" {
+				continue
+			}
+			if r["action"] == "evaluate" && r["domain"] == nil {
+				probe = true
+			}
+			if names, _ := r["domain"].([]string); len(names) == 1 && names[0] == "office.test" {
+				explicit = true
+			}
+		}
+		if probe == skip || !explicit || cfg["final"] != "dns-remote" {
+			t.Errorf("skip=%v probe=%v explicit=%v final=%v", skip, probe, explicit, cfg["final"])
+		}
+	}
+}

@@ -129,6 +129,7 @@ func (s *Server) revokeMacService(uninstall func(string) error) error {
 
 func (s *Server) beginMacStop() {
 	s.macStops.Add(1)
+	s.operations.CancelScheduled()
 	s.macStopEpoch.Add(1)
 	s.urlTestMu.Lock()
 	cancel := s.cancelMacProbes
@@ -242,6 +243,10 @@ func (s *Server) prepareMacStartLocked(mode string) (func() error, error) {
 // Called only after authentication. Capture the generation before handing
 // concurrent RPCs to the scheduler, including background sessions.
 func (s *Server) streamDispatch(req Request) func() (any, error) {
+	return s.clientDispatch(nil, req)
+}
+
+func (s *Server) clientDispatch(owner *clientConn, req Request) action {
 	switch req.Method {
 	case "urltest/batch":
 		parent := context.Background()
@@ -277,6 +282,9 @@ func (s *Server) streamDispatch(req Request) func() (any, error) {
 			}
 		case "egress/inspect", "policy/testGroup", "tailscale/ping":
 			ctx := s.macProbeContext()
+			if req.Method == "egress/inspect" && owner != nil {
+				ctx = context.WithValue(ctx, egressPeerKey{}, owner)
+			}
 			return func() (any, error) {
 				if ctx.Err() != nil {
 					return nil, errMacProbeCancelled
@@ -297,8 +305,9 @@ func (s *Server) streamDispatch(req Request) func() (any, error) {
 // Lab only observes its own record.
 func (s *Server) inspectMacRecovery() {
 	pending := inspectPreviousProxy(s.dataDir)
-	if verify := s.sysProxyOps().recoverStale; pending && model.IsMacRelease() && verify != nil {
+	if verify := s.sysProxyOps().recoverStale; model.IsMacRelease() && verify != nil && (pending || s.sysProxy == nil) {
 		if err := verify(context.Background(), s.dataDir, false); err != nil {
+			pending = true
 			s.logDiagnostic(3, "System proxy recovery deferred: "+err.Error())
 		} else {
 			pending = inspectPreviousProxy(s.dataDir)
@@ -355,6 +364,9 @@ func (s *Server) enableProxy(source *store.Store, settings model.AppSettings, cf
 		return err
 	}
 	err := s.sysProxyOps().enable("127.0.0.1", settings.MixedPort, s.effectiveSysProxyBypassDomainsFromStore(source, settings), s.userSID)
+	if err == nil {
+		s.proxyChange = ""
+	}
 	if err == nil && model.IsMacRelease() && settings.TunEnabled && !s.engine.ManagedTunActive() {
 		// The tunnel could have died between engine startup and proxy apply.
 		// Return through the caller's normal restore-before-close path.
@@ -369,6 +381,9 @@ func (s *Server) enableProxy(source *store.Store, settings model.AppSettings, cf
 func (s *Server) disableProxy() error {
 	driver := s.sysProxyOps()
 	err := driver.disable(s.userSID)
+	if err == nil {
+		s.proxyChange = ""
+	}
 	if model.IsMacRelease() {
 		if err != nil {
 			s.proxyRecoveryPending.Store(true)

@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import "native_text.h"
 #import <CoreImage/CoreImage.h>
 
 // No network, clipboard or persistent cache. Return a PNG with integer modules
@@ -34,6 +35,6 @@ char *radium_qr(const uint8_t *bytes, size_t length) {
             for (int k=1; k<scale; k++) memcpy(row+k*w, row, w);
         }
         NSData *png = [dst representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-        return png.length ? strdup([png base64EncodedStringWithOptions:0].UTF8String) : NULL;
+        return png.length ? radium_copy_utf8([png base64EncodedStringWithOptions:0], 1 << 20) : NULL;
     }
 }

@@ -28,6 +28,7 @@ const LOCATION: &str = "mac_update_location";
 const FAILED: &str = "mac_update_install_failed";
 const RECOVERY: &str = "mac_update_rollback_failed";
 const BUSY: &str = "mac_update_busy";
+pub const MOUNT_BUSY: &str = "mac_update_mount_busy";
 static RESULT: OnceLock<&'static str> = OnceLock::new();
 
 pub struct Staged {
@@ -68,14 +69,29 @@ fn snapshot(image: &Path, digest: &str, size: u64) -> io::Result<NamedTempFile> 
     Ok(copy)
 }
 
-fn unpack(image: &Path, dest: &Path, expected: &str, old: &Bundle) -> io::Result<Bundle> {
+// Other readers may still have the mounted volume open just after ditto.
+fn detach_image(mut detach: impl FnMut() -> io::Result<()>) -> Result<(), &'static str> {
+    for attempt in 0..3 {
+        match detach() {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::TimedOut || attempt == 2 => {
+                return Err(MOUNT_BUSY);
+            }
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(250)),
+        }
+    }
+    Err(MOUNT_BUSY)
+}
+
+fn unpack(image: &Path, dest: &Path, expected: &str, old: &Bundle) -> Result<Bundle, &'static str> {
     // Never allow recursive TempDir cleanup to enter a mount, even when
     // hdiutil timed out or detach was refused.
     let mount = Builder::new()
         .prefix("Radium-Mount-")
-        .tempdir_in("/private/tmp")?
+        .tempdir_in("/private/tmp")
+        .map_err(|_| FAILED)?
         .keep();
-    let result = (|| {
+    let result: io::Result<Bundle> = (|| {
         run(
             Command::new("/usr/bin/hdiutil")
                 .args([
@@ -105,19 +121,34 @@ fn unpack(image: &Path, dest: &Path, expected: &str, old: &Bundle) -> io::Result
         )?;
         Ok(staged)
     })();
-    let attached = directory(&mount)?.dev() != directory(Path::new("/private/tmp"))?.dev();
-    if attached {
-        run(
-            Command::new("/usr/bin/hdiutil").arg("detach").arg(&mount),
-            false,
-        )?;
-    }
+    let temp_dev = directory(Path::new("/private/tmp"))
+        .map_err(|_| FAILED)?
+        .dev();
+    detach_image(|| {
+        match directory(&mount) {
+            Ok(dir) if dir.dev() != temp_dev => {
+                run(
+                    Command::new("/usr/bin/hdiutil").arg("detach").arg(&mount),
+                    false,
+                )?;
+            }
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        Ok(())
+    })?;
     if let Err(e) = fs::remove_dir(&mount)
         && e.kind() != io::ErrorKind::NotFound
     {
-        return Err(e);
+        return Err(FAILED);
     }
-    result
+    result.map_err(|e| {
+        if e.kind() == io::ErrorKind::InvalidData {
+            INVALID
+        } else {
+            FAILED
+        }
+    })
 }
 
 pub fn stage(image: &Path, expected: &str, digest: &str, size: u64) -> Result<Staged, String> {
@@ -135,7 +166,7 @@ pub fn stage(image: &Path, expected: &str, digest: &str, size: u64) -> Result<St
         .tempdir_in(applications())
         .map_err(|_| LOCATION)?;
     fs::set_permissions(dir.path(), Permissions::from_mode(0o700)).map_err(|_| LOCATION)?;
-    let new = unpack(image.path(), &dir.path().join(NAME), expected, &old).map_err(|_| INVALID)?;
+    let new = unpack(image.path(), &dir.path().join(NAME), expected, &old)?;
     let token = Uuid::new_v4().to_string();
     let receipt = Receipt {
         token: token.clone(),

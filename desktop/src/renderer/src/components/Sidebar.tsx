@@ -9,8 +9,26 @@ import { HacBoxAppIcon, HacIcon, type HacGlyph } from '@/prism/HacIcon'
 import { usePrismViewport } from '@/prism/PrismLayout'
 import { PrismTooltip, PulsingStatusDot } from '@/prism/PrismKit'
 import { useAppStore, type TopTab } from '@/store/useAppStore'
+import { useDashboardRoute } from '@/components/useDashboardRoute'
 import { formatSpeed } from '@/utils/format'
-import { desktopNetwork, resolveWinBridgeRuntimeState } from '@shared/types'
+import { desktopNetwork, resolveWinBridgeRuntimeState, type AppSettings, type CoreStatus } from '@shared/types'
+
+function SidebarNode({ settings, status }: { settings: AppSettings | null; status: CoreStatus | null }) {
+  const { selectedProfile, isPolicyMode, activeEgressGroup, primaryPolicy } = useDashboardRoute(settings, status)
+  const t = macText(settings?.language)
+  const policy = isPolicyMode ? activeEgressGroup || primaryPolicy : null
+  const direct = settings?.outboundMode === 'DIRECT'
+  const live = status?.state === 'RUNNING' && !direct
+  const name = policy?.resolvedName || (live && !isPolicyMode && status.activeProfileName?.trim()) ||
+    selectedProfile?.name || ''
+  const label = status?.selectionRecoveryPending ? t('选择待核对', '選擇待核對', 'Check selection')
+    : direct && status?.state === 'RUNNING' ? t('本机直连', '本機直連', 'Direct connection')
+    : name || t('未选择节点', '未選擇節點', 'No node selected')
+  const title = !status?.selectionRecoveryPending && name && direct
+    ? t('已选节点', '已選節點', 'Selected node') + ' · ' + name
+    : policy && !status?.selectionRecoveryPending ? policy.tag + ' → ' + label : label
+  return <div data-sidebar-node="" className="font-semibold truncate leading-tight text-[12.5px]" title={title}>{label}</div>
+}
 
 function primaryDestinations(strings: ReturnType<typeof resolveStrings>): { id: TopTab; label: string; glyph: HacGlyph }[] {
   return [
@@ -275,6 +293,7 @@ export const Sidebar: React.FC = () => {
               <div className="flex items-center gap-2 min-w-0">
                 <PulsingStatusDot active={isRunning && !warning} color={dotColor} />
                 <div className="min-w-0">
+                  {isRadium ? <SidebarNode settings={settings} status={offline ? null : status} /> :
                   <div title={isMacDesktop ? macStatus : undefined} className={`font-semibold truncate leading-tight ${isMacDesktop && isRunning && !activeMode ? 'hb-mono text-[11px]' : 'text-[12.5px]'}`}>
                     {isMacDesktop ? macStatus : isRunning
                       ? settings?.outboundMode === 'DIRECT'
@@ -283,7 +302,7 @@ export const Sidebar: React.FC = () => {
                       : isBusy
                         ? strings.statusConnecting
                         : strings.statusDisconnected}
-                  </div>
+                  </div>}
                   {!isMacDesktop && <div
                     className="flex items-center gap-1.5 text-[10.5px] truncate mt-0.5"
                     style={{
@@ -336,6 +355,12 @@ export const Sidebar: React.FC = () => {
               </PrismTooltip>
             </div>
 
+            {isRadium && (
+              <div className="hb-sidebar-route" data-sidebar-route="">
+                <span title={macStatus} style={{ color: warning ? 'var(--hb-amber)' : undefined }}>{macStatus}</span>
+                <span>{modeText}</span>
+              </div>
+            )}
             {!isHidden && (!isMacDesktop || isRadium) && (
               <SidebarRates running={isRunning && !isBusy} language={settings?.language} />
             )}

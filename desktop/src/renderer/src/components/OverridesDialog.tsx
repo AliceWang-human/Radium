@@ -576,7 +576,7 @@ export const OverridesDialog: React.FC<{ open: boolean; onClose: () => void }> =
                   size="sm"
                   glyph="Copy"
                   onClick={async () => {
-                    await window.hacbox.writeClipboard(previewState.configJson)
+                    await window.hacbox.writeClipboard(previewState.configJson, true)
                     toast(isEn ? 'Copied' : '已复制', 'success')
                   }}
                 >

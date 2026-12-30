@@ -179,3 +179,10 @@ fn exchange_failure_injection_is_exclusive_to_qa() {
     assert_eq!(exchange(&tx).is_err(), cfg!(feature = "qa-updater"));
     assert_ne!(tx.order().unwrap(), cfg!(feature = "qa-updater"));
 }
+
+#[test]
+fn a_failed_check_can_reap_an_already_exited_trial() {
+    let mut trial = Command::new("/usr/bin/false").spawn().unwrap();
+    trial.wait().unwrap();
+    assert!(!stop_trial(&mut trial).unwrap());
+}

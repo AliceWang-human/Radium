@@ -16,11 +16,11 @@ import (
 )
 
 func (s *Server) handleSyncPush(confirm string) (any, error) {
-	return s.handleSyncPushContext(context.Background(), confirm)
+	return s.handleSyncPushContext(context.Background(), confirm, cloudsync.Full)
 }
 
-func (s *Server) handleSyncPushContext(parent context.Context, confirm string) (any, error) {
-	return s.pushTo(parent, confirm, remoteIO{
+func (s *Server) handleSyncPushContext(parent context.Context, confirm string, content cloudsync.Content) (any, error) {
+	return s.pushTo(parent, confirm, remoteIO{content: content,
 		get: func(ctx context.Context, st *model.AppSettings, etag *string) ([]byte, error) {
 			return cloudsync.DownloadRaw(ctx, st, s.activeProxyDialer(), etag)
 		},
@@ -31,8 +31,9 @@ func (s *Server) handleSyncPushContext(parent context.Context, confirm string) (
 }
 
 type remoteIO struct {
-	get func(context.Context, *model.AppSettings, *string) ([]byte, error)
-	put func(context.Context, *model.AppSettings, []byte, string) error
+	content cloudsync.Content
+	get     func(context.Context, *model.AppSettings, *string) ([]byte, error)
+	put     func(context.Context, *model.AppSettings, []byte, string) error
 }
 
 func (s *Server) pushTo(parent context.Context, confirm string, remote remoteIO) (any, error) {
@@ -42,7 +43,10 @@ func (s *Server) pushTo(parent context.Context, confirm string, remote remoteIO)
 	}
 	// Keep the upload account, credentials and content in one atomic snapshot.
 	view, commit := s.store.PrepareSubscription()
-	st := view.Settings()
+	st, err := remote.content.File(view.Settings())
+	if err != nil {
+		return nil, errBackupInvalid
+	}
 	if runtime.GOOS == "darwin" && strings.TrimSpace(st.SyncEncryptionPassword) == "" {
 		return nil, errBackupPassword
 	}
@@ -51,7 +55,11 @@ func (s *Server) pushTo(parent context.Context, confirm string, remote remoteIO)
 
 	// Preserve existing other-platform snapshots (e.g. Android per-app packages).
 	// Only treat REMOTE_NOT_FOUND as an empty first-time remote; fail closed on network/auth/decrypt errors.
-	var existingSnapshots map[string]json.RawMessage
+	payload := cloudsync.BuildPayload(st, view.Groups(), view.Profiles(), view.Rules(), nil, view.PolicyGroups())
+	payload.RoutingProfiles = view.RoutingProfiles()
+	if err := store.SelectContent(&payload, remote.content); err != nil {
+		return nil, errSyncContent
+	}
 	var etag string
 	prevRaw, dlErr := remote.get(ctx, &st, &etag)
 	if err := job.Preparing(); err != nil {
@@ -68,7 +76,7 @@ func (s *Server) pushTo(parent context.Context, confirm string, remote remoteIO)
 			if confirm == "" {
 				return map[string]any{"conflict": true, "missing": true, "token": s.pushPreview.issue(view, identity),
 					"groupCount": 0, "profileCount": 0, "ruleCount": 0,
-					"localGroups": len(view.Groups()), "localProfiles": len(view.Profiles()), "localRules": len(view.Rules())}, nil
+					"localGroups": len(payload.Groups), "localProfiles": len(payload.Profiles), "localRules": len(payload.Rules)}, nil
 			}
 			if !s.pushPreview.consume(view, identity, confirm) {
 				return nil, cloudsync.ErrRemoteConflict
@@ -82,7 +90,7 @@ func (s *Server) pushTo(parent context.Context, confirm string, remote remoteIO)
 			return nil, fmt.Errorf("decode existing remote snapshot before push: %w", decErr)
 		}
 		if prevPayload != nil {
-			if runtime.GOOS == "darwin" && validateMacCloudPayload(prevPayload) != nil {
+			if prevPayload.Content != remote.content || (runtime.GOOS == "darwin" && validateMacCloudPayload(prevPayload) != nil) {
 				return nil, errBackupInvalid
 			}
 			// A previous PUT may have succeeded even when the client saw an
@@ -93,7 +101,7 @@ func (s *Server) pushTo(parent context.Context, confirm string, remote remoteIO)
 				}
 				return s.finishUpload(view, commit, prevPayload, remoteVersion(prevRaw), true)
 			}
-			if runtime.GOOS == "darwin" && len(prevPayload.Profiles) > 0 && len(view.Profiles()) == 0 {
+			if runtime.GOOS == "darwin" && len(prevPayload.Profiles) > 0 && len(payload.Profiles) == 0 {
 				return nil, errBackupInvalid
 			}
 			if !cloudsync.StrongETag(etag) {
@@ -108,36 +116,38 @@ func (s *Server) pushTo(parent context.Context, confirm string, remote remoteIO)
 			} else if view.PendingUpload(syncTarget(st)) != "" || view.RemoteBase(syncTarget(st)) != remoteVersion(prevRaw) {
 				return map[string]any{"conflict": true, "token": s.pushPreview.issue(view, identity),
 					"groupCount": len(prevPayload.Groups), "profileCount": len(prevPayload.Profiles), "ruleCount": len(prevPayload.Rules),
-					"localGroups": len(view.Groups()), "localProfiles": len(view.Profiles()), "localRules": len(view.Rules()),
+					"localGroups": len(payload.Groups), "localProfiles": len(payload.Profiles), "localRules": len(payload.Rules),
 					"updatedAtMs": prevPayload.UpdatedAtMs}, nil
 			}
-			existingSnapshots = prevPayload.PlatformSnapshots
+			if remote.content == cloudsync.Full {
+				for k, v := range prevPayload.PlatformSnapshots {
+					if len(v) > 0 && (runtime.GOOS != "darwin" || !strings.EqualFold(k, "darwin")) && k != runtime.GOOS {
+						payload.PlatformSnapshots[k] = v
+					}
+				}
+			}
 		}
 	}
 
-	payload := cloudsync.BuildPayload(
-		st,
-		view.Groups(),
-		view.Profiles(),
-		view.Rules(),
-		existingSnapshots,
-		view.PolicyGroups(),
-	)
-	payload.RoutingProfiles = view.RoutingProfiles()
-	entries := view.CustomRuleSets()
-	if runtime.GOOS == "darwin" {
-		payload.RuleSetScope = cloudsync.RuleSetScopeReplace
-		payload.CustomRuleSets = make([]model.RuleSetEntry, 0, len(entries))
-	}
-	for _, e := range entries {
-		payload.CustomRuleSets = append(payload.CustomRuleSets, portableRuleEntry(e))
-	}
-	if st.SyncEncryptionPassword != "" {
-		s.ruleSetMu.Lock()
-		payload.RuleFiles = s.collectRuleFiles(entries)
-		s.ruleSetMu.Unlock()
+	if remote.content != cloudsync.Subscriptions {
+		entries := view.CustomRuleSets()
+		if runtime.GOOS == "darwin" {
+			payload.RuleSetScope = cloudsync.RuleSetScopeReplace
+			payload.CustomRuleSets = make([]model.RuleSetEntry, 0, len(entries))
+		}
+		for _, e := range entries {
+			payload.CustomRuleSets = append(payload.CustomRuleSets, portableRuleEntry(e))
+		}
+		if st.SyncEncryptionPassword != "" {
+			s.ruleSetMu.Lock()
+			payload.RuleFiles = s.collectRuleFiles(entries)
+			s.ruleSetMu.Unlock()
+		}
 	}
 	if runtime.GOOS == "darwin" && validateMacCloudPayload(&payload) != nil {
+		if remote.content != "" {
+			return nil, errSyncContent
+		}
 		return nil, errBackupInvalid
 	}
 	encoded, err := cloudsync.EncodeEnvelope(payload, st.SyncEncryptionPassword)
@@ -184,7 +194,10 @@ func (s *Server) pushTo(parent context.Context, confirm string, remote remoteIO)
 var errUploadReceipt = errors.New("sync_remote_written_local_pending")
 
 func (s *Server) finishUpload(view *store.Store, commit func() error, payload *cloudsync.SyncPayload, digest string, reconciled bool) (any, error) {
-	st := view.Settings()
+	st, err := payload.Content.File(view.Settings())
+	if err != nil {
+		return nil, errBackupInvalid
+	}
 	if _, err := view.UpdateSettings(func(cur *model.AppSettings) {
 		cur.SyncProvider = cloudsync.ProviderWebDAV
 		cur.SyncLastAtMs = payload.UpdatedAtMs

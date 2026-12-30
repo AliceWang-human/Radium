@@ -348,15 +348,25 @@ test('late replies cannot authorize a disconnected core or replace a newer snaps
     get().openTunPrompt('tun')
     const operation = get().manageMacService(kind === 'newer' ? 'check' : 'install')
     if (kind === 'disconnect') api.event({ method: 'event/coreDisconnected' })
-    else get().applySnapshot({
+    else if (kind === 'restart') {
+      const next = { ...snapshot, status: { ...snapshot.status, serverInstanceId: 'B' } }
+      // A payload by itself cannot switch sessions. Only the transport can.
+      assert.equal(get().applySnapshot(next), false)
+      assert.equal(get().status.serverInstanceId, 'A')
+      api.reply = method => { assert.equal(method, 'state/get'); return next }
+      api.event({ method: 'event/coreReconnected', sessionGeneration: 2 })
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(get().status.serverInstanceId, 'B')
+    } else get().applySnapshot({
       ...snapshot, snapshotRevision: 2, privilege: { ...missing },
-      status: { ...snapshot.status, serverInstanceId: kind === 'restart' ? 'B' : 'A' }
+      status: { ...snapshot.status }
     })
     release(ready)
     await operation
     assert.equal(get().macServiceAction, null)
     assert.equal(get().privilege.serviceInstalled, false)
-    assert.equal(calls.length, 1)
+    assert.deepEqual(calls, kind === 'restart' ? ['privilege/install', 'state/get']
+      : [kind === 'newer' ? 'privilege/status' : 'privilege/install'])
     assert.equal(get().toasts.some(t => t.tone === 'success'), false)
   }
 })

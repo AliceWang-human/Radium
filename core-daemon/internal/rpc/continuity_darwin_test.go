@@ -294,7 +294,7 @@ func TestMacContinuityStaleCommit(t *testing.T) {
 	if _, err := s.store.UpdateSettings(func(st *model.AppSettings) { st.AutoLightweight = !st.AutoLightweight }); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.publishMacSubscription(staged, commit, nil, true); !errors.Is(err, store.ErrStagedRevisionConflict) {
+	if _, err := s.publishMacSubscription(staged, commit, nil, true); !errors.Is(err, store.ErrStagedRevisionConflict) {
 		t.Fatalf("stale commit: %v", err)
 	}
 	check()
@@ -315,4 +315,22 @@ func TestMacContinuityUnrelatedRefresh(t *testing.T) {
 		t.Fatal("background update changed proxy or failed to publish")
 	}
 	check()
+}
+
+func TestMacContinuitySubscriptionDecisions(t *testing.T) {
+	s, driver := continuityServer(t)
+	g, port := continuitySubscription(t, s, "NODES_ONLY")
+	runContinuity(t, s, "RULE")
+	generation := s.runtimeGen
+	before := *driver
+	result, err := s.refreshSubscriptionGroup(g)
+	if err != nil || result["impact"] != "unchanged" && result["impact"] != "metadata" || generation != s.runtimeGen || *driver != before {
+		t.Fatalf("unchanged: %v, %v", result["impact"], err)
+	}
+	port.Store(2095)
+	g, _ = s.store.GetGroup(g.ID)
+	result, err = s.refreshSubscriptionGroup(g)
+	if err != nil || result["impact"] != "node" && result["impact"] != "selection" || generation == s.runtimeGen {
+		t.Fatalf("changed selected node: %v, %v", result["impact"], err)
+	}
 }

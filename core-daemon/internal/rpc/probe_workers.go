@@ -82,6 +82,7 @@ func (s *Server) runUrlTestBatchWithContext(probeCtx context.Context, req urlTes
 	// probe it directly so HistoryStorage & runtimeGroups refresh immediately with zero temporary box spin-up.
 	if len(targets) == 1 && preferLiveProbe(targets[0]) && s.engine.IsRunning() {
 		pid := targets[0].ID
+		started := time.Now()
 		liveTag := topology.NodeTag(pid)
 		pCtx, pCancel := context.WithTimeout(probeCtx, 6*time.Second)
 		ms, found, testErr := s.engine.TestSingleOutbound(pCtx, liveTag, settings.UrlTestUrl, 5000)
@@ -97,7 +98,7 @@ func (s *Server) runUrlTestBatchWithContext(probeCtx context.Context, req urlTes
 				ms = 0
 			}
 			detail := engine.SanitizeProbeError(testErr)
-			if !s.publishMeasurement(targets[0], ms, req.run, req.ProbeID, detail, settings) {
+			if !s.publishMeasurement(targets[0], ms, req.run, req.ProbeID, detail, settings, model.ProbeTiming{Live: true, Total: time.Since(started).Microseconds()}) {
 				return map[string]any{"superseded": true}, nil
 			}
 			_ = s.store.Flush()
@@ -110,7 +111,7 @@ func (s *Server) runUrlTestBatchWithContext(probeCtx context.Context, req urlTes
 	if err := probeCtx.Err(); err != nil {
 		return nil, err
 	}
-	cfgJson, compileErrors, err := config.BuildBatchUrlTestConfigWithTopologyDetailed(targets, profiles, groups, settings)
+	cfgJson, compileErrors, err := config.BuildProbeBatch(probeCtx, targets, profiles, groups, settings)
 
 	results := make(map[int64]int)
 	var resMu sync.Mutex
@@ -122,7 +123,7 @@ func (s *Server) runUrlTestBatchWithContext(probeCtx context.Context, req urlTes
 			}
 			id := byTag[tag].ID
 			if cerr, failed := compileErrors[id]; failed {
-				if s.publishMeasurement(*byTag[tag], 0, req.run, req.ProbeID, engine.SanitizeStageError("configuration", cerr), settings) {
+				if s.publishMeasurement(*byTag[tag], 0, req.run, req.ProbeID, engine.SanitizeStageError("configuration", cerr), settings, model.ProbeTiming{}) {
 					results[id] = 0
 				}
 				continue
@@ -152,7 +153,7 @@ func (s *Server) runUrlTestBatchWithContext(probeCtx context.Context, req urlTes
 				return
 			}
 			id := target.ID
-			if s.publishMeasurement(*target, r.LatencyMs, req.run, req.ProbeID, r.Error, settings) {
+			if s.publishMeasurement(*target, r.LatencyMs, req.run, req.ProbeID, r.Error, settings, r.Timing) {
 				resMu.Lock()
 				results[id] = r.LatencyMs
 				resMu.Unlock()
@@ -166,7 +167,7 @@ func (s *Server) runUrlTestBatchWithContext(probeCtx context.Context, req urlTes
 					subset = append(subset, *byTag[tag])
 				}
 				var buildErr error
-				raw, _, buildErr = config.BuildBatchUrlTestConfigWithTopologyDetailed(subset, profiles, groups, settings)
+				raw, _, buildErr = config.BuildProbeBatch(ctx, subset, profiles, groups, settings)
 				if buildErr != nil {
 					return buildErr
 				}

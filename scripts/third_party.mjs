@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { DEFAULT_REF } from './dashboard-pin.mjs'
 import { parseArgs } from 'node:util'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -77,6 +78,7 @@ const version = go(['env', 'GOVERSION'])
 const { coreName } = json(join(desktop, 'src/shared/mac-release.json'))
 const local = 'github.com/hacrubin/hacbox'
 const adapters = new Map([
+  ['github.com/metacubex/restls-client-go', '../restls-client-go'],
   ['github.com/sagernet/sing-box', '../sing-box'],
   ['github.com/sagernet/sing-tun', '../sing-tun'],
   ['github.com/sagernet/sing-quic', '../sing-quic']
@@ -103,6 +105,11 @@ for (const [file, cmd] of [[coreName, 'hacbox-core'], ['boreal-network', 'boreal
     }
     deps.set(dep.Path, dep.Version)
     goModules.add(`${dep.Path} ${dep.Version}`)
+  }
+  if (file === coreName) {
+    for (const module of adapters.keys()) {
+      if (!deps.has(module)) throw new Error(`Missing reviewed module in ${file}: ${module}`)
+    }
   }
 
   // The binaries select modules and versions. The package lists locate their
@@ -154,10 +161,14 @@ const index = [...components.keys()].sort().map(name => {
 const result = [
   'Radium for macOS — Third-party notices',
   'See LICENSE and NOTICE for Barium and its HacBox base. The bundled sing-box\n' +
-  'includes changes to the Clash API, macOS process lookup and TCP stream\n' +
-  'lifecycle. The bundled sing-tun has a Darwin dispatcher cleanup fix,\n' +
-  'and sing-quic preserves Hysteria2 replies after TCP half-close.\n' +
+  'includes changes to the Clash API, macOS process lookup, URL tests, rule set\n' +
+  'decoding and TCP stream lifecycle. The bundled sing-tun has a Darwin dispatcher\n' +
+  'cleanup fix, and sing-quic preserves Hysteria2 replies after TCP half-close.\n' +
+  'The macOS restls-client-go adapter removes debug reads of shared counters.\n' +
   'Rust entries include target-specific build dependencies. See icon-source.md for the artwork.',
+  'sing-box-dashboard — https://github.com/SagerNet/sing-box-dashboard/tree/' + DEFAULT_REF + '\n' +
+  'Radium adapts the entry page for temporary local sign-in and disables the service worker.\n' +
+  'See sing-box-dashboard.txt and sb-dashboard/licenses/NotoColorEmoji-OFL.txt.',
   'Prebuilt rule sets inherited from Barium v1.0.8 (app/src/main/assets/rulesets).\n' +
   'Update projects: https://github.com/SagerNet/sing-geoip and https://github.com/SagerNet/sing-geosite',
   'Components and document numbers\n\n' + index.join('\n'),

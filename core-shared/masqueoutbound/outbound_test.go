@@ -18,12 +18,14 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/hacrubin/hacbox/core-shared/outboundgroup"
 	"github.com/sagernet/gvisor/pkg/buffer"
 	"github.com/sagernet/gvisor/pkg/tcpip"
 	"github.com/sagernet/gvisor/pkg/tcpip/adapters/gonet"
@@ -44,6 +46,9 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/service/pause"
+	"golang.org/x/net/http2"
+
+	"github.com/hacrubin/hacbox/core-shared/outboundgroup"
 )
 
 func generateECDSAPair(t *testing.T) (privB64, pubB64 string, tlsCert tls.Certificate) {
@@ -106,12 +111,12 @@ func (l *serverLink) IsAttached() bool {
 	l.mu.RUnlock()
 	return ok
 }
-func (l *serverLink) Wait()                                        {}
-func (l *serverLink) ARPHardwareType() header.ARPHardwareType      { return header.ARPHardwareNone }
-func (l *serverLink) AddHeader(*stack.PacketBuffer)                {}
-func (l *serverLink) ParseHeader(*stack.PacketBuffer) bool         { return true }
-func (l *serverLink) Close()                                       {}
-func (l *serverLink) SetOnCloseAction(func())                      {}
+func (l *serverLink) Wait()                                   {}
+func (l *serverLink) ARPHardwareType() header.ARPHardwareType { return header.ARPHardwareNone }
+func (l *serverLink) AddHeader(*stack.PacketBuffer)           {}
+func (l *serverLink) ParseHeader(*stack.PacketBuffer) bool    { return true }
+func (l *serverLink) Close()                                  {}
+func (l *serverLink) SetOnCloseAction(func())                 {}
 func (l *serverLink) WritePackets(list stack.PacketBufferList) (int, tcpip.Error) {
 	sent := 0
 	for _, pb := range list.AsSlice() {
@@ -190,122 +195,7 @@ func startMasqueEchoServer(t *testing.T, srvCert tls.Certificate, enableDatagram
 			Certificates: []tls.Certificate{srvCert},
 			NextProtos:   []string{http3.NextProtoH3},
 		},
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodConnect || r.Proto != "connect-ip" {
-				w.WriteHeader(http.StatusMethodNotAllowed)
-				return
-			}
-			w.Header().Set(http3.CapsuleProtocolHeader, "?1")
-			w.WriteHeader(http.StatusOK)
-			str := w.(http3.HTTPStreamer).HTTPStream()
-
-			var writeMu sync.Mutex
-			link := &serverLink{
-				sendIP: func(pkt []byte) {
-					payload := make([]byte, 1+len(pkt))
-					payload[0] = 0x00
-					copy(payload[1:], pkt)
-					if enableDatagrams {
-						if err := str.SendDatagram(payload); err == nil {
-							return
-						}
-					}
-					var capBuf bytes.Buffer
-					_ = http3.WriteCapsule(&capBuf, 0x00, payload)
-					writeMu.Lock()
-					_, _ = str.Write(capBuf.Bytes())
-					writeMu.Unlock()
-				},
-			}
-			ipStack, err := tun.NewGVisorStackWithOptions(link, stack.NICOptions{}, true)
-			if err != nil {
-				return
-			}
-			defer ipStack.Close()
-			peerIP := netip.MustParseAddr("198.51.100.10")
-			_ = ipStack.AddProtocolAddress(tun.DefaultNIC, tcpip.ProtocolAddress{
-				Protocol: ipv4.ProtocolNumber,
-				AddressWithPrefix: tcpip.AddressWithPrefix{
-					Address:   tun.AddressFromAddr(peerIP),
-					PrefixLen: 32,
-				},
-			}, stack.AddressProperties{})
-
-			// TCP echo handler on gVisor stack
-			tcpFwd := tcp.NewForwarder(ipStack, 0, 16, func(req *tcp.ForwarderRequest) {
-				var wq waiter.Queue
-				ep, gErr := req.CreateEndpoint(&wq)
-				if gErr != nil {
-					req.Complete(true)
-					return
-				}
-				req.Complete(false)
-				c := gonet.NewTCPConn(&wq, ep)
-				go func() {
-					defer c.Close()
-					_, _ = io.Copy(c, c)
-				}()
-			})
-			ipStack.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpFwd.HandlePacket)
-
-			// UDP echo handler on gVisor stack
-			udpFwd := udp.NewForwarder(ipStack, func(req *udp.ForwarderRequest) bool {
-				var wq waiter.Queue
-				ep, gErr := req.CreateEndpoint(&wq)
-				if gErr != nil {
-					return false
-				}
-				c := gonet.NewUDPConn(&wq, ep)
-				go func() {
-					defer c.Close()
-					buf := make([]byte, 2048)
-					for {
-						n, err := c.Read(buf)
-						if err != nil {
-							return
-						}
-						if _, err := c.Write(buf[:n]); err != nil {
-							return
-						}
-					}
-				}()
-				return true
-			})
-			ipStack.SetTransportProtocolHandler(udp.ProtocolNumber, udpFwd.HandlePacket)
-
-			if enableDatagrams {
-				go func() {
-					for {
-						raw, err := str.ReceiveDatagram(r.Context())
-						if err != nil {
-							return
-						}
-						ctxID, n, err := quicvarint.Parse(raw)
-						if err == nil && ctxID == 0 && n < len(raw) {
-							link.inject(raw[n:])
-						}
-					}
-				}()
-			}
-
-			parser := http3.NewCapsuleParser(str)
-			for {
-				ct, cr, err := parser.Next()
-				if err != nil {
-					return
-				}
-				data, err := io.ReadAll(io.LimitReader(cr, 65536))
-				if err != nil {
-					return
-				}
-				if ct == 0x00 {
-					ctxID, n, err := quicvarint.Parse(data)
-					if err == nil && ctxID == 0 && n < len(data) {
-						link.inject(data[n:])
-					}
-				}
-			}
-		}),
+		Handler: echoMasque(enableDatagrams),
 	}
 	go func() { _ = srv.Serve(udpConn) }()
 	t.Cleanup(func() { _ = srv.Close() })
@@ -323,22 +213,37 @@ func TestMasqueOutboundDatagramAndCapsuleModes(t *testing.T) {
 	}{
 		{"QUICDatagram", true},
 		{"CapsuleFallback", false},
+		{"H2Standard", false},
+		{"H2WARP", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			port := startMasqueEchoServer(t, srvCert, tc.enableDatagrams)
+			uri, transport := "https://masque.example/", "h3"
+			var port int
+			if strings.HasPrefix(tc.name, "H2") {
+				if tc.name == "H2Standard" && !strings.Contains(os.Getenv("GODEBUG"), "http2xconnect=1") {
+					t.Skip("set GODEBUG=http2xconnect=1 for the HTTP/2 test server")
+				}
+				transport = "h2"
+				port = startHTTP2Echo(t, srvCert)
+				if tc.name == "H2WARP" {
+					uri = "https://cloudflareaccess.com/"
+				}
+			} else {
+				port = startMasqueEchoServer(t, srvCert, tc.enableDatagrams)
+			}
 
 			clientBox := newTestBox(t, map[string]any{
 				"log": map[string]any{"disabled": true},
 				"outbounds": []any{
 					map[string]any{
-						"type":               "masque",
-						"tag":                "masque-ok",
-						"server":             "127.0.0.1",
-						"server_port":        port,
-						"private_key":        clientPriv,
-						"public_key":         srvPub,
-						"local_address":      []string{"172.16.0.2/32"},
-						"uri":                "https://masque.example/",
+						"type":          "masque",
+						"tag":           "masque-ok",
+						"server":        "127.0.0.1",
+						"server_port":   port,
+						"private_key":   clientPriv,
+						"public_key":    srvPub,
+						"local_address": []string{"172.16.0.2/32"},
+						"uri":           uri, "transport": transport,
 						"mtu":                1280,
 						"congestion_control": "bbr",
 						"tls": map[string]any{
@@ -354,7 +259,7 @@ func TestMasqueOutboundDatagramAndCapsuleModes(t *testing.T) {
 						"private_key":   clientPriv,
 						"public_key":    wrongPub,
 						"local_address": []string{"172.16.0.2/32"},
-						"uri":           "https://masque.example/",
+						"uri":           uri, "transport": transport,
 						"tls": map[string]any{
 							"enabled":     true,
 							"server_name": "masque.example",
@@ -539,4 +444,158 @@ func TestMasqueRejectsMITMLeafWithPinnedIntermediateAndNoSystemDNSFallback(t *te
 		_ = c.Close()
 		t.Fatal("expected MASQUE resolveDest to fail when sing-box DNSRouter returns SERVFAIL instead of falling back to system DNS")
 	}
+}
+
+func startHTTP2Echo(t *testing.T, cert tls.Certificate) int {
+	server := httptest.NewUnstartedServer(echoMasque(false))
+	server.EnableHTTP2 = true
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	if err := http2.ConfigureServer(server.Config, &http2.Server{}); err != nil {
+		t.Fatal(err)
+	}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	return server.Listener.Addr().(*net.TCPAddr).Port
+}
+
+func echoMasque(enableDatagrams bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawIP := r.Header.Get("cf-connect-proto") == "cf-connect-ip"
+		if r.Method != http.MethodConnect || !(rawIP || r.Proto == "connect-ip" || r.Header.Get(":protocol") == "connect-ip") {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set(http3.CapsuleProtocolHeader, "?1")
+		w.WriteHeader(http.StatusOK)
+		var str *http3.Stream
+		var input io.Reader
+		var output io.Writer
+		if h3, ok := w.(http3.HTTPStreamer); ok {
+			str = h3.HTTPStream()
+			input, output = str, str
+		} else {
+			w.(http.Flusher).Flush()
+			input, output = r.Body, w
+		}
+
+		var writeMu sync.Mutex
+		link := &serverLink{
+			sendIP: func(pkt []byte) {
+				payload := make([]byte, 1+len(pkt))
+				payload[0] = 0x00
+				copy(payload[1:], pkt)
+				if rawIP {
+					payload = pkt
+				}
+				if enableDatagrams {
+					if err := str.SendDatagram(payload); err == nil {
+						return
+					}
+				}
+				var capBuf bytes.Buffer
+				_ = http3.WriteCapsule(&capBuf, 0x00, payload)
+				writeMu.Lock()
+				_, _ = output.Write(capBuf.Bytes())
+				if str == nil && output != io.Discard {
+					w.(http.Flusher).Flush()
+				}
+				writeMu.Unlock()
+			},
+		}
+		ipStack, err := tun.NewGVisorStackWithOptions(link, stack.NICOptions{}, true)
+		if err != nil {
+			return
+		}
+		defer ipStack.Close()
+		peerIP := netip.MustParseAddr("198.51.100.10")
+		_ = ipStack.AddProtocolAddress(tun.DefaultNIC, tcpip.ProtocolAddress{
+			Protocol: ipv4.ProtocolNumber,
+			AddressWithPrefix: tcpip.AddressWithPrefix{
+				Address:   tun.AddressFromAddr(peerIP),
+				PrefixLen: 32,
+			},
+		}, stack.AddressProperties{})
+
+		// TCP echo handler on gVisor stack
+		tcpFwd := tcp.NewForwarder(ipStack, 0, 16, func(req *tcp.ForwarderRequest) {
+			var wq waiter.Queue
+			ep, gErr := req.CreateEndpoint(&wq)
+			if gErr != nil {
+				req.Complete(true)
+				return
+			}
+			req.Complete(false)
+			c := gonet.NewTCPConn(&wq, ep)
+			go func() {
+				defer c.Close()
+				_, _ = io.Copy(c, c)
+			}()
+		})
+		ipStack.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpFwd.HandlePacket)
+
+		// UDP echo handler on gVisor stack
+		udpFwd := udp.NewForwarder(ipStack, func(req *udp.ForwarderRequest) bool {
+			var wq waiter.Queue
+			ep, gErr := req.CreateEndpoint(&wq)
+			if gErr != nil {
+				return false
+			}
+			c := gonet.NewUDPConn(&wq, ep)
+			go func() {
+				defer c.Close()
+				buf := make([]byte, 2048)
+				for {
+					n, err := c.Read(buf)
+					if err != nil {
+						return
+					}
+					if _, err := c.Write(buf[:n]); err != nil {
+						return
+					}
+				}
+			}()
+			return true
+		})
+		ipStack.SetTransportProtocolHandler(udp.ProtocolNumber, udpFwd.HandlePacket)
+
+		if enableDatagrams {
+			go func() {
+				for {
+					raw, err := str.ReceiveDatagram(r.Context())
+					if err != nil {
+						return
+					}
+					ctxID, n, err := quicvarint.Parse(raw)
+					if err == nil && ctxID == 0 && n < len(raw) {
+						link.inject(raw[n:])
+					}
+				}
+			}()
+		}
+
+		// The HTTP/2 response writer is owned by the handler. Exclude
+		// any final echo while the handler returns.
+		defer func() { writeMu.Lock(); output = io.Discard; writeMu.Unlock() }()
+		parser := http3.NewCapsuleParser(input)
+		for {
+			ct, cr, err := parser.Next()
+			if err != nil {
+				return
+			}
+			data, err := io.ReadAll(io.LimitReader(cr, 65536))
+			if err != nil {
+				return
+			}
+			if ct == 0x00 {
+				if rawIP {
+					link.inject(data)
+					continue
+				}
+				ctxID, n, err := quicvarint.Parse(data)
+				if err == nil && ctxID == 0 && n < len(data) {
+					link.inject(data[n:])
+				}
+			}
+		}
+	})
 }

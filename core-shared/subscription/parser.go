@@ -12,8 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hacrubin/hacbox/core-shared/topology"
 	"gopkg.in/yaml.v3"
+
+	"github.com/hacrubin/hacbox/core-shared/rulematch"
+	"github.com/hacrubin/hacbox/core-shared/topology"
+	"github.com/hacrubin/hacbox/core-shared/transportopt"
 )
 
 // ParsedProxy is a single parsed outbound node plus optional upstream proxy name (Clash dialer-proxy / sing-box detour).
@@ -74,6 +77,7 @@ type ParsedRule struct {
 	Domains            string `json:"domains,omitempty"`
 	DomainSuffixes     string `json:"domainSuffixes,omitempty"`
 	DomainKeywords     string `json:"domainKeywords,omitempty"`
+	DomainRegexes      string `json:"domainRegexes,omitempty"`
 	IpCidrs            string `json:"ipCidrs,omitempty"`
 	Ports              string `json:"ports,omitempty"`
 	ProcessNames       string `json:"processNames,omitempty"`
@@ -108,6 +112,7 @@ type ParsedBundle struct {
 	Hosts                 map[string][]string `json:"hosts,omitempty"`
 	FinalOutbound         string              `json:"finalOutbound,omitempty"`
 	Warnings              []string            `json:"warnings,omitempty"`
+	FirstBlockingWarning  string              `json:"-"`
 	BlocksFullImport      bool                `json:"-"`
 	ProviderFetchFailures []string            `json:"providerFetchFailures,omitempty"`
 	ValidatedByCore       bool                `json:"validatedByCore,omitempty"`
@@ -119,7 +124,10 @@ type ParsedBundle struct {
 // positions here, never tags, URLs, provider responses or decoder errors.
 func (b *ParsedBundle) warn(section string, position int, impact string, blocksFull bool) {
 	b.Warnings = append(b.Warnings, fmt.Sprintf("%s 第 %d 项，%s", section, position, impact))
-	b.BlocksFullImport = b.BlocksFullImport || blocksFull
+	if blocksFull && !b.BlocksFullImport {
+		b.FirstBlockingWarning = b.Warnings[len(b.Warnings)-1]
+		b.BlocksFullImport = true
+	}
 }
 
 // HasFullConfig reports whether the parsed subscription actually carries policy groups, rules, hosts, or providers.
@@ -171,7 +179,7 @@ func (b *ParsedBundle) ValidateCompatibility() error {
 			if first == nil {
 				first = err
 			}
-			b.warn("节点", i+1, "与当前内核不兼容，可能无法连接", false)
+			b.warn("节点", i+1, "与当前内核不兼容，请检查 "+topology.IncompatibleField(err), false)
 		} else {
 			available = true
 		}
@@ -248,6 +256,9 @@ func mergeProviderProxiesDetailed(bundle *ParsedBundle, spec ProxyProviderSpec, 
 	if scheme, _, ok := strings.Cut(first, "://"); ok && !strings.ContainsAny(scheme, " :\t[{") {
 		for _, line := range strings.Split(rawContent, "\n") {
 			if node, ok := ParseProviderLink(line); ok {
+				if len(entries)+len(bundle.Proxies) >= maxProviderNodes {
+					return 0, 0, fmt.Errorf("provider node limit exceeded")
+				}
 				node.Config.ServerDns, node.Config.ServerDnsFallbacks = bundle.dnsCfg.Resolvers(node.Config.Server)
 				entries = append(entries, *node)
 			}
@@ -272,6 +283,9 @@ func mergeProviderProxiesDetailed(bundle *ParsedBundle, spec ProxyProviderSpec, 
 		}
 		if len(doc.Proxies) == 0 {
 			return 0, 0, nil
+		}
+		if len(doc.Proxies)+len(bundle.Proxies) > maxProviderNodes {
+			return 0, 0, fmt.Errorf("provider node limit exceeded")
 		}
 		effectiveDNS := bundle.dnsCfg
 		if len(doc.DNS) > 0 {
@@ -574,15 +588,8 @@ func ValidateBundleFilters(bundle *ParsedBundle) error {
 		}
 	}
 	for _, pg := range bundle.PolicyGroups {
-		if rawInc := strings.TrimSpace(pg.IncludeRegex); rawInc != "" {
-			if _, err := regexp.Compile(rawInc); err != nil {
-				return fmt.Errorf("invalid include regex in policy group %q: %w", pg.Tag, err)
-			}
-		}
-		if rawExc := strings.TrimSpace(pg.ExcludeRegex); rawExc != "" {
-			if _, err := regexp.Compile(rawExc); err != nil {
-				return fmt.Errorf("invalid exclude regex in policy group %q: %w", pg.Tag, err)
-			}
+		if _, err := groupFilter(pg); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -600,30 +607,14 @@ func PopulateDynamicGroupMatches(bundle *ParsedBundle) {
 			pg.MatchedDynamicNodes = nil
 			continue
 		}
-		var incRe, excRe *regexp.Regexp
-		if rawInc := strings.TrimSpace(pg.IncludeRegex); rawInc != "" {
-			var err error
-			incRe, err = regexp.Compile(rawInc)
-			if err != nil {
-				pg.MatchedDynamicNodes = nil
-				continue
-			}
+		match, err := groupFilter(*pg)
+		if err != nil {
+			pg.MatchedDynamicNodes = nil
+			continue
 		}
-		if rawExc := strings.TrimSpace(pg.ExcludeRegex); rawExc != "" {
-			var err error
-			excRe, err = regexp.Compile(rawExc)
-			if err != nil {
-				pg.MatchedDynamicNodes = nil
-				continue
-			}
-		}
-		matched := make([]string, 0, len(bundle.Proxies))
+		var matched []string
 		for _, p := range bundle.Proxies {
-			matchName := filterMatchName(p)
-			if incRe != nil && !incRe.MatchString(matchName) {
-				continue
-			}
-			if excRe != nil && excRe.MatchString(matchName) {
+			if !match(filterMatchName(p)) {
 				continue
 			}
 			matched = append(matched, p.Name)
@@ -641,324 +632,6 @@ func isBuiltinDetourTarget(raw string) bool {
 	default:
 		return false
 	}
-}
-
-// ValidateBundleDependencies verifies three invariants before persisting a FULL_CONFIG bundle:
-//  1. Every non-empty policy-group IncludeRegex / ExcludeRegex compiles cleanly with RE2.
-//  2. The entire explicit proxy-detour and policy-group dependency graph is acyclic (no sibling
-//     can mask an explicit proxy or group cycle).
-//  3. Every explicit dialer-proxy / detour resolves to a concrete node, a policy group with at
-//     least one non-cyclic resolvable target, or built-in DIRECT/PASS.
-//
-// Call after proxy-providers have been merged and expanded.
-func ValidateBundleDependencies(bundle *ParsedBundle) error {
-	if bundle == nil || (len(bundle.Proxies) == 0 && len(bundle.PolicyGroups) == 0 && len(bundle.ProxyProviders) == 0) {
-		return nil
-	}
-	if err := ValidateBundleFilters(bundle); err != nil {
-		return err
-	}
-	if len(bundle.Proxies) == 0 && len(bundle.PolicyGroups) == 0 {
-		return nil
-	}
-	if err := ResolveBundleDetours(bundle); err != nil {
-		return err
-	}
-	nodeByName := make(map[string]ParsedProxy, len(bundle.Proxies))
-	for _, p := range bundle.Proxies {
-		if _, exists := nodeByName[p.Name]; !exists {
-			nodeByName[p.Name] = p
-		}
-	}
-	groupByTag := make(map[string]ParsedPolicyGroup, len(bundle.PolicyGroups))
-	compiledInclude := make(map[string]*regexp.Regexp, len(bundle.PolicyGroups))
-	compiledExclude := make(map[string]*regexp.Regexp, len(bundle.PolicyGroups))
-	for _, pg := range bundle.PolicyGroups {
-		if _, exists := groupByTag[pg.Tag]; !exists {
-			groupByTag[pg.Tag] = pg
-		}
-		if rawInc := strings.TrimSpace(pg.IncludeRegex); rawInc != "" {
-			re, err := regexp.Compile(rawInc)
-			if err != nil {
-				return fmt.Errorf("invalid include regex in policy group %q: %w", pg.Tag, err)
-			}
-			compiledInclude[pg.Tag] = re
-		}
-		if rawExc := strings.TrimSpace(pg.ExcludeRegex); rawExc != "" {
-			re, err := regexp.Compile(rawExc)
-			if err != nil {
-				return fmt.Errorf("invalid exclude regex in policy group %q: %w", pg.Tag, err)
-			}
-			compiledExclude[pg.Tag] = re
-		}
-	}
-
-	// Phase 1: Full 3-color DFS across ALL explicit edges (proxy -> detour, group -> explicit member).
-	// Never short-circuit on a valid sibling: sing-box compiles every explicit edge.
-	const (
-		unvisited = 0
-		visiting  = 1
-		visited   = 2
-	)
-	color := make(map[string]int, len(nodeByName)+len(groupByTag))
-	var dfsCycle func(vertex string) error
-	dfsCycle = func(vertex string) error {
-		color[vertex] = visiting
-		if strings.HasPrefix(vertex, "P:") {
-			pName := strings.TrimPrefix(vertex, "P:")
-			if bp, ok := nodeByName[pName]; ok {
-				target := strings.TrimSpace(bp.DialerProxyName)
-				if target != "" && !isBuiltinDetourTarget(target) {
-					next := ""
-					if bp.DialerProxyIndex != nil && *bp.DialerProxyIndex >= 0 && *bp.DialerProxyIndex < len(bundle.Proxies) {
-						next = "P:" + bundle.Proxies[*bp.DialerProxyIndex].Name
-					} else if strings.HasPrefix(target, "pg:") {
-						tag := strings.TrimPrefix(target, "pg:")
-						if _, exists := groupByTag[tag]; exists {
-							next = "G:" + tag
-						}
-					} else if _, exists := groupByTag[target]; exists {
-						next = "G:" + target
-					} else if _, exists := nodeByName[target]; exists {
-						next = "P:" + target
-					}
-					if next != "" {
-						if color[next] == visiting {
-							return fmt.Errorf("circular outbound dependency detected: %s -> %s", vertex, next)
-						}
-						if color[next] == unvisited {
-							if err := dfsCycle(next); err != nil {
-								return err
-							}
-						}
-					}
-				}
-			}
-		} else if strings.HasPrefix(vertex, "G:") {
-			tag := strings.TrimPrefix(vertex, "G:")
-			if pg, ok := groupByTag[tag]; ok {
-				explicitCount := len(pg.Members) - len(pg.ProviderMemberIndices)
-				if explicitCount < 0 {
-					explicitCount = 0
-				}
-				for _, rawMember := range pg.Members[:explicitCount] {
-					m := strings.TrimSpace(rawMember)
-					if m == "" || isBuiltinDetourTarget(m) ||
-						strings.EqualFold(m, "REJECT") || strings.EqualFold(m, "REJECT-DROP") || strings.EqualFold(m, "BLOCK") {
-						continue
-					}
-					next := ""
-					if strings.HasPrefix(m, "pg:") {
-						subTag := strings.TrimPrefix(m, "pg:")
-						if _, exists := groupByTag[subTag]; exists {
-							next = "G:" + subTag
-						}
-					} else if _, exists := groupByTag[m]; exists {
-						next = "G:" + m
-					} else if _, exists := nodeByName[m]; exists {
-						next = "P:" + m
-					}
-					if next != "" {
-						if color[next] == visiting {
-							return fmt.Errorf("circular outbound dependency detected: %s -> %s", vertex, next)
-						}
-						if color[next] == unvisited {
-							if err := dfsCycle(next); err != nil {
-								return err
-							}
-						}
-					}
-				}
-				for _, proxyIdx := range pg.ProviderMemberIndices {
-					if proxyIdx < 0 || proxyIdx >= len(bundle.Proxies) {
-						continue
-					}
-					next := "P:" + bundle.Proxies[proxyIdx].Name
-					if color[next] == visiting {
-						return fmt.Errorf("circular outbound dependency detected: %s -> %s", vertex, next)
-					}
-					if color[next] == unvisited {
-						if err := dfsCycle(next); err != nil {
-							return err
-						}
-					}
-				}
-			}
-		}
-		color[vertex] = visited
-		return nil
-	}
-	for _, pg := range bundle.PolicyGroups {
-		v := "G:" + pg.Tag
-		if color[v] == unvisited {
-			if err := dfsCycle(v); err != nil {
-				return err
-			}
-		}
-	}
-	for _, p := range bundle.Proxies {
-		v := "P:" + p.Name
-		if color[v] == unvisited {
-			if err := dfsCycle(v); err != nil {
-				return err
-			}
-		}
-	}
-
-	// Phase 2: Verify every explicit detour target exists and can reach at least one concrete
-	// non-cyclic target (dynamic include-all skips nodes whose detour chain loops back).
-	var proxyResolvesCleanly func(bp ParsedProxy, ancestors map[string]bool, blockedGroups map[string]bool) bool
-	var groupHasResolvableTarget func(tag string, ancestors map[string]bool, blockedGroups map[string]bool) bool
-
-	groupHasResolvableTarget = func(tag string, ancestors map[string]bool, blockedGroups map[string]bool) bool {
-		if blockedGroups[tag] {
-			return false
-		}
-		pg, ok := groupByTag[tag]
-		if !ok {
-			return false
-		}
-		blockedGroups[tag] = true
-		defer delete(blockedGroups, tag)
-
-		explicitCount := len(pg.Members) - len(pg.ProviderMemberIndices)
-		if explicitCount < 0 {
-			explicitCount = 0
-		}
-		for _, rawMember := range pg.Members[:explicitCount] {
-			m := strings.TrimSpace(rawMember)
-			if m == "" {
-				continue
-			}
-			if isBuiltinDetourTarget(m) {
-				return true
-			}
-			if strings.HasPrefix(m, "pg:") {
-				if groupHasResolvableTarget(strings.TrimPrefix(m, "pg:"), ancestors, blockedGroups) {
-					return true
-				}
-				continue
-			}
-			if _, isGroup := groupByTag[m]; isGroup {
-				if groupHasResolvableTarget(m, ancestors, blockedGroups) {
-					return true
-				}
-				continue
-			}
-			if memberProxy, isNode := nodeByName[m]; isNode {
-				if ancestors[m] {
-					continue
-				}
-				if proxyResolvesCleanly(memberProxy, ancestors, blockedGroups) {
-					return true
-				}
-			}
-		}
-		for _, proxyIdx := range pg.ProviderMemberIndices {
-			if proxyIdx < 0 || proxyIdx >= len(bundle.Proxies) {
-				continue
-			}
-			memberProxy := bundle.Proxies[proxyIdx]
-			if ancestors[memberProxy.Name] {
-				continue
-			}
-			if proxyResolvesCleanly(memberProxy, ancestors, blockedGroups) {
-				return true
-			}
-		}
-		if pg.IncludeAllNodes {
-			incRe := compiledInclude[pg.Tag]
-			excRe := compiledExclude[pg.Tag]
-			for _, p := range bundle.Proxies {
-				if ancestors[p.Name] {
-					continue
-				}
-				matchName := filterMatchName(p)
-				if incRe != nil && !incRe.MatchString(matchName) {
-					continue
-				}
-				if excRe != nil && excRe.MatchString(matchName) {
-					continue
-				}
-				if proxyResolvesCleanly(p, ancestors, blockedGroups) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-
-	proxyResolvesCleanly = func(bp ParsedProxy, ancestors map[string]bool, blockedGroups map[string]bool) bool {
-		target := strings.TrimSpace(bp.DialerProxyName)
-		if target == "" || isBuiltinDetourTarget(target) {
-			return true
-		}
-		if ancestors[bp.Name] {
-			return false
-		}
-		ancestors[bp.Name] = true
-		defer delete(ancestors, bp.Name)
-
-		if bp.DialerProxyIndex != nil && *bp.DialerProxyIndex >= 0 && *bp.DialerProxyIndex < len(bundle.Proxies) {
-			nextProxy := bundle.Proxies[*bp.DialerProxyIndex]
-			if ancestors[nextProxy.Name] {
-				return false
-			}
-			return proxyResolvesCleanly(nextProxy, ancestors, blockedGroups)
-		}
-		if strings.HasPrefix(target, "pg:") {
-			return groupHasResolvableTarget(strings.TrimPrefix(target, "pg:"), ancestors, blockedGroups)
-		}
-		if _, isGroup := groupByTag[target]; isGroup {
-			return groupHasResolvableTarget(target, ancestors, blockedGroups)
-		}
-		if nextProxy, isNode := nodeByName[target]; isNode {
-			if ancestors[target] {
-				return false
-			}
-			return proxyResolvesCleanly(nextProxy, ancestors, blockedGroups)
-		}
-		return false
-	}
-
-	for _, p := range bundle.Proxies {
-		target := strings.TrimSpace(p.DialerProxyName)
-		if target == "" || isBuiltinDetourTarget(target) {
-			continue
-		}
-		ancestors := map[string]bool{p.Name: true}
-		if p.DialerProxyIndex != nil && *p.DialerProxyIndex >= 0 && *p.DialerProxyIndex < len(bundle.Proxies) {
-			nextProxy := bundle.Proxies[*p.DialerProxyIndex]
-			if !proxyResolvesCleanly(nextProxy, ancestors, make(map[string]bool)) {
-				return fmt.Errorf("unresolved detour dependency: proxy %q chain through %q has no valid target", p.Name, target)
-			}
-			continue
-		}
-		if strings.HasPrefix(target, "pg:") {
-			tag := strings.TrimPrefix(target, "pg:")
-			if _, exists := groupByTag[tag]; !exists {
-				return fmt.Errorf("unresolved detour dependency: proxy %q requires missing policy group %q", p.Name, tag)
-			}
-			if !groupHasResolvableTarget(tag, ancestors, make(map[string]bool)) {
-				return fmt.Errorf("unresolved detour dependency: proxy %q requires policy group %q with no valid members", p.Name, tag)
-			}
-			continue
-		}
-		if _, isGroup := groupByTag[target]; isGroup {
-			if !groupHasResolvableTarget(target, ancestors, make(map[string]bool)) {
-				return fmt.Errorf("unresolved detour dependency: proxy %q requires policy group %q with no valid members", p.Name, target)
-			}
-			continue
-		}
-		if nextProxy, isNode := nodeByName[target]; isNode {
-			if !proxyResolvesCleanly(nextProxy, ancestors, make(map[string]bool)) {
-				return fmt.Errorf("unresolved detour dependency: proxy %q chain through %q has no valid target", p.Name, target)
-			}
-			continue
-		}
-		return fmt.Errorf("unresolved detour dependency: proxy %q requires missing outbound %q", p.Name, target)
-	}
-	return nil
 }
 
 // CheckClashTargets must run after providers have supplied their node names.
@@ -1045,6 +718,11 @@ func ParseMihomoRuleLine(raw string) (ParsedRuleAtom, bool) {
 		return ParsedRuleAtom{}, false
 	}
 	kind := strings.ToUpper(parts[0])
+	// A regexp quantifier or port list may contain commas. These rule
+	// types have no extra resolution flag, so the final field is the target.
+	if (strings.HasSuffix(kind, "-REGEX") || kind == "DST-PORT") && len(parts) > 3 {
+		parts = []string{parts[0], strings.TrimSpace(line[strings.IndexByte(line, ',')+1 : strings.LastIndexByte(line, ',')]), parts[len(parts)-1]}
+	}
 	if kind == "MATCH" || kind == "FINAL" {
 		return ParsedRuleAtom{
 			Kind:     "MATCH",
@@ -1288,16 +966,17 @@ func parseClashYAML(content string) (*ParsedBundle, bool, error) {
 
 func compactMihomoRules(lines []any, bundle *ParsedBundle) []ParsedRule {
 	type ruleAccum struct {
-		sourceIndex    int
-		outbound       string
-		domains        []string
-		domainSuffixes []string
-		domainKeywords []string
-		ipCidrs        []string
-		ports          []string
-		packages       []string
-		ruleSets       []string
-		network        string
+		sourceIndex                                 int
+		outbound                                    string
+		domains                                     []string
+		domainSuffixes                              []string
+		domainKeywords                              []string
+		domainRegexes, processPaths, processRegexes []string
+		ipCidrs                                     []string
+		ports                                       []string
+		packages                                    []string
+		ruleSets                                    []string
+		network                                     string
 	}
 	var accs []*ruleAccum
 	// Rules with disjoint match types (e.g. domains vs ip_cidr) inside one sing-box rule act as AND!
@@ -1346,10 +1025,34 @@ func compactMihomoRules(lines []any, bundle *ParsedBundle) []ParsedRule {
 		case "DOMAIN-KEYWORD":
 			a := getForDim(at.Outbound, "domain", "")
 			a.domainKeywords = append(a.domainKeywords, at.Value)
+		case "DOMAIN-REGEX", "PROCESS-PATH-REGEX", "PROCESS-NAME-REGEX":
+			expr, err := MatcherExpression(at.Kind, at.Value)
+			if err != nil {
+				bundle.warn("rules", i+1, at.Kind+" 正则表达式无效或无法等价转换", true)
+				continue
+			}
+			if at.Kind == "DOMAIN-REGEX" {
+				a := getForDim(at.Outbound, "domain", "")
+				a.domainRegexes = append(a.domainRegexes, expr)
+			} else {
+				a := getForDim(at.Outbound, "process_regex", "")
+				a.processRegexes = append(a.processRegexes, expr)
+			}
+		case "PROCESS-PATH":
+			if strings.ContainsAny(at.Value, ",;\r\n") {
+				bundle.warn("rules", i+1, "进程路径包含无法表示的分隔符", true)
+				continue
+			}
+			a := getForDim(at.Outbound, "process_path", "")
+			a.processPaths = append(a.processPaths, at.Value)
 		case "IP-CIDR", "IP-CIDR6":
 			a := getForDim(at.Outbound, "ip", "")
 			a.ipCidrs = append(a.ipCidrs, at.Value)
 		case "DST-PORT":
+			if _, err := rulematch.ParsePorts(at.Value); err != nil {
+				bundle.warn("rules", i+1, "端口或范围无效，应为 1 至 65535 内的升序区间", true)
+				continue
+			}
 			a := getForDim(at.Outbound, "port", "")
 			a.ports = append(a.ports, at.Value)
 		case "PROCESS-NAME":
@@ -1397,18 +1100,21 @@ func compactMihomoRules(lines []any, bundle *ParsedBundle) []ParsedRule {
 			name = fmt.Sprintf("%s #%d", a.outbound, idx)
 		}
 		out = append(out, ParsedRule{
-			sourceIndex:    a.sourceIndex,
-			Name:           name,
-			Enabled:        true,
-			Domains:        strings.Join(uniqueStrings(a.domains), ","),
-			DomainSuffixes: strings.Join(uniqueStrings(a.domainSuffixes), ","),
-			DomainKeywords: strings.Join(uniqueStrings(a.domainKeywords), ","),
-			IpCidrs:        strings.Join(uniqueStrings(a.ipCidrs), ","),
-			Ports:          strings.Join(uniqueStrings(a.ports), ","),
-			Packages:       strings.Join(uniqueStrings(a.packages), ","),
-			Network:        a.network,
-			RuleSets:       strings.Join(uniqueStrings(a.ruleSets), ","),
-			Outbound:       a.outbound,
+			sourceIndex:        a.sourceIndex,
+			Name:               name,
+			Enabled:            true,
+			Domains:            strings.Join(uniqueStrings(a.domains), ","),
+			DomainSuffixes:     strings.Join(uniqueStrings(a.domainSuffixes), ","),
+			DomainKeywords:     strings.Join(uniqueStrings(a.domainKeywords), ","),
+			DomainRegexes:      strings.Join(uniqueStrings(a.domainRegexes), "\n"),
+			ProcessPaths:       strings.Join(uniqueStrings(a.processPaths), ","),
+			ProcessPathRegexes: strings.Join(uniqueStrings(a.processRegexes), "\n"),
+			IpCidrs:            strings.Join(uniqueStrings(a.ipCidrs), ","),
+			Ports:              strings.Join(uniqueStrings(a.ports), ","),
+			Packages:           strings.Join(uniqueStrings(a.packages), ","),
+			Network:            a.network,
+			RuleSets:           strings.Join(uniqueStrings(a.ruleSets), ","),
+			Outbound:           a.outbound,
 		})
 	}
 	return out
@@ -1695,7 +1401,7 @@ func ParseClashNode(m map[string]any, dnsCfg ClashDNSConfig, standalone bool) (*
 		cfg.Password = strVal(m["password"])
 		cfg.TlsEnabled = true
 		cfg.Sni = firstNonEmpty(strVal(m["sni"]), strVal(m["servername"]))
-		cfg.ObfsType = strVal(m["obfs"])
+		cfg.ObfsType = topology.Hysteria2Obfs(strVal(m["obfs"]))
 		cfg.ObfsPassword = strVal(m["obfs-password"])
 		cfg.UpMbps = parseMbps(strVal(m["up"]))
 		cfg.DownMbps = parseMbps(strVal(m["down"]))
@@ -1777,7 +1483,12 @@ func ParseClashNode(m map[string]any, dnsCfg ClashDNSConfig, standalone bool) (*
 		cfg.Password = strVal(m["password"])
 		cfg.NaiveQuic = boolVal(m["quic"])
 		cfg.NaiveInsecureConcurrency = intVal(m["insecure-concurrency"], 0)
-		cfg.NaiveUot = boolVal(m["udp"]) || boolVal(m["udp-over-tcp"])
+		enabled, specified := m["udp-over-tcp"]
+		if !specified {
+			enabled = m["udp"]
+		}
+		cfg.NaiveUotVersion = ClashUOTVersion(enabled, m["udp-over-tcp-version"])
+		cfg.NaiveUot = cfg.NaiveUotVersion != 0
 		cfg.TlsEnabled = true
 		cfg.Sni = firstNonEmpty(strVal(m["sni"]), strVal(m["servername"]))
 	case "ssr", "shadowsocksr":
@@ -1819,6 +1530,7 @@ func ParseClashNode(m map[string]any, dnsCfg ClashDNSConfig, standalone bool) (*
 		cfg.Protocol = "MASQUE"
 		cfg.MasquePrivateKey = firstNonEmpty(strVal(m["private-key"]), strVal(m["private_key"]))
 		cfg.MasquePublicKey = firstNonEmpty(strVal(m["public-key"]), strVal(m["public_key"]))
+		cfg.MasqueNetwork = transportopt.Masque(firstNonEmpty(strVal(m["transport"]), strVal(m["network"])))
 		cfg.MasqueUri = firstNonEmpty(strVal(m["uri"]), "https://cloudflareaccess.com")
 		cfg.MasqueMtu = intVal(m["mtu"], 1280)
 		cfg.CongestionControl = firstNonEmpty(strVal(m["congestion-control"]), "bbr")
@@ -2139,7 +1851,7 @@ func ParseSingBoxOutbound(ob map[string]any, standalone bool) (ParsedProxy, bool
 		}
 		cfg.TlsEnabled = true
 		if obfs, ok := ob["obfs"].(map[string]any); ok {
-			cfg.ObfsType = strVal(obfs["type"])
+			cfg.ObfsType = topology.Hysteria2Obfs(strVal(obfs["type"]))
 			cfg.ObfsPassword = strVal(obfs["password"])
 		}
 	case "hysteria":
@@ -2213,11 +1925,8 @@ func ParseSingBoxOutbound(ob map[string]any, standalone bool) (ParsedProxy, bool
 		cfg.Password = strVal(ob["password"])
 		cfg.NaiveQuic = boolVal(ob["quic"])
 		cfg.NaiveInsecureConcurrency = intVal(ob["insecure_concurrency"], 0)
-		if uotMap, ok := ob["udp_over_tcp"].(map[string]any); ok {
-			cfg.NaiveUot = boolVal(uotMap["enabled"])
-		} else if boolVal(ob["udp_over_tcp"]) {
-			cfg.NaiveUot = true
-		}
+		cfg.NaiveUotVersion = UOTVersion(ob["udp_over_tcp"])
+		cfg.NaiveUot = cfg.NaiveUotVersion != 0
 		cfg.TlsEnabled = true
 	case "shadowsocksr", "ssr":
 		cfg.Protocol = "SHADOWSOCKSR"
@@ -2265,6 +1974,7 @@ func ParseSingBoxOutbound(ob map[string]any, standalone bool) (ParsedProxy, bool
 		cfg.MasquePrivateKey = strVal(ob["private_key"])
 		cfg.MasquePublicKey = strVal(ob["public_key"])
 		cfg.MasqueLocalAddresses = nodeStringList(ob["local_address"])
+		cfg.MasqueNetwork = transportopt.Masque(firstNonEmpty(strVal(ob["transport"]), masqueNetworkHint(ob["network"])))
 		cfg.MasqueUri = firstNonEmpty(strVal(ob["uri"]), "https://cloudflareaccess.com")
 		cfg.MasqueMtu = intVal(ob["mtu"], 1280)
 		cfg.CongestionControl = firstNonEmpty(strVal(ob["congestion_control"]), "bbr")
@@ -3093,4 +2803,13 @@ func uniqueStrings(list []string) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+func masqueNetworkHint(v any) string {
+	s, _ := v.(string)
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "tcp", "udp":
+		return ""
+	}
+	return s
 }

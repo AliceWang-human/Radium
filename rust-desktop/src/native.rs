@@ -14,6 +14,8 @@ unsafe extern "C" {
     fn radium_dock_connected(connected: bool);
     #[cfg(feature = "network")]
     fn radium_restore_dock_icon();
+    #[cfg(feature = "network")]
+    fn radium_clear_private_pasteboard();
     #[cfg(feature = "updater")]
     fn confirm_update(version: *const c_char) -> bool;
     fn lab_choose(action: i32) -> *mut c_char;
@@ -32,6 +34,11 @@ pub fn refresh_installed_icon() {
 pub fn dock_connected(connected: bool) {
     // AppKit dispatches asynchronously onto the main queue.
     unsafe { radium_dock_connected(connected) }
+}
+
+#[cfg(feature = "network")]
+pub fn clear_private_pasteboard() {
+    unsafe { radium_clear_private_pasteboard() }
 }
 
 #[cfg(feature = "network")]
@@ -103,6 +110,34 @@ pub fn copy_mcp(window: &WebviewWindow, text: &str) -> Result<(), String> {
     action(window, 3, text)
 }
 
+#[cfg(feature = "network")]
+pub fn open_dashboard(window: &WebviewWindow, ticket: Value) -> Reply {
+    #[derive(serde::Deserialize)]
+    struct Ticket {
+        port: u16,
+        handoff: u16,
+        nonce: String,
+    }
+    let Ticket {
+        port,
+        handoff,
+        nonce,
+    } = serde_json::from_value(ticket).map_err(|_| "dashboard_unavailable")?;
+    if port == 0
+        || handoff == 0
+        || nonce.len() != 48
+        || !nonce.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return Err("dashboard_unavailable".into());
+    }
+    action(
+        window,
+        2,
+        &format!("http://127.0.0.1:{port}/dashboard/#radium={handoff}.{nonce}"),
+    )?;
+    Ok(Value::Null)
+}
+
 pub fn perform(
     window: &WebviewWindow,
     cmd: &str,
@@ -147,7 +182,7 @@ pub fn perform(
         "share-qr" | "share-png" | "share-txt" if cfg!(feature = "network") => {
             return crate::share::run(window, cmd, text);
         }
-        "quit" => window.app_handle().exit(0),
+        "quit" => crate::quit(window.app_handle()),
         "clipboard" | "image" => {
             let image = cmd == "image";
             let result = main_thread(window, move || unsafe {
@@ -159,9 +194,24 @@ pub fn perform(
                 json!(result.unwrap_or_default())
             });
         }
+        #[cfg(feature = "network")]
+        "copy-sensitive" if value.is_string() && text.len() <= 8 << 20 => action(window, 4, text)?,
         "copy" if value.is_string() && text.len() <= 8 << 20 => action(window, 0, text)?,
         "pick" if matches!(text, "file" | "directory") => {
             return Ok(json!(choose(window, if text == "file" { 2 } else { 3 })?));
+        }
+        "storage" if !test && value.is_boolean() && window.is_visible().unwrap_or(false) => {
+            let target = if value == true {
+                let Some(path) = choose(window, 3)? else {
+                    return Ok(Value::Null);
+                };
+                Some(path)
+            } else {
+                None
+            };
+            let result = crate::storage::inspect(&crate::core::data_path(&home), target.as_deref())
+                .map_err(|_| "storage_unavailable")?;
+            return Ok(json!(result));
         }
         "data" => action(
             window,

@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,7 +54,7 @@ func TestProviderParallelFetchKeepsStableNames(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer cancel()
-	FetchAndMergeProxyProviders(ctx, bundle, 0, "provider-test")
+	FetchAndMergeProxyProviders(ctx, bundle, 0, "provider-test", srv.URL)
 	if len(bundle.ProviderFetchFailures) != 0 || len(bundle.Proxies) != 10 {
 		t.Fatalf("only %d of 10 providers completed", len(bundle.Proxies))
 	}
@@ -88,7 +92,7 @@ func TestProviderDeadlineReservesTimeForRemainingSources(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 600*time.Millisecond)
 	defer cancel()
-	FetchAndMergeProxyProviders(ctx, bundle, 0, "")
+	FetchAndMergeProxyProviders(ctx, bundle, 0, "", srv.URL)
 	if !reflect.DeepEqual(bundle.ProviderFetchFailures, []string{"0", "1"}) || len(bundle.Proxies) != 3 || bundle.Proxies[2].Config.SourceProvider != "4" {
 		t.Fatalf("failures=%v count=%d", bundle.ProviderFetchFailures, len(bundle.Proxies))
 	}
@@ -105,6 +109,53 @@ func TestProviderRecognizesExtendedLinksWithoutImportingWebPages(t *testing.T) {
 			if string(b.Proxies[i].Config.Protocol) != want || b.Proxies[i].Config.SourceProvider != "Mixed" {
 				t.Fatalf("incorrect node %d", i)
 			}
+		}
+	}
+}
+
+func TestProviderTrustAndBudget(t *testing.T) {
+	parent, _ := url.Parse("https://parent.example/index")
+	p := providerPolicy{parent}
+	for _, raw := range []string{"http://other.example/list", "https://localhost:12/", "https://127.1/", "https://[::ffff:127.0.0.1]/", "https://10.0.0.9/", "https://[fe80::1]/", "https://client.local/", "https://u@other.example/list", "file:///tmp/x"} {
+		u, _ := url.Parse(raw)
+		if p.allows(u) {
+			t.Errorf("unexpected source %s", raw)
+		}
+	}
+	u, _ := url.Parse("https://feed.example/list")
+	if !p.allows(u) {
+		t.Fatal("public feed blocked")
+	}
+	var left atomic.Int64
+	left.Store(4)
+	for i, text := range []string{"123", "4", "5"} {
+		_, err := io.ReadAll(providerBody{strings.NewReader(text), &left})
+		if (err != nil) != (i == 2) {
+			t.Fatalf("read %d: %v", i, err)
+		}
+	}
+	bundle := ParsedBundle{ProxyProviders: make([]ProxyProviderSpec, maxProviderCount+1)}
+	FetchAndMergeProxyProviders(t.Context(), &bundle, 0, "", parent.String())
+	if len(bundle.ProviderFetchFailures) != 1 {
+		t.Fatal("provider count not limited")
+	}
+}
+
+func TestProviderDoesNotFallBackToDirect(t *testing.T) {
+	var hits atomic.Int32
+	child := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1) }))
+	defer child.Close()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { t.Error("unexpected open proxy") }))
+	port := proxy.Listener.Addr().(*net.TCPAddr).Port
+	proxy.Close()
+	for _, tc := range []struct {
+		source string
+		port   int
+	}{{"https://external.example", 0}, {child.URL, port}} {
+		bundle := ParsedBundle{ProxyProviders: []ProxyProviderSpec{{Name: "list", Type: "http", URL: child.URL + "/nodes"}}}
+		FetchAndMergeProxyProviders(t.Context(), &bundle, tc.port, "", tc.source)
+		if len(bundle.ProviderFetchFailures) != 1 || hits.Load() != 0 {
+			t.Fatal("unauthorized direct contact")
 		}
 	}
 }

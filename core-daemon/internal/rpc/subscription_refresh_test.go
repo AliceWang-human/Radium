@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -50,7 +51,7 @@ func newTestRPCServer(t *testing.T) *Server {
 	return &Server{
 		dataDir:             dataDir,
 		store:               st,
-		engine:              engine.New(dataDir, t.TempDir()),
+		engine:              engine.New(filepath.Join(dataDir, "runtime"), t.TempDir()),
 		rules:               engine.NewRuleSetManager(dataDir, ""),
 		clients:             make(map[*clientConn]struct{}),
 		refreshingGroups:    make(map[int64]bool),
@@ -1504,7 +1505,7 @@ rules:
   - MATCH,Other
 `, child.URL, tc.groupExtra)
 			s := newTestRPCServer(t)
-			g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG"})
+			g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG", SubscriptionUrl: child.URL + "/index"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1586,7 +1587,7 @@ proxy-groups:
   - {name: both, type: select, use: [a, b]}
 `, child.URL, child.URL)
 		s := newTestRPCServer(t)
-		g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG"})
+		g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG", SubscriptionUrl: child.URL + "/index"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1633,7 +1634,7 @@ proxy-groups:
   - {name: both, type: select, include-all: true}
 `, child.URL)
 		s := newTestRPCServer(t)
-		g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG"})
+		g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG", SubscriptionUrl: child.URL + "/index"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1696,7 +1697,7 @@ proxy-groups:
 `, n1, n2, child.URL)
 		}
 		s := newTestRPCServer(t)
-		g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG"})
+		g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG", SubscriptionUrl: child.URL + "/index"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1962,7 +1963,7 @@ rules:
 			}
 
 			s := newTestRPCServer(t)
-			g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG"})
+			g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG", SubscriptionUrl: child.URL + "/index"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1981,7 +1982,7 @@ rules:
 			}
 			// Fresh import under collision must also preserve exact SourceName filtering.
 			s2 := newTestRPCServer(t)
-			g2, err := s2.store.CreateGroup(model.ProxyGroup{Name: "fresh", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG"})
+			g2, err := s2.store.CreateGroup(model.ProxyGroup{Name: "fresh", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG", SubscriptionUrl: child.URL + "/index"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2034,7 +2035,7 @@ func TestProviderDetourPrefersSameSourceOverCollidingNames(t *testing.T) {
 			defer child.Close()
 			raw := fmt.Sprintf("proxy-providers:\n  b: {type: http, url: %s/b}\nproxy-groups:\n  - {name: B-only, type: select, use: [b], filter: '^exit$'}\n", child.URL)
 			s := newTestRPCServer(t)
-			g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG"})
+			g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG", SubscriptionUrl: child.URL + "/index"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2119,7 +2120,7 @@ func TestProviderResponse8MiBBoundaryRejectsOverflowWithoutTruncation(t *testing
 			defer child.Close()
 			raw := fmt.Sprintf("proxy-providers:\n  a: {type: http, url: %s/a}\nproxy-groups:\n  - {name: group, type: select, use: [a]}\n", child.URL)
 			s := newTestRPCServer(t)
-			g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG"})
+			g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG", SubscriptionUrl: child.URL + "/index"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2180,7 +2181,7 @@ func TestProviderAccountRenumberingPreservesSelectedAccount(t *testing.T) {
 			}))
 			defer child.Close()
 			s := newTestRPCServer(t)
-			g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG"})
+			g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG", SubscriptionUrl: child.URL + "/index"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2423,7 +2424,7 @@ func TestProviderPolicyGroupDetourNotHijackedBySameNamedNode(t *testing.T) {
 			}
 
 			s := newTestRPCServer(t)
-			g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG"})
+			g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG", SubscriptionUrl: child.URL + "/index"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2556,7 +2557,7 @@ func TestRefreshRejectsDetourProvenanceShiftAcrossSources(t *testing.T) {
 			}
 
 			s := newTestRPCServer(t)
-			g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG"})
+			g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG", SubscriptionUrl: child.URL + "/index"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2631,7 +2632,7 @@ func TestRefreshRejectsDetourProvenanceShiftAcrossSources(t *testing.T) {
 		defer child.Close()
 		raw := fmt.Sprintf("proxy-providers:\n  a: {type: http, url: %s/a}\n  b: {type: http, url: %s/b}\nproxy-groups:\n  - {name: B-only, type: select, use: [b]}\n", child.URL, child.URL)
 		s := newTestRPCServer(t)
-		g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG"})
+		g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG", SubscriptionUrl: child.URL + "/index"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2724,7 +2725,7 @@ func TestR10ExplicitSuffixEditAndFixedGroupMemberDrift(t *testing.T) {
 			return fmt.Sprintf("proxies:\n  - {name: new-gw, type: socks5, server: new.example, port: 1080}\nproxy-providers:\n  a: {type: http, url: %s/a}\n  b: {type: http, url: %s/b}\nproxy-groups:\n%s  - {name: B-only, type: select, use: [b]}\n", child.URL, child.URL, extraGroup)
 		}
 		s := newTestRPCServer(t)
-		g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG"})
+		g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG", SubscriptionUrl: child.URL + "/index"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2784,7 +2785,7 @@ func TestR10ExplicitSuffixEditAndFixedGroupMemberDrift(t *testing.T) {
 			doc := fmt.Sprintf("proxy-providers:\n  a: {type: http, url: %s/a}\n  b: {type: http, url: %s/b}\nproxy-groups:\n%s  - {name: B-only, type: select, use: [b]}\n", child.URL, child.URL, groupsYAML)
 
 			s := newTestRPCServer(t)
-			g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG"})
+			g, err := s.store.CreateGroup(model.ProxyGroup{Name: "local", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG", SubscriptionUrl: child.URL + "/index"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2871,5 +2872,43 @@ func TestReviewNodesOnlyRefreshRejectsPartialProviders(t *testing.T) {
 				t.Errorf("lost original nodes, count %d", len(after))
 			}
 		})
+	}
+}
+
+func TestHostsRequireConfirmationOnChange(t *testing.T) {
+	s := newTestRPCServer(t)
+	g, err := s.store.CreateGroup(model.ProxyGroup{Name: "map", Type: model.GroupSubscription, ImportMode: "FULL_CONFIG"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := `hosts:
+  intranet.example: 192.0.2.1
+proxies:
+  - {name: a, type: socks5, server: a.example, port: 1080}
+`
+	_, _, _, warnings, _, err := s.applyFullSubscriptionBody(t.Context(), g, raw, 0, false, nil)
+	review, ok := err.(*subscriptionReview)
+	if !ok || review.blocked || !strings.Contains(strings.Join(warnings, " "), "静态 DNS") || len(s.groupProfiles(g.ID)) != 0 {
+		t.Fatalf("missing preview %v %v", err, warnings)
+	}
+	accept := subscriptionConfirmation{Warnings: warnings, PreviewID: review.previewID}
+	if _, _, _, _, _, err = s.applyFullSubscriptionWithPublisher(t.Context(), &g, raw, 0, false, nil, nil, accept); err != nil {
+		t.Fatal(err)
+	}
+	saved, _ := s.store.GetGroup(g.ID)
+	if !strings.Contains(saved.HostsJson, "192.0.2.1") {
+		t.Fatal("mapping not saved")
+	}
+	if _, _, _, _, _, err = s.applyFullSubscriptionBody(t.Context(), saved, raw, 0, true, nil); err != nil {
+		t.Fatalf("unchanged %v", err)
+	}
+	newDoc := strings.Replace(raw, "192.0.2.1", "192.0.2.2", 1)
+	_, _, _, _, _, err = s.applyFullSubscriptionWithPublisher(t.Context(), &saved, newDoc, 0, true, nil, nil, accept)
+	if _, ok := err.(*subscriptionReview); !ok {
+		t.Fatalf("new mapping reused old consent: %v", err)
+	}
+	after, _ := s.store.GetGroup(g.ID)
+	if after.HostsJson != saved.HostsJson {
+		t.Fatal("mapping changed before confirmation")
 	}
 }

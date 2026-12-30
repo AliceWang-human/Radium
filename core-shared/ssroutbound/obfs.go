@@ -1,6 +1,7 @@
 package ssroutbound
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
@@ -54,7 +55,7 @@ func pickObfs(name string, base obfsBase) (ssrObfs, error) {
 
 type plainObfs struct{}
 
-func (plainObfs) overhead() int        { return 0 }
+func (plainObfs) overhead() int            { return 0 }
 func (plainObfs) wrap(c net.Conn) net.Conn { return c }
 
 // --- http_simple / http_post ---
@@ -181,6 +182,7 @@ type randomHeadConn struct {
 	hasSentHead bool
 	hasRecvHead bool
 	pending     bytes.Buffer
+	readMu      sync.Mutex
 	mu          sync.Mutex
 }
 
@@ -189,6 +191,9 @@ func (c *randomHeadConn) Write(p []byte) (int, error) {
 	defer c.mu.Unlock()
 	if c.hasSentHead && c.hasRecvHead {
 		return c.Conn.Write(p)
+	}
+	if len(p) > maxPending-c.pending.Len() {
+		return 0, E.New("ssr: pending data limit")
 	}
 	c.pending.Write(p)
 	if !c.hasSentHead {
@@ -206,6 +211,8 @@ func (c *randomHeadConn) Write(p []byte) (int, error) {
 }
 
 func (c *randomHeadConn) Read(p []byte) (int, error) {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
 	if !c.hasRecvHead {
 		tmp := make([]byte, 2048)
 		if _, err := c.Conn.Read(tmp); err != nil {
@@ -244,8 +251,11 @@ type tls12TicketConn struct {
 	net.Conn
 	o               *tls12TicketObfs
 	handshakeStatus int
-	decoded         bytes.Buffer
-	underDecoded    bytes.Buffer
+	readMu          sync.Mutex
+	records         *bufio.Reader
+	reply           bytes.Buffer
+	ready           bool // read side only
+	remaining       int
 	sendBuf         bytes.Buffer
 	mu              sync.Mutex
 }
@@ -280,23 +290,29 @@ func packTLSAppData(dst *bytes.Buffer, payload []byte) {
 	dst.Write(payload)
 }
 
+const maxPending = 1 << 20
+
+func packTLSRecords(out *bytes.Buffer, p []byte) {
+	for len(p) > 2048 {
+		chunk := mathrand.IntN(4096) + 100
+		if chunk > len(p) {
+			chunk = len(p)
+		}
+		packTLSAppData(out, p[:chunk])
+		p = p[chunk:]
+	}
+	if len(p) > 0 {
+		packTLSAppData(out, p)
+	}
+}
+
 func (c *tls12TicketConn) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	origLen := len(p)
 	if c.handshakeStatus == 8 {
 		var out bytes.Buffer
-		for len(p) > 2048 {
-			chunk := mathrand.IntN(4096) + 100
-			if chunk > len(p) {
-				chunk = len(p)
-			}
-			packTLSAppData(&out, p[:chunk])
-			p = p[chunk:]
-		}
-		if len(p) > 0 {
-			packTLSAppData(&out, p)
-		}
+		packTLSRecords(&out, p)
 		if _, err := c.Conn.Write(out.Bytes()); err != nil {
 			return 0, err
 		}
@@ -304,7 +320,10 @@ func (c *tls12TicketConn) Write(p []byte) (int, error) {
 	}
 
 	if len(p) > 0 {
-		packTLSAppData(&c.sendBuf, p)
+		if len(p) > maxPending-c.sendBuf.Len() {
+			return 0, E.New("ssr: pending data limit")
+		}
+		packTLSRecords(&c.sendBuf, p)
 	}
 
 	if c.handshakeStatus == 0 {
@@ -377,66 +396,89 @@ func (c *tls12TicketConn) Write(p []byte) (int, error) {
 		return origLen, nil
 	}
 
-	if c.handshakeStatus == 1 && len(p) == 0 {
-		// Called after ServerHello verified: flush ChangeCipherSpec + Finish + buffered data
-		c.handshakeStatus = 8
-		var finish bytes.Buffer
-		finish.Write([]byte{0x14, 0x03, 0x03, 0x00, 0x01, 0x01})
-		finish.Write([]byte{0x16, 0x03, 0x03, 0x00, 0x20})
-		rnd := make([]byte, 22)
-		_, _ = rand.Read(rnd)
-		finish.Write(rnd)
-		finish.Write(c.hmacSHA1(finish.Bytes())[:10])
-		if c.sendBuf.Len() > 0 {
-			finish.Write(c.sendBuf.Bytes())
-			c.sendBuf.Reset()
-		}
-		if _, err := c.Conn.Write(finish.Bytes()); err != nil {
-			return 0, err
-		}
-	}
 	return origLen, nil
 }
 
+// Only the reader can finish the handshake after verifying all reply bytes.
+// An empty application Write must not advance the state.
+func (c *tls12TicketConn) finishHandshake() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.handshakeStatus != 1 {
+		return E.New("ssr: unexpected handshake response")
+	}
+	var finish bytes.Buffer
+	finish.Write([]byte{0x14, 0x03, 0x03, 0x00, 0x01, 0x01})
+	finish.Write([]byte{0x16, 0x03, 0x03, 0x00, 0x20})
+	rnd := make([]byte, 22)
+	_, _ = rand.Read(rnd)
+	finish.Write(rnd)
+	finish.Write(c.hmacSHA1(finish.Bytes())[:10])
+	if c.sendBuf.Len() > 0 {
+		finish.Write(c.sendBuf.Bytes())
+		c.sendBuf.Reset()
+	}
+	if _, err := c.Conn.Write(finish.Bytes()); err != nil {
+		return err
+	}
+	c.handshakeStatus = 8
+	return nil
+}
+
 func (c *tls12TicketConn) Read(p []byte) (int, error) {
-	for {
-		if c.decoded.Len() > 0 {
-			return c.decoded.Read(p)
-		}
-		tmp := make([]byte, 16384)
-		n, err := c.Conn.Read(tmp)
+	if len(p) == 0 {
+		return 0, nil
+	}
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+	if c.records == nil {
+		c.records = bufio.NewReaderSize(c.Conn, 5+16384+2048)
+	}
+	for c.remaining == 0 {
+		// Peek before discarding: short TCP reads and retried deadlines should
+		// never split a logical record or absorb the following application data.
+		hdr, err := c.records.Peek(5)
 		if err != nil {
 			return 0, err
 		}
-		if c.handshakeStatus == 8 {
-			c.underDecoded.Write(tmp[:n])
-			for c.underDecoded.Len() >= 5 {
-				hdr := c.underDecoded.Bytes()[:5]
-				if hdr[0] != 0x17 || hdr[1] != 0x03 || hdr[2] != 0x03 {
-					c.underDecoded.Reset()
-					return 0, E.New("ssr tls1.2_ticket_auth: invalid TLS record header")
-				}
-				size := int(binary.BigEndian.Uint16(hdr[3:5]))
-				if c.underDecoded.Len() < 5+size {
-					break
-				}
-				c.underDecoded.Next(5)
-				c.decoded.Write(c.underDecoded.Next(size))
+		n := 5 + int(binary.BigEndian.Uint16(hdr[3:5]))
+		if n > c.records.Size() || hdr[1] != 3 || hdr[2] != 3 {
+			return 0, E.New("ssr: invalid record header")
+		}
+		if c.ready {
+			if hdr[0] != 0x17 {
+				return 0, E.New("ssr: expected data record")
 			}
-			if c.decoded.Len() > 0 {
-				return c.decoded.Read(p)
-			}
+			_, _ = c.records.Discard(5)
+			c.remaining = n - 5
 			continue
 		}
-		// Handshake ServerHello verification
-		if n < 11+32+1+32 {
-			return 0, E.New("ssr tls1.2_ticket_auth: ServerHello too short")
+		if (hdr[0] != 0x16 && hdr[0] != 0x14) || c.reply.Len()+n > 65536 {
+			return 0, E.New("ssr: invalid handshake record")
 		}
-		if !hmac.Equal(tmp[33:43], c.hmacSHA1(tmp[11:33])[:10]) || !hmac.Equal(tmp[n-10:n], c.hmacSHA1(tmp[:n-10])[:10]) {
-			return 0, E.New("ssr tls1.2_ticket_auth: ServerHello HMAC mismatch")
-		}
-		if _, err := c.Write(nil); err != nil {
+		record, err := c.records.Peek(n)
+		if err != nil {
 			return 0, err
 		}
+		c.reply.Write(record)
+		_, _ = c.records.Discard(n)
+		reply := c.reply.Bytes()
+		if len(reply) < 11+32+1+32 {
+			continue
+		}
+		if !hmac.Equal(reply[33:43], c.hmacSHA1(reply[11:33])[:10]) {
+			return 0, E.New("ssr: invalid handshake response")
+		}
+		if !hmac.Equal(reply[len(reply)-10:], c.hmacSHA1(reply[:len(reply)-10])[:10]) {
+			continue
+		}
+		if err := c.finishHandshake(); err != nil {
+			return 0, err
+		}
+		c.ready = true
+		c.reply = bytes.Buffer{}
 	}
+	n, err := c.records.Read(p[:min(len(p), c.remaining)])
+	c.remaining -= n
+	return n, err
 }

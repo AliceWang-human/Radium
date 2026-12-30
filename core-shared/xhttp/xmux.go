@@ -27,6 +27,9 @@ func (o *XmuxOptions) validate() error {
 			return E.New("invalid XHTTP xmux range")
 		}
 	}
+	if o.KeepAlivePeriod < -1 || o.KeepAlivePeriod > 1<<31-1 {
+		return E.New("invalid XHTTP xmux keepalive period")
+	}
 	if o.MaxConcurrency.To > 0 && o.MaxConnections.To > 0 {
 		return E.New("XHTTP xmux maxConcurrency conflicts with maxConnections")
 	}

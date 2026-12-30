@@ -3,7 +3,7 @@ use super::*;
 use std::{
     fs::OpenOptions,
     io::{Read, Write},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     sync::{OnceLock, mpsc},
 };
 
@@ -11,7 +11,7 @@ const APP_ID: &str = "io.github.beargrandfather.boreallab.rust.network";
 static QUIT_APP: OnceLock<AppHandle> = OnceLock::new();
 static POWER: OnceLock<mpsc::Sender<bool>> = OnceLock::new();
 unsafe extern "C" {
-    fn network_quit_handler(begin: extern "C" fn() -> bool) -> bool;
+    fn network_quit_handler(begin: extern "C" fn() -> u8) -> bool;
     fn network_quit_reply(success: bool);
     fn radium_install_location_notice();
     fn network_notice() -> bool;
@@ -55,30 +55,43 @@ pub fn consent(app: &AppHandle, root: &std::path::Path) -> Result<bool, String> 
     let revision = v["revision"].as_u64().ok_or("声明版本无效")?;
     let marker = format!("network-notice-v{revision}");
     let path = root.join(&marker);
-    if let Ok(file) = OpenOptions::new()
+    confirm_marker(&path, &marker, || unsafe { network_notice() })
+}
+
+fn confirm_marker(
+    path: &std::path::Path,
+    marker: &str,
+    ask: impl FnOnce() -> bool,
+) -> Result<bool, String> {
+    const FAILED: &str = "无法保存本地确认";
+    match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&path)
+        .open(path)
     {
-        let mut buf = String::new();
-        if file.metadata().is_ok_and(|m| m.is_file())
-            && file.take(128).read_to_string(&mut buf).is_ok()
-            && buf == marker
-        {
-            return Ok(true);
+        Ok(file) => {
+            let meta = file.metadata().map_err(|_| FAILED)?;
+            if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } || meta.nlink() != 1 {
+                return Err(FAILED.into());
+            }
+            let mut buf = vec![];
+            file.take(128).read_to_end(&mut buf).map_err(|_| FAILED)?;
+            if buf == marker.as_bytes() {
+                return Ok(true);
+            }
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(FAILED.into()),
     }
-    // Called on the main thread before creating any network client.
-    if !unsafe { network_notice() } {
+    if !ask() {
         return Ok(false);
     }
-    OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)
-        .and_then(|mut f| f.write_all(marker.as_bytes()))
-        .map_err(|_| "无法保存本地确认")?;
+    let mut temp =
+        tempfile::NamedTempFile::new_in(path.parent().ok_or(FAILED)?).map_err(|_| FAILED)?;
+    temp.write_all(marker.as_bytes())
+        .and_then(|()| temp.as_file().sync_all())
+        .map_err(|_| FAILED)?;
+    temp.persist(path).map_err(|_| FAILED)?;
     Ok(true)
 }
 
@@ -90,8 +103,7 @@ pub fn lost(app: AppHandle) {
             let Some(d) = app.try_state::<Desktop>() else {
                 return;
             };
-            if d.test || d.closing.load(Ordering::Acquire) || d.client().is_ok_and(|c| !c.closed())
-            {
+            if d.test || d.shutdown.closing() || d.client().is_ok_and(|c| !c.closed()) {
                 return;
             }
             if d.connect(&app).is_ok() {
@@ -115,16 +127,69 @@ pub fn install_quit_handler(app: &AppHandle) -> Result<(), String> {
     }
 }
 
-extern "C" fn system_quit() -> bool {
+extern "C" fn system_quit() -> u8 {
     QUIT_APP
         .get()
-        .is_some_and(|app| begin_shutdown(app, ExitSource::AppKit))
+        .map_or(ReplyToQuit::Now, |app| request_quit(app, true)) as u8
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ExitSource {
-    AppKit,
-    Tauri,
+// The menu, Tauri and AppKit can all ask to quit in the same run loop.
+// Never hold this lock across an RPC or a main-thread dispatch.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Open,
+    Exclusive, // intentional handoff or application replacement
+    Disconnecting {
+        appkit: bool,
+    },
+    Ready,
+}
+
+#[derive(Default)]
+pub(super) struct Shutdown(Mutex<Phase>);
+
+#[derive(Debug, PartialEq)]
+#[repr(u8)]
+enum ReplyToQuit {
+    Cancel = 0,
+    Now = 1,
+    Later = 2,
+}
+
+impl Shutdown {
+    pub fn closing(&self) -> bool {
+        *self.0.lock().unwrap() != Phase::Open
+    }
+    pub fn reserve(&self) -> bool {
+        let mut phase = self.0.lock().unwrap();
+        if *phase != Phase::Open {
+            return false;
+        }
+        *phase = Phase::Exclusive;
+        true
+    }
+    fn begin(&self, system: bool) -> (ReplyToQuit, bool) {
+        let mut phase = self.0.lock().unwrap();
+        match &mut *phase {
+            Phase::Open => {
+                *phase = Phase::Disconnecting { appkit: system };
+                (ReplyToQuit::Later, true)
+            }
+            Phase::Disconnecting { appkit } => {
+                *appkit |= system;
+                (ReplyToQuit::Later, false)
+            }
+            Phase::Ready => (ReplyToQuit::Now, false),
+            Phase::Exclusive => (ReplyToQuit::Cancel, false),
+        }
+    }
+    pub fn finish(&self, ok: bool) -> bool {
+        let mut phase = self.0.lock().unwrap();
+        let reply = matches!(*phase, Phase::Disconnecting { appkit: true });
+        *phase = if ok { Phase::Ready } else { Phase::Open };
+        reply
+    }
 }
 
 pub fn observe(app: AppHandle) {
@@ -142,7 +207,7 @@ pub fn observe(app: AppHandle) {
             let Some(d) = app.try_state::<Desktop>() else {
                 break;
             };
-            if d.closing.load(Ordering::Acquire) {
+            if d.shutdown.closing() {
                 continue;
             }
             if let Ok(c) = d.client() {
@@ -161,7 +226,7 @@ pub fn handoff(app: &AppHandle) -> Reply {
 }
 pub fn handoff_if(app: &AppHandle, current: impl Fn() -> bool) -> Reply {
     let d = app.state::<Desktop>();
-    if d.test || d.closing.swap(true, Ordering::AcqRel) {
+    if d.test || !d.shutdown.reserve() {
         return Err("无法交接".into());
     }
     let step = || -> Result<(), String> {
@@ -175,67 +240,45 @@ pub fn handoff_if(app: &AppHandle, current: impl Fn() -> bool) -> Reply {
         Ok(())
     };
     if let Err(err) = step() {
-        d.closing.store(false, Ordering::Release);
+        d.shutdown.finish(false);
         return Err(err);
     }
     d.vault.clear();
-    d.exit_ready.store(true, Ordering::Release);
+    d.shutdown.finish(true);
     app.exit(0);
     Ok(Value::Null)
 }
 
 pub fn exit_requested(app: &AppHandle, api: tauri::ExitRequestApi) {
-    let Some(d) = app.try_state::<Desktop>() else {
-        return;
-    };
-    if d.test || d.exit_ready.load(Ordering::Acquire) {
-        return;
+    if request_quit(app, false) != ReplyToQuit::Now {
+        api.prevent_exit();
     }
-    api.prevent_exit();
-    begin_shutdown(app, ExitSource::Tauri);
 }
 
-fn claim_exit(closing: &AtomicBool, ready: bool) -> bool {
-    !ready
-        && closing
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+pub fn disconnect_and_quit(app: &AppHandle) {
+    if request_quit(app, false) == ReplyToQuit::Now {
+        app.exit(0);
+    }
 }
 
-fn begin_shutdown(app: &AppHandle, source: ExitSource) -> bool {
+fn request_quit(app: &AppHandle, system: bool) -> ReplyToQuit {
     let Some(d) = app.try_state::<Desktop>() else {
-        return false;
+        return ReplyToQuit::Now;
     };
-    if !claim_exit(&d.closing, d.exit_ready.load(Ordering::Acquire)) {
-        return false;
+    if d.test {
+        return ReplyToQuit::Now;
+    }
+    let (reply, start) = d.shutdown.begin(system);
+    if !start {
+        return reply;
     }
     let host = app.clone();
     thread::spawn(move || {
         let d = host.state::<Desktop>();
-        let close = || -> Result<(), String> {
-            // If the background socket dropped, reconnect to the authenticated
-            // owner before attempting to stop it. Never signal a PID from disk.
-            if d.client().is_ok_and(|c| c.closed()) {
-                d.connect_inner(&host, true)?;
-            }
-            let mut owner = d.session.acquire()?;
-            if let Some(s) = owner.live.as_mut() {
-                s.shutdown()?;
-            }
-            drop(owner.live.take());
-            Ok(())
-        };
-        let ok = close().is_ok();
-        if ok {
-            d.exit_ready.store(true, Ordering::Release);
-        } else {
-            d.closing.store(false, Ordering::Release);
-        }
-        if source == ExitSource::AppKit {
-            // Dispatch directly to AppKit's modal terminate loop.
-            unsafe {
-                network_quit_reply(ok);
-            }
+        let ok = d.stop_session(&host, false).is_ok();
+        if d.shutdown.finish(ok) {
+            // This also covers a logout that arrived after a menu quit.
+            unsafe { network_quit_reply(ok) };
         } else if ok {
             host.exit(0);
         } else {
@@ -245,12 +288,26 @@ fn begin_shutdown(app: &AppHandle, source: ExitSource) -> bool {
             native::show(&host);
         }
     });
-    true
+    reply
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partial_marker_requires_renewed_consent_and_can_be_repaired() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("consent");
+        fs::write(&file, b"").unwrap();
+        assert!(!confirm_marker(&file, "approved", || false).unwrap());
+        assert_eq!(fs::read(&file).unwrap(), b"");
+        assert!(confirm_marker(&file, "approved", || true).unwrap());
+        assert!(confirm_marker(&file, "approved", || panic!("duplicate prompt")).unwrap());
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(&file, &alias).unwrap();
+        assert!(confirm_marker(&alias, "bad", || true).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"approved");
+    }
     #[test]
     fn only_the_system_installation_may_continue_to_the_network_notice() {
         use std::path::Path;
@@ -265,13 +322,21 @@ mod tests {
     }
     #[test]
     fn both_quit_sources_share_one_exit_and_failed_cleanup_can_retry() {
-        let closing = AtomicBool::new(false);
-        assert!(claim_exit(&closing, false));
-        assert!(!claim_exit(&closing, false));
-        closing.store(false, Ordering::Release);
-        assert!(claim_exit(&closing, false));
-        assert!(!claim_exit(&closing, true));
-        closing.store(false, Ordering::Release);
-        assert!(!claim_exit(&closing, true));
+        let state = Shutdown::default();
+        use ReplyToQuit::*;
+        assert_eq!(state.begin(false), (Later, true));
+        assert_eq!(state.begin(false), (Later, false));
+        assert_eq!(state.begin(true), (Later, false));
+        assert!(!state.reserve());
+        assert!(state.finish(false));
+        assert!(!state.closing());
+        assert!(state.reserve());
+        assert_eq!(state.begin(true), (Cancel, false));
+        assert!(!state.finish(false));
+        assert_eq!(state.begin(true), (Later, true));
+        assert_eq!(state.begin(false), (Later, false));
+        assert!(state.finish(true));
+        assert_eq!(state.begin(true), (Now, false));
+        assert_eq!(state.begin(false), (Now, false));
     }
 }

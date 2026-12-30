@@ -148,29 +148,36 @@ type framedProtoConn struct {
 	underDecoded bytes.Buffer
 	readMu       sync.Mutex
 	writeMu      sync.Mutex
+	codecMu      sync.Mutex // shared session state only, never held during network I/O
 }
 
 func (c *framedProtoConn) Read(p []byte) (int, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
+	if len(p) == 0 {
+		return 0, nil
+	}
+	var buf [16384]byte
 	for {
 		if c.decoded.Len() > 0 {
 			return c.decoded.Read(p)
 		}
-		tmp := make([]byte, 16384)
-		n, err := c.Conn.Read(tmp)
-		if n > 0 {
-			c.underDecoded.Write(tmp[:n])
-			if derr := c.decodeFn(&c.decoded, &c.underDecoded); derr != nil {
-				return 0, derr
+		if c.underDecoded.Len() > 0 {
+			c.codecMu.Lock()
+			err := c.decodeFn(&c.decoded, &c.underDecoded)
+			c.codecMu.Unlock()
+			if err != nil {
+				return 0, err
 			}
 			if c.decoded.Len() > 0 {
 				return c.decoded.Read(p)
 			}
 		}
-		if err != nil {
+		n, err := c.Conn.Read(buf[:])
+		if n == 0 && err != nil {
 			return 0, err
 		}
+		c.underDecoded.Write(buf[:n])
 	}
 }
 
@@ -178,7 +185,10 @@ func (c *framedProtoConn) Write(p []byte) (int, error) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	var buf bytes.Buffer
-	if err := c.encodeFn(&buf, p); err != nil {
+	c.codecMu.Lock()
+	err := c.encodeFn(&buf, p)
+	c.codecMu.Unlock()
+	if err != nil {
 		return 0, err
 	}
 	if _, err := c.Conn.Write(buf.Bytes()); err != nil {
@@ -191,10 +201,10 @@ func (c *framedProtoConn) Write(p []byte) (int, error) {
 
 type originProtocol struct{}
 
-func (originProtocol) overhead() int                         { return 0 }
+func (originProtocol) overhead() int                            { return 0 }
 func (originProtocol) wrapStream(c net.Conn, _ []byte) net.Conn { return c }
-func (originProtocol) encodePacket(p []byte) ([]byte, error) { return p, nil }
-func (originProtocol) decodePacket(p []byte) ([]byte, error) { return p, nil }
+func (originProtocol) encodePacket(p []byte) ([]byte, error)    { return p, nil }
+func (originProtocol) decodePacket(p []byte) ([]byte, error)    { return p, nil }
 
 // --- verify_deflate ---
 
@@ -238,15 +248,21 @@ func (verifyDeflateProtocol) wrapStream(c net.Conn, _ []byte) net.Conn {
 				body := frame[:len(frame)-4]
 				wantAdler := binary.BigEndian.Uint32(frame[len(frame)-4:])
 				fr := flate.NewReader(bytes.NewReader(body))
-				plain, err := io.ReadAll(fr)
+				plain, err := io.ReadAll(io.LimitReader(fr, 32768+1))
 				_ = fr.Close()
 				if err != nil {
 					return err
 				}
+				if len(plain) > 32768 {
+					return E.New("ssr verify_deflate: expanded frame too large")
+				}
 				if adler32.Checksum(plain) != wantAdler {
 					return E.New("ssr verify_deflate: adler32 mismatch")
 				}
-				dst.Write(plain)
+				if len(plain) > 0 {
+					dst.Write(plain)
+					return nil // decode the next frame only after this one is consumed
+				}
 			}
 			return nil
 		},
@@ -457,7 +473,7 @@ func (p *authAES128Proto) decodePacket(b []byte) ([]byte, error) {
 	if len(b) < 4 {
 		return nil, E.New("ssr auth_aes128: udp packet too short")
 	}
-	if !bytes.Equal(p.hmacFn(p.key, b[:len(b)-4])[:4], b[len(b)-4:]) {
+	if !hmac.Equal(p.hmacFn(p.key, b[:len(b)-4])[:4], b[len(b)-4:]) {
 		return nil, E.New("ssr auth_aes128: udp packet hmac mismatch")
 	}
 	return b[:len(b)-4], nil
@@ -566,7 +582,7 @@ func (s *authAES128Session) decode(dst, src *bytes.Buffer) error {
 		mk := make([]byte, len(s.proto.userKey)+4)
 		copy(mk, s.proto.userKey)
 		binary.LittleEndian.PutUint32(mk[len(s.proto.userKey):], s.recvID)
-		if !bytes.Equal(s.proto.hmacFn(mk, b[:2])[:2], b[2:4]) {
+		if !hmac.Equal(s.proto.hmacFn(mk, b[:2])[:2], b[2:4]) {
 			src.Reset()
 			return E.New("ssr auth_aes128: header mac mismatch")
 		}
@@ -578,7 +594,7 @@ func (s *authAES128Session) decode(dst, src *bytes.Buffer) error {
 		if length > src.Len() {
 			break
 		}
-		if !bytes.Equal(s.proto.hmacFn(mk, b[:length-4])[:4], b[length-4:length]) {
+		if !hmac.Equal(s.proto.hmacFn(mk, b[:length-4])[:4], b[length-4:length]) {
 			src.Reset()
 			return E.New("ssr auth_aes128: frame mac mismatch")
 		}
@@ -635,11 +651,11 @@ func (r *xorShift128Plus) initFromBinAndLength(bin []byte, length int) {
 
 type authChainAProto struct {
 	protoBase
-	salt    string
+	salt     string
 	isChainB bool
-	state   *authState
-	userID  [4]byte
-	userKey []byte
+	state    *authState
+	userID   [4]byte
+	userKey  []byte
 }
 
 func newAuthChainAProto(base protoBase, salt string, isChainB bool) *authChainAProto {
@@ -899,6 +915,9 @@ func (s *authChainASession) packData(dst *bytes.Buffer, data []byte) {
 }
 
 func (s *authChainASession) decode(dst, src *bytes.Buffer) error {
+	if len(s.lastServerHash) < 16 || s.decrypter == nil {
+		return E.New("ssr auth_chain: response before initialization")
+	}
 	for src.Len() > 4 {
 		b := src.Bytes()
 		mk := make([]byte, len(s.proto.userKey)+4)
@@ -915,7 +934,7 @@ func (s *authChainASession) decode(dst, src *bytes.Buffer) error {
 			break
 		}
 		serverHash := hmacMD5(mk, b[:2+totalPayload])
-		if !bytes.Equal(serverHash[:2], b[2+totalPayload:4+totalPayload]) {
+		if !hmac.Equal(serverHash[:2], b[2+totalPayload:4+totalPayload]) {
 			src.Reset()
 			return E.New("ssr auth_chain: frame hmac mismatch")
 		}

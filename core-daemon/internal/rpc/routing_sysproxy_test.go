@@ -320,14 +320,21 @@ func TestStartBeforeCommitPreservesConcurrentDuplicateAndTraffic(t *testing.T) {
 		_, err := s.dispatch("profile/select", rawBlocked)
 		selectDone <- err
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for s.state != model.StateStarting && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	// The reload holds opMu until traffic settlement. Observe the same
+	// published snapshot as a concurrent UI status request.
+	waitStarting := func() time.Time {
+		t.Helper()
+		until := time.Now().Add(5 * time.Second)
+		for s.lastStatus.Load().State != model.StateStarting {
+			if time.Now().After(until) {
+				s.trafficMu.Unlock()
+				t.Fatalf("expected reload to publish StateStarting, got %s", s.lastStatus.Load().State)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		return until
 	}
-	if s.state != model.StateStarting {
-		s.trafficMu.Unlock()
-		t.Fatalf("expected reload to enter StateStarting while paused on trafficMu, got %s", s.state)
-	}
+	deadline := waitStarting()
 	// Live store must NOT have been dirtied with the unstarted broken selection.
 	if s.store.Settings().SelectedProfileId != baseProf.ID {
 		s.trafficMu.Unlock()
@@ -373,10 +380,7 @@ func TestStartBeforeCommitPreservesConcurrentDuplicateAndTraffic(t *testing.T) {
 		_, err := s.dispatch("profile/select", rawGood)
 		okDone <- err
 	}()
-	deadline = time.Now().Add(5 * time.Second)
-	for s.state != model.StateStarting && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
+	deadline = waitStarting()
 	dupOkErrCh := make(chan error, 1)
 	go func() {
 		_, e := s.dispatch("routingProfile/duplicate", json.RawMessage(`{"sourceId":"default","name":"Keep on success"}`))

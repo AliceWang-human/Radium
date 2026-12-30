@@ -13,6 +13,7 @@ import (
 	"github.com/hacrubin/hacbox/core-daemon/internal/model"
 	"github.com/hacrubin/hacbox/core-shared/subscription"
 	"github.com/hacrubin/hacbox/core-shared/topology"
+	"github.com/hacrubin/hacbox/core-shared/transportopt"
 )
 
 type ParsedProxy struct {
@@ -181,24 +182,8 @@ func encodeMieruProtobufLink(name string, c model.ProxyConfig) string {
 }
 
 func ExportShareLink(name string, c model.ProxyConfig) string {
-	// Nodes with local detour references or local chain hops cannot round-trip faithfully
-	// through standalone share URIs without silently altering proxy routing paths.
-	if c.Protocol == model.ProtocolChain || strings.TrimSpace(c.DetourRef) != "" {
-		return ""
-	}
-	if c.Protocol == model.ProtocolCustom {
-		return c.RawSingBoxJson
-	}
-	link := exportShareLinkRaw(name, c)
-	trimmed := strings.TrimSpace(link)
-	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n") {
-		return ""
-	}
-	parsed, ok := ParseShareLink(trimmed)
-	if !ok || !configsRoundTripEquivalent(c, parsed.Config) {
-		return ""
-	}
-	return trimmed
+	link, _ := ShareLinkDetails(name, c)
+	return link
 }
 
 func normalizeConfigForRoundTrip(c model.ProxyConfig) model.ProxyConfig {
@@ -504,6 +489,7 @@ func normalizeConfigForRoundTrip(c model.ProxyConfig) model.ProxyConfig {
 	if out.Protocol != model.ProtocolNaive {
 		out.NaiveQuic = false
 		out.NaiveUot = false
+		out.NaiveUotVersion = 0
 		out.NaiveInsecureConcurrency = 0
 	}
 	if len(out.ServerPorts) == 0 {
@@ -514,6 +500,16 @@ func normalizeConfigForRoundTrip(c model.ProxyConfig) model.ProxyConfig {
 	}
 	if len(out.RealmStun) == 0 {
 		out.RealmStun = nil
+	}
+	if out.Protocol == model.ProtocolMasque {
+		out.MasqueNetwork = transportopt.Masque(out.MasqueNetwork)
+	} else {
+		out.MasqueNetwork = ""
+	}
+	if !out.NaiveUot {
+		out.NaiveUotVersion = 0
+	} else if out.NaiveUotVersion == 0 {
+		out.NaiveUotVersion = 2
 	}
 	if len(out.MasqueLocalAddresses) == 0 {
 		out.MasqueLocalAddresses = nil
@@ -599,6 +595,11 @@ func exportShareLinkRaw(name string, c model.ProxyConfig) string {
 		}
 		if c.GrpcServiceName != "" {
 			q.Set("serviceName", c.GrpcServiceName)
+		}
+		// Older imports stored the shared "mode" query in XhttpMode even
+		// for gRPC. Only gun represents the supported single-stream mode.
+		if strings.EqualFold(c.Transport, "grpc") && strings.EqualFold(c.XhttpMode, "gun") {
+			q.Set("mode", c.XhttpMode)
 		}
 		if strings.EqualFold(c.Transport, "xhttp") || strings.EqualFold(c.Transport, "splithttp") {
 			if c.XhttpMode != "" {
@@ -883,6 +884,12 @@ func exportShareLinkRaw(name string, c model.ProxyConfig) string {
 		return fmt.Sprintf("snell://%s@%s?%s%s", url.User(c.Password), hostPort, q.Encode(), frag)
 	case model.ProtocolTUIC:
 		q := url.Values{}
+		if len(c.Alpn) > 0 {
+			q.Set("alpn", strings.Join(c.Alpn, ","))
+		}
+		if c.ZeroRttHandshake {
+			q.Set("reduce_rtt", "1")
+		}
 		if c.Sni != "" {
 			q.Set("sni", c.Sni)
 		}
@@ -946,6 +953,8 @@ func exportShareLinkRaw(name string, c model.ProxyConfig) string {
 		}
 		if !c.NaiveUot {
 			q.Set("uot", "0")
+		} else if c.NaiveUotVersion > 0 {
+			q.Set("uot-version", strconv.Itoa(c.NaiveUotVersion))
 		}
 		if c.NaiveInsecureConcurrency > 0 {
 			q.Set("insecure-concurrency", strconv.Itoa(c.NaiveInsecureConcurrency))
@@ -1063,6 +1072,9 @@ func exportShareLinkRaw(name string, c model.ProxyConfig) string {
 		return fmt.Sprintf("trusttunnel://%s%s%s%s", auth, hostPort, qs, frag)
 	case model.ProtocolMasque:
 		q := url.Values{}
+		if c.MasqueNetwork != "" {
+			q.Set("transport", transportopt.Masque(c.MasqueNetwork))
+		}
 		if c.MasquePrivateKey != "" {
 			q.Set("private_key", c.MasquePrivateKey)
 		}
@@ -1207,23 +1219,8 @@ func exportShareLinkRaw(name string, c model.ProxyConfig) string {
 // ExportGroupShareLinks exports all portable URI links in order, skipping raw custom JSON,
 // chained nodes, detour-bound nodes, or protocols that cannot round-trip as single-line URIs.
 func ExportGroupShareLinks(profiles []model.ProxyProfile) (links string, exported int, skipped int) {
-	lines := make([]string, 0, len(profiles))
-	for _, p := range profiles {
-		if p.Config.Protocol == model.ProtocolCustom ||
-			p.Config.Protocol == model.ProtocolChain ||
-			strings.TrimSpace(p.Config.DetourRef) != "" {
-			skipped++
-			continue
-		}
-		link := strings.TrimSpace(ExportShareLink(p.Name, p.Config))
-		if link == "" || strings.ContainsAny(link, "\r\n") {
-			skipped++
-			continue
-		}
-		lines = append(lines, link)
-		exported++
-	}
-	return strings.Join(lines, "\n"), exported, skipped
+	links, exported, skipped, _ = GroupShareDetails(profiles)
+	return
 }
 
 // ExtractSubscriptionURL resolves a single subscription URL from plain HTTP(S), base64 sub://,

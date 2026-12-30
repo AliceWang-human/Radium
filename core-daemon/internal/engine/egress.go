@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -25,8 +26,11 @@ type egressEndpoint struct {
 }
 
 var (
-	leadingAsnRe  = regexp.MustCompile(`(?i)^AS\d+\s+`)
-	scoreNumberRe = regexp.MustCompile(`^(\d+(?:\.\d+)?)(?:\s*\([^()]*\))?$`)
+	ErrEgressUnavailable = errors.New("mac_egress_unavailable")
+	ErrEgressTimeout     = errors.New("mac_egress_timeout")
+	ErrEgressLimited     = errors.New("mac_egress_limited")
+	leadingAsnRe         = regexp.MustCompile(`(?i)^AS\d+\s+`)
+	scoreNumberRe        = regexp.MustCompile(`^(\d+(?:\.\d+)?)(?:\s*\([^()]*\))?$`)
 
 	ipQueryEndpoint        = egressEndpoint{id: "ipquery.io", url: "https://api.ipquery.io/?format=json", parser: parseIpQuery}
 	primaryEgressEndpoints = []egressEndpoint{
@@ -67,16 +71,18 @@ func inspectIdleEgressIP(parent context.Context, transport http.RoundTripper) (*
 	case parent.Err() != nil:
 		return nil, parent.Err()
 	case ctx.Err() == context.DeadlineExceeded:
-		return nil, fmt.Errorf("mac_egress_timeout")
+		return nil, ErrEgressTimeout
 	case code == http.StatusTooManyRequests:
-		return nil, fmt.Errorf("mac_egress_limited")
+		return nil, ErrEgressLimited
 	case info == nil:
-		return nil, fmt.Errorf("mac_egress_unavailable")
+		return nil, ErrEgressUnavailable
 	}
 	return info, nil
 }
 
-func InspectEgressIP(ctx context.Context, proxyPort int, proxyDialer N.Dialer) (*model.EgressIpInfo, error) {
+// A preview is scoped to one lookup. Only a complete return value may be
+// cached. The callback receives a copy and never starts another request.
+func InspectEgressIP(ctx context.Context, proxyPort int, proxyDialer N.Dialer, preview func(model.EgressIpInfo)) (*model.EgressIpInfo, error) {
 	isDirect := proxyDialer == nil && proxyPort <= 0
 	tr := &http.Transport{
 		Proxy:             nil,
@@ -99,13 +105,15 @@ func InspectEgressIP(ctx context.Context, proxyPort int, proxyDialer N.Dialer) (
 	}
 	defer tr.CloseIdleConnections()
 
-	if info := raceEgressEndpoints(ctx, client, primaryEgressEndpoints, isDirect); info != nil {
-		return info, nil
+	info, first := raceEgressEndpoints(ctx, client, primaryEgressEndpoints, isDirect, preview)
+	if info != nil || ctx.Err() != nil {
+		return info, first
 	}
-	if info := raceEgressEndpoints(ctx, client, fallbackEgressEndpoints, isDirect); info != nil {
-		return info, nil
+	info, err := raceEgressEndpoints(ctx, client, fallbackEgressEndpoints, isDirect, preview)
+	if info == nil && err == ErrEgressUnavailable && first != nil {
+		err = first
 	}
-	return nil, fmt.Errorf("failed to inspect egress IP from all providers")
+	return info, err
 }
 
 // Never propagate a URL, error body or provider response in an RPC error.
@@ -122,6 +130,9 @@ func queryEgressEndpoint(ctx context.Context, client *http.Client, ep egressEndp
 	req.Header.Set("Accept", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, http.StatusRequestTimeout
+		}
 		return nil, 0
 	}
 	defer resp.Body.Close()
@@ -141,30 +152,73 @@ func queryEgressEndpoint(ctx context.Context, client *http.Client, ep egressEndp
 	return info, resp.StatusCode
 }
 
-func raceEgressEndpoints(ctx context.Context, client *http.Client, endpoints []egressEndpoint, isDirect bool) *model.EgressIpInfo {
+// A second HTTPS lookup on the same proxy can lag a bare IP by a full
+// second. This cap only applies while another request is still in flight.
+const egressOrgGrace = 1500 * time.Millisecond
+
+// A fast response without an organization is still a valid address.
+// Give requests already in flight a short chance to describe that same
+// address. Never splice information from different exits or issue new calls.
+func raceEgressEndpoints(ctx context.Context, client *http.Client, endpoints []egressEndpoint, isDirect bool, preview func(model.EgressIpInfo)) (*model.EgressIpInfo, error) {
 	raceCtx, cancel := context.WithTimeout(ctx, 6200*time.Millisecond)
 	defer cancel()
-
-	ch := make(chan *model.EgressIpInfo, len(endpoints))
-	for _, ep := range endpoints {
-		go func(e egressEndpoint) {
-			info, _ := queryEgressEndpoint(raceCtx, client, e, isDirect)
-			ch <- info
-		}(ep)
+	type result struct {
+		info *model.EgressIpInfo
+		code int
 	}
-
-	for i := 0; i < len(endpoints); i++ {
+	ch := make(chan result, len(endpoints))
+	for _, ep := range endpoints {
+		go func() {
+			info, code := queryEgressEndpoint(raceCtx, client, ep, isDirect)
+			ch <- result{info, code}
+		}()
+	}
+	var first *model.EgressIpInfo
+	var grace <-chan time.Time
+	failure := ErrEgressUnavailable
+	for remaining := len(endpoints); remaining > 0; remaining-- {
 		select {
-		case res := <-ch:
-			if res != nil {
-				cancel()
-				return res
-			}
 		case <-raceCtx.Done():
-			return nil
+			if ctx.Err() == context.Canceled {
+				return nil, ctx.Err()
+			}
+			if first != nil {
+				return first, nil
+			}
+			return nil, ErrEgressTimeout
+		case <-grace:
+			return first, nil
+		case r := <-ch:
+			if ctx.Err() == context.Canceled {
+				return nil, ctx.Err()
+			}
+			if r.info == nil {
+				if r.code == http.StatusTooManyRequests {
+					failure = ErrEgressLimited
+				}
+				if r.code == http.StatusRequestTimeout && failure == ErrEgressUnavailable {
+					failure = ErrEgressTimeout
+				}
+				continue
+			}
+			if r.info.Org != "" && (first == nil || net.ParseIP(first.IP).Equal(net.ParseIP(r.info.IP))) {
+				return r.info, nil
+			}
+			if first == nil {
+				first = r.info
+				if remaining > 1 {
+					grace = time.After(egressOrgGrace)
+					if preview != nil {
+						preview(*first)
+					}
+				}
+			}
 		}
 	}
-	return nil
+	if first != nil {
+		return first, nil
+	}
+	return nil, failure
 }
 
 // Only explicit false values qualify as negative signals. A missing
@@ -334,7 +388,7 @@ func parseIpApiIs(raw []byte, isDirect bool, ts int64) *model.EgressIpInfo {
 		CountryCode:  strings.ToUpper(fmtStr(loc["country_code"])),
 		Country:      fmtStr(loc["country"]),
 		City:         fmtStr(loc["city"]),
-		Org:          cleanOrgName(firstStr(fmtStr(compObj["name"]), fmtStr(asnObj["org"]))),
+		Org:          cleanOrgName(firstStr(fmtStr(compObj["name"]), fmtStr(asnObj["org"]), fmtStr(asnObj["name"]), fmtStr(m["org"]))),
 		ASN:          asnStr,
 		IpType:       ipType,
 		Quality:      quality,

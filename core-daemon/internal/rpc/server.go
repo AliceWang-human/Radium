@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hacrubin/hacbox/core-daemon/internal/config"
+	"github.com/hacrubin/hacbox/core-daemon/internal/dashboard"
 	"github.com/hacrubin/hacbox/core-daemon/internal/engine"
 	"github.com/hacrubin/hacbox/core-daemon/internal/model"
 	"github.com/hacrubin/hacbox/core-daemon/internal/operation"
@@ -23,6 +24,7 @@ import (
 )
 
 type sysProxyDriver struct {
+	observe      func(int) string
 	recoverStale func(ctx context.Context, dataDir string, fromRunOnce bool) error
 	isActive     func() bool
 	enable       func(host string, port int, bypass []string, userSID string) error
@@ -31,6 +33,7 @@ type sysProxyDriver struct {
 }
 
 var defaultSysProxyDriver = sysProxyDriver{
+	observe:      sysproxy.AppliedState,
 	recoverStale: sysproxy.RecoverStaleProxy,
 	isActive:     sysproxy.IsActive,
 	enable:       sysproxy.Enable,
@@ -39,15 +42,17 @@ var defaultSysProxyDriver = sysProxyDriver{
 }
 
 type Server struct {
-	operations                              operation.Registry
-	measurementMu                           sync.Mutex
-	probeCounter                            atomic.Uint64
-	undo                                    *store.Undo // protected by opMu
-	ruleSetMu                               sync.Mutex
-	ruleSetGeneration                       uint64 // protected by ruleSetMu
-	backupMu                                sync.Mutex
-	localPreview, cloudPreview, pushPreview backupTicket
-	proxyRecoveryPending                    atomic.Bool
+	changes                                               changeHistory
+	operations                                            operation.Registry
+	requestBytes                                          atomic.Int64
+	measurementMu                                         sync.Mutex
+	probeCounter                                          atomic.Uint64
+	undo                                                  *store.Undo // protected by opMu
+	ruleSetMu                                             sync.Mutex
+	ruleSetGeneration                                     uint64 // protected by ruleSetMu
+	backupMu                                              sync.Mutex
+	localPreview, cloudPreview, groupPreview, pushPreview backupTicket
+	proxyRecoveryPending                                  atomic.Bool
 	// The reader announces a stop before scheduling its worker. A delayed
 	// start from this stream must not re-open a port after Stop has returned.
 	macStopEpoch    atomic.Uint64
@@ -82,10 +87,12 @@ type Server struct {
 	activeProfiles           controller.RuntimeProfiles
 	activeController         controller.Settings
 	activeNativeDashReady    bool
+	dashboardHandoff         *dashboard.Ticket
 	controllerEpoch          uint64
 	activeWinBridge          bool
 	activeWinBridgeEntries   []model.PerAppEntry
 	activeSysProxy           bool
+	proxyChange              string
 	activeSysProxyTarget     string
 	connectedSinceMs         int64
 	tunActive                bool

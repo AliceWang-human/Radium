@@ -37,10 +37,18 @@ test('only explicit subscription scope reads original URL',async()=>{
  await assert.rejects(prepareShare({...group,type:'LOCAL'},rows,'subscription',new Set(),api))
 })
 test('nonportable links are counted, transport failures abort and never return partial results',async()=>{
- for(const config of [{protocol:'CUSTOM'},{protocol:'CHAIN'},{protocol:'VMESS',detourRef:'node:42'}]){
+ for(const [config, field] of [
+   [{protocol:'CUSTOM', rawSingBoxJson:'private-example'}, 'rawSingBoxJson'],
+   [{protocol:'CHAIN'}, 'chain'],
+   [{protocol:'VMESS', detourRef:'node:42'}, 'detourRef']
+ ]){
    const data=[{...rows[0],config},...rows.slice(1)]
-   assert.deepEqual(await prep('selection',[1,2],{},data),{lines:['ss://demo2'],skipped:1})
+   assert.deepEqual(await prep('selection',[1,2],{},data),{lines:['ss://demo2'],skipped:1,fields:[field]})
  }
+ const hints = ['tls','transport','tls']
+ const omitted = {lines:[], skipped:2, fields:['tls','transport']}
+ assert.deepEqual(await prep('selection',[1,2],{one:async()=>({link:'',fields:hints})}),omitted)
+ assert.deepEqual(await prep('group',[],{group:async()=>({links:'', exported:0, skipped:3, fields:hints})}),{...omitted,skipped:3})
  const one=async()=>{throw new Error('profile_not_portable')}
  assert.equal((await prep('selection',[1],{one})).skipped,1)
  await assert.rejects(prep('selection',[1,2],{one:async id=>{if(id===2)throw Error('offline');return 'ss://x'}}))

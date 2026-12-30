@@ -80,21 +80,27 @@ fn exchange(tx: &Transaction) -> io::Result<()> {
 fn healthy(tx: &Transaction, trial: &mut Child, timeout: Duration) -> io::Result<bool> {
     let start = Instant::now();
     loop {
-        if trial.try_wait()?.is_some() {
-            return Ok(false);
+        match trial.try_wait() {
+            Ok(Some(_)) => return Ok(false),
+            Ok(None) if tx.acknowledged(Some(trial.id())) => return Ok(true),
+            Ok(None) if start.elapsed() < timeout => thread::sleep(Duration::from_millis(100)),
+            // A broken health check takes the same rollback path as a timeout.
+            _ => return stop_trial(trial),
         }
-        if tx.acknowledged(Some(trial.id())) {
-            return Ok(true);
-        }
-        if start.elapsed() >= timeout {
-            // Only the still-owned direct child can be stopped, never a PID
-            // from a file or a process located by name.
-            trial.kill()?;
-            trial.wait()?;
-            return Ok(false);
-        }
-        thread::sleep(Duration::from_millis(100));
     }
+}
+
+// Do not exchange a running bundle or use a PID obtained from a receipt.
+// A concurrent exit is safe only after we confirm the child is gone.
+fn stop_trial(trial: &mut Child) -> io::Result<bool> {
+    match trial.kill() {
+        Ok(()) => {
+            trial.wait()?;
+        }
+        Err(e) if trial.try_wait()?.is_none() => return Err(e),
+        Err(_) => {}
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

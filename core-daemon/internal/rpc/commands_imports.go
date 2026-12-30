@@ -9,6 +9,7 @@ import (
 
 	"github.com/hacrubin/hacbox/core-daemon/internal/model"
 	"github.com/hacrubin/hacbox/core-daemon/internal/parser"
+	"github.com/hacrubin/hacbox/core-shared/topology"
 )
 
 func (s *Server) importsCommands(probeCtx context.Context, method string, rawParams json.RawMessage) (any, error) {
@@ -18,6 +19,7 @@ func (s *Server) importsCommands(probeCtx context.Context, method string, rawPar
 
 	case "import/text":
 		var p struct {
+			Review    bool   `json:"review"`
 			Text      string `json:"text"`
 			GroupID   int64  `json:"groupId"`
 			GroupName string `json:"groupName"`
@@ -38,6 +40,13 @@ func (s *Server) importsCommands(probeCtx context.Context, method string, rawPar
 			return nil, report.Issue
 		}
 		parsed := report.Nodes
+		if p.Review {
+			for i, node := range parsed {
+				if err := topology.CompatibilityError(node.Config); err != nil {
+					return map[string]any{"incompatible": i + 1, "field": topology.IncompatibleField(err)}, nil
+				}
+			}
+		}
 		view, commit := s.store.PrepareSubscription()
 		gid, err := view.ManualTarget(p.GroupID, p.GroupName)
 		if err != nil {
@@ -73,6 +82,7 @@ func (s *Server) importsCommands(probeCtx context.Context, method string, rawPar
 			UserAgent            string `json:"userAgent"`
 			AutoUpdate           *bool  `json:"autoUpdate"`
 			AutoUpdateIntervalHr int    `json:"autoUpdateIntervalHr"`
+			ProxyOnly            bool   `json:"proxyOnly"`
 		}
 		if err := json.Unmarshal(rawParams, &p); err != nil {
 			return nil, err
@@ -81,7 +91,7 @@ func (s *Server) importsCommands(probeCtx context.Context, method string, rawPar
 		if p.AutoUpdate != nil {
 			autoUpdate = *p.AutoUpdate
 		}
-		return subscriptionReply(s.addSubscription(p.URL, p.Name, p.ImportMode, p.UserAgent, autoUpdate, p.AutoUpdateIntervalHr, p.subscriptionConfirmation))
+		return subscriptionReply(s.addSubscription(probeCtx, p.ProxyOnly, p.URL, p.Name, p.ImportMode, p.UserAgent, autoUpdate, p.AutoUpdateIntervalHr, p.subscriptionConfirmation))
 
 	case "subscription/importRaw":
 		var p struct {
@@ -120,7 +130,7 @@ func (s *Server) importsCommands(probeCtx context.Context, method string, rawPar
 		snap := s.stateSnapshot()
 		s.broadcast("event/stateSync", snap)
 		return map[string]any{
-			"group":     grp,
+			"group": grp, "conversion": "compatible",
 			"count":     count,
 			"pgCount":   pgCount,
 			"ruleCount": ruleCount,
@@ -140,7 +150,7 @@ func (s *Server) importsCommands(probeCtx context.Context, method string, rawPar
 		if !ok || strings.TrimSpace(grp.SubscriptionUrl) == "" {
 			return nil, fmt.Errorf("subscription group not found")
 		}
-		return subscriptionReply(s.refreshConfirmedSubscription(grp, false, p.subscriptionConfirmation))
+		return subscriptionReply(s.refreshConfirmedSubscription(probeCtx, grp, false, p.subscriptionConfirmation))
 
 	}
 	return unknownCommand(method)

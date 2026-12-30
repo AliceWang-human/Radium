@@ -24,42 +24,23 @@ func normalizeImportMode(raw string) string {
 	return "NODES_ONLY"
 }
 
-func (s *Server) fetchSubscriptionWithFallback(
-	rawURL string,
-	proxyPort int,
-	userAgent string,
-	allowFullConfig, requirePolicies bool,
-) (*parser.SubscriptionFetchResult, error) {
-	primaryCtx, primaryCancel := context.WithTimeout(context.Background(), 15*time.Second)
-	res, err := parser.FetchSubscriptionForGroup(primaryCtx, rawURL, proxyPort, userAgent, allowFullConfig, requirePolicies)
-	primaryCancel()
-	if err != nil && proxyPort > 0 {
-		// Use a fresh context so the direct fallback is never poisoned by an expired proxy timeout.
-		directCtx, directCancel := context.WithTimeout(context.Background(), 15*time.Second)
-		res, err = parser.FetchSubscriptionForGroup(directCtx, rawURL, 0, userAgent, allowFullConfig, requirePolicies)
-		directCancel()
-	}
-	return res, err
-}
-
 func (s *Server) importSubscriptionURLWithOptions(
 	rawURL, customName, importMode, userAgent string,
 	autoUpdate bool,
 	autoUpdateIntervalHr int,
 ) (any, error) {
-	return s.addSubscription(rawURL, customName, importMode, userAgent, autoUpdate, autoUpdateIntervalHr, subscriptionConfirmation{})
+	return s.addSubscription(context.Background(), false, rawURL, customName, importMode, userAgent, autoUpdate, autoUpdateIntervalHr, subscriptionConfirmation{})
 }
 
-func (s *Server) addSubscription(
+func (s *Server) addSubscription(ctx context.Context, proxyOnly bool,
 	rawURL, customName, importMode, userAgent string, autoUpdate bool, autoUpdateIntervalHr int, confirmed subscriptionConfirmation,
 ) (any, error) {
 	if unwrapped, ok := parser.ExtractSubscriptionURL(rawURL); ok {
 		rawURL = unwrapped
 	}
-	settings := s.store.Settings()
-	proxyPort := 0
-	if s.engine.IsRunning() && !strings.EqualFold(settings.OutboundMode, "DIRECT") {
-		proxyPort = settings.MixedPort
+	route, err := s.subscriptionRoute(proxyOnly)
+	if err != nil {
+		return nil, err
 	}
 	mode := normalizeImportMode(importMode)
 	cleanUA := parser.NormalizeStoredUserAgent(userAgent)
@@ -69,7 +50,7 @@ func (s *Server) addSubscription(
 		autoUpdateIntervalHr = 720
 	}
 
-	res, err := s.fetchSubscriptionWithFallback(rawURL, proxyPort, cleanUA, mode == "FULL_CONFIG", false)
+	res, err := s.fetchSubscriptionWithFallback(ctx, rawURL, route, cleanUA, mode == "FULL_CONFIG", false)
 	if err != nil {
 		return nil, err
 	}
@@ -84,6 +65,7 @@ func (s *Server) addSubscription(
 		SubscriptionUrl:      strings.TrimSpace(rawURL),
 		UserAgent:            cleanUA,
 		AutoUpdate:           autoUpdate,
+		ProxyOnly:            proxyOnly,
 		AutoUpdateIntervalHr: autoUpdateIntervalHr,
 		LastUpdatedMs:        model.NowMs(),
 		UploadBytes:          res.UserInfo.Upload,
@@ -96,8 +78,8 @@ func (s *Server) addSubscription(
 	}
 
 	if mode == "FULL_CONFIG" || res.HasProviders {
-		applyCtx, applyCancel := context.WithTimeout(context.Background(), 20*time.Second)
-		count, pgCount, ruleCount, warnings, handled, fErr := s.applyFullSubscriptionWithPublisher(applyCtx, &grp, res.RawBody, proxyPort, false, nil, nil, confirmed)
+		applyCtx, applyCancel := context.WithTimeout(ctx, 20*time.Second)
+		count, pgCount, ruleCount, warnings, handled, fErr := s.applyFullSubscriptionWithPublisher(applyCtx, &grp, res.RawBody, route.ProxyPort, false, nil, nil, confirmed)
 		applyCancel()
 		if fErr != nil {
 			return nil, fErr
@@ -160,7 +142,8 @@ func stageNewSubscription(view *store.Store, group model.ProxyGroup, hasPolicies
 
 func (s *Server) publishNewSubscription(view *store.Store, commit func() error, remap map[int64]int64) error {
 	if runtime.GOOS == "darwin" {
-		return s.publishMacSubscription(view, commit, remap, false)
+		_, err := s.publishMacSubscription(view, commit, remap, false)
+		return err
 	}
 	return s.commitSubscription(commit, remap)
 }
@@ -170,10 +153,10 @@ func (s *Server) refreshSubscriptionGroup(grp model.ProxyGroup) (map[string]any,
 }
 
 func (s *Server) refreshSubscription(grp model.ProxyGroup, automatic bool) (map[string]any, error) {
-	return s.refreshConfirmedSubscription(grp, automatic, subscriptionConfirmation{})
+	return s.refreshConfirmedSubscription(context.Background(), grp, automatic, subscriptionConfirmation{})
 }
 
-func (s *Server) refreshConfirmedSubscription(grp model.ProxyGroup, automatic bool, confirmed subscriptionConfirmation) (map[string]any, error) {
+func (s *Server) refreshConfirmedSubscription(ctx context.Context, grp model.ProxyGroup, automatic bool, confirmed subscriptionConfirmation) (map[string]any, error) {
 	s.refreshMu.Lock()
 	if s.refreshingGroups[grp.ID] {
 		s.refreshMu.Unlock()
@@ -205,14 +188,13 @@ func (s *Server) refreshConfirmedSubscription(grp model.ProxyGroup, automatic bo
 		return nil, fmt.Errorf("subscription URL is empty")
 	}
 
-	settings := s.store.Settings()
-	proxyPort := 0
-	if s.engine.IsRunning() && !strings.EqualFold(settings.OutboundMode, "DIRECT") {
-		proxyPort = settings.MixedPort
+	route, err := s.subscriptionRoute(grp.ProxyOnly)
+	if err != nil {
+		return nil, err
 	}
 	isFullMode := reqMode == "FULL_CONFIG"
 
-	res, err := s.fetchSubscriptionWithFallback(reqURL, proxyPort, reqUA, isFullMode, isFullMode && s.hasSubscriptionPolicies(grp))
+	res, err := s.fetchSubscriptionWithFallback(ctx, reqURL, route, reqUA, isFullMode, isFullMode && s.hasSubscriptionPolicies(grp))
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +209,7 @@ func (s *Server) refreshConfirmedSubscription(grp model.ProxyGroup, automatic bo
 		if (automatic && !isGroupDueForAutoUpdate(latest, model.NowMs(), 0)) ||
 			strings.TrimSpace(latest.SubscriptionUrl) != reqURL ||
 			parser.NormalizeStoredUserAgent(latest.UserAgent) != reqUA ||
-			normalizeImportMode(latest.ImportMode) != reqMode {
+			latest.ProxyOnly != grp.ProxyOnly || normalizeImportMode(latest.ImportMode) != reqMode {
 			return model.ProxyGroup{}, fmt.Errorf("subscription settings changed during refresh; stale response discarded")
 		}
 		return latest, nil
@@ -259,20 +241,43 @@ func (s *Server) refreshConfirmedSubscription(grp model.ProxyGroup, automatic bo
 
 	// A successful timestamp belongs to the same transaction as the data.
 	// Unchanged documents have no candidate and only need a metadata update.
+	// A cancelled download must not publish after an update has thawed.
+	// Acquire the write slot only after every remote provider has returned.
+	admitted := false
+	beginPublish := func() error {
+		if automatic && !admitted && runtime.GOOS == "darwin" {
+			if !s.operations.Enter() {
+				return context.Canceled
+			}
+			admitted = true
+		}
+		return ctx.Err()
+	}
+	defer func() {
+		if admitted {
+			s.operations.Leave()
+		}
+	}()
 	var publish subscriptionPublisher
 	published := false
+	impact := ""
 	if runtime.GOOS == "darwin" {
 		publish = func(view *store.Store, commit func() error, remap map[int64]int64) error {
+			if err := beginPublish(); err != nil {
+				return err
+			}
 			if err := applyFreshMeta(view); err != nil {
 				return err
 			}
-			if err := s.publishMacSubscription(view, commit, remap, automatic); err != nil {
+			effect, err := s.publishMacSubscription(view, commit, remap, automatic)
+			if err != nil {
 				if errors.Is(err, errSubscriptionDeferred) {
 					s.markSubscriptionDeferred(grp.ID, true)
 				}
 				return err
 			}
 			s.markSubscriptionDeferred(grp.ID, false)
+			impact = effect
 			published = true
 			return nil
 		}
@@ -282,6 +287,10 @@ func (s *Server) refreshConfirmedSubscription(grp model.ProxyGroup, automatic bo
 			return nil
 		}
 		if publish != nil {
+			if err := beginPublish(); err != nil {
+				return err
+			}
+			impact = "metadata"
 			meta, commit := s.store.PrepareSubscription()
 			if err := applyFreshMeta(meta); err != nil {
 				return err
@@ -304,12 +313,12 @@ func (s *Server) refreshConfirmedSubscription(grp model.ProxyGroup, automatic bo
 	}
 
 	if isFullMode || res.HasProviders {
-		applyCtx, applyCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		applyCtx, applyCancel := context.WithTimeout(ctx, 20*time.Second)
 		count, pgCount, ruleCount, warnings, handled, fErr := s.applyFullSubscriptionWithPublisher(
 			applyCtx,
 			&latest,
 			res.RawBody,
-			proxyPort,
+			route.ProxyPort,
 			true,
 			func() error {
 				_, vErr := verifyGroupUnchanged(s.store)
@@ -324,7 +333,7 @@ func (s *Server) refreshConfirmedSubscription(grp model.ProxyGroup, automatic bo
 			if err := finish(count); err != nil {
 				return nil, err
 			}
-			return map[string]any{"count": count, "pgCount": pgCount, "ruleCount": ruleCount, "warnings": warnings, "state": s.stateSnapshot()}, nil
+			return map[string]any{"impact": impact, "count": count, "pgCount": pgCount, "ruleCount": ruleCount, "warnings": warnings, "state": s.stateSnapshot()}, nil
 		}
 	}
 
@@ -371,7 +380,7 @@ func (s *Server) refreshConfirmedSubscription(grp model.ProxyGroup, automatic bo
 	if err := finish(count); err != nil {
 		return nil, err
 	}
-	return map[string]any{"count": count, "warnings": res.Warnings, "state": s.stateSnapshot()}, nil
+	return map[string]any{"impact": impact, "count": count, "warnings": res.Warnings, "state": s.stateSnapshot()}, nil
 }
 
 const autoUpdateFailureBackoffMs = int64(15 * 60 * 1000)
@@ -417,10 +426,16 @@ func (s *Server) autoUpdateLoop() {
 }
 
 func (s *Server) checkAndAutoUpdateDueSubscriptions() int {
-	if !s.operations.Enter() {
+	ctx, ok := s.operations.Scheduled()
+	if !ok {
 		return 0
 	}
-	defer s.operations.Leave()
+	if runtime.GOOS != "darwin" {
+		if !s.operations.Enter() {
+			return 0
+		}
+		defer s.operations.Leave()
+	}
 	nowMs := model.NowMs()
 	groups := s.store.Groups()
 	var due []model.ProxyGroup
@@ -436,6 +451,8 @@ func (s *Server) checkAndAutoUpdateDueSubscriptions() int {
 	deferred := false
 	for _, g := range due {
 		select {
+		case <-ctx.Done():
+			return updated
 		case <-s.stopCh:
 			return updated
 		default:
@@ -443,8 +460,16 @@ func (s *Server) checkAndAutoUpdateDueSubscriptions() int {
 		s.refreshMu.Lock()
 		s.autoUpdateAttemptMs[g.ID] = model.NowMs()
 		s.refreshMu.Unlock()
-		if _, err := s.refreshSubscription(g, true); err == nil {
+		groupCtx, cancel := context.WithTimeout(ctx, 50*time.Second)
+		_, err := s.refreshConfirmedSubscription(groupCtx, g, true, subscriptionConfirmation{})
+		cancel()
+		if err == nil {
 			updated++
+		} else if ctx.Err() != nil {
+			s.refreshMu.Lock()
+			delete(s.autoUpdateAttemptMs, g.ID)
+			s.refreshMu.Unlock()
+			break
 		} else if errors.Is(err, errSubscriptionDeferred) {
 			deferred = true
 			s.engine.LogHub().AppendSystem(2, errSubscriptionDeferred.Error())

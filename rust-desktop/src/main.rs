@@ -8,6 +8,7 @@ mod lifecycle;
 mod native;
 mod session_owner;
 mod share;
+mod storage;
 mod tray;
 #[cfg(feature = "updater")]
 mod update_flow;
@@ -42,15 +43,13 @@ struct Desktop {
     done: AtomicBool,
     smoke_result: Arc<OnceLock<Result<u32, i32>>>,
     #[cfg(feature = "network")]
-    closing: AtomicBool,
-    #[cfg(feature = "network")]
-    exit_ready: AtomicBool,
+    shutdown: lifecycle::Shutdown,
     vault: Arc<backup::Vault>,
 }
 impl Desktop {
     fn available(&self) -> Result<(), String> {
         #[cfg(feature = "network")]
-        if self.closing.load(Ordering::Acquire) {
+        if self.shutdown.closing() {
             return Err("正在退出或更新，请稍后重试".into());
         }
         Ok(())
@@ -78,6 +77,36 @@ impl Desktop {
             "sessionGeneration":view.generation,"params":info}),
         );
         Ok(info)
+    }
+    #[cfg(feature = "network")]
+    fn stop_session(&self, app: &AppHandle, updating: bool) -> Result<(), String> {
+        let mut owner = self.session.acquire()?;
+        if owner.live.as_ref().is_none_or(|s| s.client.closed()) {
+            // Initial launch failure and an interrupted reconnect both leave
+            // an empty slot. Only the former can have no owner to contact.
+            if !owner.connected_once && !Session::has_background_record(&self.home)? {
+                return if updating {
+                    Err("mac_update_busy".into())
+                } else {
+                    Ok(())
+                };
+            }
+            drop(owner);
+            self.connect_inner(app, true)?;
+            owner = self.session.acquire()?;
+        }
+        let session = owner.live.as_mut().ok_or("core_session_closed")?;
+        #[cfg(feature = "updater")]
+        if updating {
+            session.shutdown_for_update()?;
+        } else {
+            session.shutdown()?;
+        }
+        #[cfg(not(feature = "updater"))]
+        session.shutdown()?;
+        self.vault.clear();
+        drop(owner.live.take());
+        Ok(())
     }
     fn connect(&self, app: &AppHandle) -> Result<(), String> {
         self.connect_inner(app, false)
@@ -153,6 +182,13 @@ impl Desktop {
     }
 }
 
+fn quit(app: &AppHandle) {
+    #[cfg(feature = "network")]
+    lifecycle::disconnect_and_quit(app);
+    #[cfg(not(feature = "network"))]
+    app.exit(0);
+}
+
 fn invalidate(app: &AppHandle) {
     if let Some(d) = app.try_state::<Desktop>() {
         d.vault.clear()
@@ -169,6 +205,8 @@ fn trusted(window: &WebviewWindow) -> Result<(), String> {
 fn local(url: &tauri::Url) -> bool {
     url.scheme() == "tauri"
         && url.host_str() == Some("localhost")
+        && url.username().is_empty()
+        && url.password().is_none()
         && url.port().is_none()
         && matches!(url.path(), "" | "/" | "/index.html")
         && url.query().is_none()
@@ -264,12 +302,24 @@ async fn native_action(
     trusted(&window)?;
     d.available()?;
     #[cfg(feature = "updater")]
-    if update_flow::trial() && action == "handoff" {
+    if update_flow::trial() && matches!(action.as_str(), "handoff" | "dashboard") {
         return Err("正在验证更新，请稍后重试".into());
     }
     #[cfg(feature = "network")]
     if action == "handoff" && value.is_null() && !d.test {
         return worker(move || lifecycle::handoff(window.app_handle())).await;
+    }
+    #[cfg(feature = "network")]
+    if action == "dashboard" {
+        if d.test || !value.is_null() || !window.is_visible().unwrap_or(false) {
+            return Err("dashboard_unavailable".into());
+        }
+        let client = d.client()?;
+        return worker(move || {
+            let ticket = client.request("dashboard/open", json!({}))?;
+            native::open_dashboard(&window, ticket)
+        })
+        .await;
     }
     #[cfg(feature = "network")]
     if let Some(op) = action.strip_prefix("mcp-") {
@@ -296,6 +346,7 @@ async fn backup(
     action: String,
     id: Option<String>,
     password: Option<String>,
+    receipt: Option<backup::Receipt>,
 ) -> Reply {
     trusted(&window)?;
     d.available()?;
@@ -313,8 +364,11 @@ async fn backup(
             &window,
             &client,
             &action,
-            &id.unwrap_or_default(),
-            password.unwrap_or_default(),
+            backup::Input {
+                id: id.unwrap_or_default(),
+                password: password.unwrap_or_default(),
+                receipt,
+            },
         ))
     })
     .await
@@ -544,14 +598,14 @@ fn main() {
                 done: AtomicBool::new(false),
                 smoke_result,
                 #[cfg(feature = "network")]
-                closing: AtomicBool::new(false),
-                #[cfg(feature = "network")]
-                exit_ready: AtomicBool::new(false),
+                shutdown: lifecycle::Shutdown::default(),
                 vault: Arc::default(),
             });
             let d = app.state::<Desktop>();
             if let Err(err) = d.connect(app.handle()) {
                 if err == "该实验目录已在使用" {
+                    #[cfg(feature = "network")]
+                    d.shutdown.finish(true); // the other desktop owns this session
                     app.handle().exit(0);
                     return Ok(());
                 }
@@ -625,15 +679,17 @@ fn main() {
         })
         .on_window_event(|w, ev| match ev {
             WindowEvent::CloseRequested { api, .. } => {
+                let Some(d) = w.try_state::<Desktop>() else {
+                    return;
+                };
                 api.prevent_close();
                 invalidate(w.app_handle());
-                let d = w.state::<Desktop>();
                 if d.test || d.session.view().is_some_and(|s| s.client.close_to_tray()) {
                     let _ = w.hide();
                     #[cfg(feature = "network")]
                     tray::idle::visibility(w.app_handle(), true);
                 } else {
-                    w.app_handle().exit(0);
+                    quit(w.app_handle());
                 }
             }
             WindowEvent::Destroyed => invalidate(w.app_handle()),
@@ -650,10 +706,12 @@ fn main() {
         // A process relaunched by the swap helper does not inherit the old
         // application's frontmost window. Activate once, including on rollback.
         #[cfg(feature = "updater")]
-        RunEvent::Ready if !app.state::<Desktop>().test && install::relaunching() => {
+        RunEvent::Ready
+            if app.try_state::<Desktop>().is_some_and(|d| !d.test) && install::relaunching() =>
+        {
             native::show(app)
         }
-        RunEvent::Reopen { .. } => native::show(app),
+        RunEvent::Reopen { .. } if app.try_state::<Desktop>().is_some() => native::show(app),
         #[cfg(feature = "network")]
         RunEvent::ExitRequested { api, code, .. } => {
             if code.is_none() && tray::idle::suppress_destroy_exit(app) {
@@ -664,7 +722,10 @@ fn main() {
         }
         RunEvent::Exit => {
             #[cfg(feature = "network")]
-            native::restore_dock_icon();
+            {
+                native::clear_private_pasteboard();
+                native::restore_dock_icon();
+            }
             #[cfg(feature = "updater")]
             if let Some(u) = app.try_state::<updater::Updater>() {
                 u.shutdown();
@@ -726,6 +787,8 @@ mod navigation_tests {
         for url in [
             "https://localhost/",
             "tauri://elsewhere/",
+            "tauri://user@localhost/",
+            "tauri://:x@localhost/",
             "tauri://localhost/file",
             "tauri://localhost/#tray",
             "tauri://localhost:81/",

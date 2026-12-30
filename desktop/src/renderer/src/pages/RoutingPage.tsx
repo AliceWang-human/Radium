@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { resolveStrings } from '@/i18n/strings'
 import { HacIcon } from '@/prism/HacIcon'
+import { RouteExplanation } from '@/components/RouteExplanation'
 import { OverridesDialog } from '@/components/OverridesDialog'
 import { RuleSetsDialog } from '@/components/RuleSetsDialog'
 import { PrismFluidGrid, PrismPageShell, usePrismDetailDraft } from '@/prism/PrismLayout'
@@ -20,8 +21,8 @@ import {
   TinyTagPill
 } from '@/prism/PrismKit'
 import { useAppStore } from '@/store/useAppStore'
-import { macText } from '@/utils/macAccess'
-import { routingScope, ruleDelta, type RoutingProfile, type RoutingRule } from '@shared/types'
+import { macActiveModes, macText } from '@/utils/macAccess'
+import { routingScope, ruleDelta, validRulePorts, type RoutingProfile, type RoutingRule } from '@shared/types'
 
 function emptyRule(orderIndex: number, profileId = 'default'): RoutingRule {
   return {
@@ -32,6 +33,7 @@ function emptyRule(orderIndex: number, profileId = 'default'): RoutingRule {
     domains: '',
     domainSuffixes: '',
     domainKeywords: '',
+    domainRegexes: '',
     ipCidrs: '',
     ruleSets: '',
     ports: '',
@@ -63,6 +65,9 @@ export const RoutingPage: React.FC<{
   const loadInstalledApps = useAppStore((s) => s.loadInstalledApps)
   const loadRunningProcesses = useAppStore((s) => s.loadRunningProcesses)
   const saveRule = useAppStore((s) => s.saveRule)
+  const swapRuleOrder = useAppStore(s => s.swapRuleOrder)
+  const explainTun = useAppStore(s => s.status?.state === 'RUNNING' ? macActiveModes(s.status).tunActive : !!s.settings?.tunEnabled)
+  const ruleInstance = useAppStore(s => s.status?.serverInstanceId)
   const deleteRule = useAppStore((s) => s.deleteRule)
   const revision = useAppStore(s => s.configRevision)
   const canUndo = useAppStore(s => s.undoKind === 'rules')
@@ -113,7 +118,10 @@ export const RoutingPage: React.FC<{
   const [base, setBase] = useState<RoutingRule | null>(null)
   const [editorInstance, setEditorInstance] = useState<string>()
   const [saving, setSaving] = useState(false)
+  const portField = useRef<HTMLDivElement>(null)
+  const [portError, setPortError] = useState(false)
   const beginEdit = (rule: RoutingRule) => {
+    setPortError(false)
     setEditorInstance(instance)
     setBase(rule.id ? rule : null)
     setEditing({ ...rule })
@@ -171,6 +179,7 @@ export const RoutingPage: React.FC<{
     return { label: stripLabel(ob), color: 'var(--hb-primary)' }
   }
 
+  const [explain, setExplain] = useState(false)
   const [showOverrides, setShowOverrides] = useState(false)
   const [showRuleSets, setShowRuleSets] = useState(false)
   const [manageProfilesOpen, setManageProfilesOpen] = useState(false)
@@ -315,6 +324,9 @@ export const RoutingPage: React.FC<{
               {isEn ? 'Overrides' : '配置覆写'}
             </PrismPillButton>
           )}
+          <PrismPillButton size="sm" onClick={() => setExplain(true)}>
+            {t('路由解释', '路由解釋', 'Explain route')}
+          </PrismPillButton>
           <PrismPillButton size="sm" glyph="RuleSets" onClick={() => setShowRuleSets(true)}>
             {strings.ruleSetsManagerTitle}
           </PrismPillButton>
@@ -326,7 +338,7 @@ export const RoutingPage: React.FC<{
           >
             {updatingSrs ? strings.updatingRulesets : strings.updateRulesets}
           </PrismPillButton>
-          {canUndo && <PrismPillButton size="sm" onClick={() => void undo()}>{isEn ? 'Undo reset' : '撤销重置'}</PrismPillButton>}
+          {canUndo && <PrismPillButton size="sm" onClick={() => void undo()}>{isEn ? 'Undo change' : '撤销规则操作'}</PrismPillButton>}
           {!isFullSubOwned && (
             <PrismPillButton
               size="sm"
@@ -428,7 +440,7 @@ export const RoutingPage: React.FC<{
         </PrismCard>
       )}
       <PrismFluidGrid minItemWidth={440} maxCols={2} gap={12}>
-        {rules.map((r) => {
+        {rules.map((r, index) => {
           const badge = outboundBadgeMeta(r.outbound)
           const summaries = [
             r.invert && 'invert: true',
@@ -436,6 +448,7 @@ export const RoutingPage: React.FC<{
             r.domainSuffixes && `suffix: ${r.domainSuffixes}`,
             r.domains && `domain: ${r.domains}`,
             r.domainKeywords && `keyword: ${r.domainKeywords}`,
+            r.domainRegexes && `regex: ${r.domainRegexes}`,
             r.ipCidrs && `ip_cidr: ${r.ipCidrs}`,
             r.ports && `port: ${r.ports}`,
             r.network && `net: ${r.network.toUpperCase()}`,
@@ -465,6 +478,18 @@ export const RoutingPage: React.FC<{
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
+                  {rules.length > 1 && <div className="flex flex-col">
+                    {([-1, 1] as const).map(step => {
+                      const other = rules[index + step]
+                      const label = step < 0 ? (isEn ? 'Move up' : '上移') : (isEn ? 'Move down' : '下移')
+                      return <button key={step} type="button" title={label} aria-label={label}
+                        className="flex h-5 w-6 items-center justify-center cursor-pointer hb-interactive disabled:opacity-25"
+                        disabled={!other || !ruleInstance || revision == null}
+                        onClick={() => other && ruleInstance && revision != null && void swapRuleOrder(r.id, other.id, revision, ruleInstance)}>
+                        <HacIcon glyph={step < 0 ? 'ArrowUp' : 'ArrowDown'} size={12} />
+                      </button>
+                    })}
+                  </div>}
                   <PrismSwitch
                     checked={r.enabled}
                     onChange={(enabled) => void saveRule({ ...r, enabled }, r)}
@@ -510,6 +535,11 @@ export const RoutingPage: React.FC<{
             onSubmit={async (e) => {
               e.preventDefault()
               if (cannotSave) return
+              if (!validRulePorts(editing.ports)) {
+                setPortError(true)
+                portField.current?.querySelector('input')?.focus()
+                return
+              }
               setSaving(true)
               try {
                 if (await saveRule(editing, base, editorInstance)) endEdit()
@@ -686,19 +716,32 @@ export const RoutingPage: React.FC<{
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <PrismTextField
+                label={isEn ? 'Domain regex · One per line' : '域名正则 · 每行一条'}
+                multiline rows={2}
+                mono
+                value={editing.domainRegexes ?? ''}
+                onChange={(v) => setEditing({ ...editing, domainRegexes: v })}
+                placeholder="^api[0-9]+[.]example[.]com$"
+              />
+              <PrismTextField
                 label={strings.ruleCidrsLabel}
                 mono
                 value={editing.ipCidrs}
                 onChange={(v) => setEditing({ ...editing, ipCidrs: v })}
                 placeholder="10.0.0.0/8, 192.168.0.0/16"
               />
-              <PrismTextField
-                label={strings.rulePortsLabel}
-                mono
-                value={editing.ports}
-                onChange={(v) => setEditing({ ...editing, ports: v })}
-                placeholder="443, 80"
-              />
+              <div ref={portField}>
+                <PrismTextField
+                  label={strings.rulePortsLabel}
+                  mono
+                  value={editing.ports}
+                  onChange={(ports) => { setPortError(false); setEditing({ ...editing, ports }) }}
+                  placeholder="80, 443, 1000-1030"
+                />
+                {portError && <p role="alert" className="mt-1 pl-1 text-[12px]" style={{ color: 'var(--hb-red)' }}>
+                  {t('端口为 1–65535，范围按从小到大填写，如 1000-1030。', '連接埠為 1–65535，範圍由小到大填寫，如 1000-1030。', 'Use ports 1–65535 and ascending ranges, such as 1000-1030.')}
+                </p>}
+              </div>
             </div>
 
             <div>
@@ -783,7 +826,9 @@ export const RoutingPage: React.FC<{
               placeholder="/Applications/Example.app/Contents/MacOS/Example"
             />
             <PrismTextField
-              label={strings.ruleProcessRegexLabel}
+              label={strings.ruleProcessRegexLabel + (isEn ? ' · One per line' : ' · 每行一条')}
+              multiline
+              rows={2}
               mono
               value={editing.processPathRegexes}
               onChange={(v) => setEditing({ ...editing, processPathRegexes: v })}
@@ -831,6 +876,7 @@ export const RoutingPage: React.FC<{
             pendingDelete.domainSuffixes && `suffix: ${pendingDelete.domainSuffixes}`,
             pendingDelete.domains && `domain: ${pendingDelete.domains}`,
             pendingDelete.domainKeywords && `keyword: ${pendingDelete.domainKeywords}`,
+            pendingDelete.domainRegexes && `regex: ${pendingDelete.domainRegexes}`,
             pendingDelete.ipCidrs && `ip_cidr: ${pendingDelete.ipCidrs}`,
             pendingDelete.ports && `port: ${pendingDelete.ports}`,
             pendingDelete.network && `net: ${pendingDelete.network.toUpperCase()}`,
@@ -861,6 +907,7 @@ export const RoutingPage: React.FC<{
           )
         })()}
       </PrismConfirmDialog>
+      {explain && <RouteExplanation language={settings?.language} tun={explainTun} close={() => setExplain(false)} />}
       <OverridesDialog open={showOverrides} onClose={() => setShowOverrides(false)} />
       <RuleSetsDialog open={showRuleSets} onClose={() => setShowRuleSets(false)} />
       <PrismDialog

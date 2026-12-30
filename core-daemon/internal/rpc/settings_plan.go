@@ -54,6 +54,16 @@ func (p settingsUpdate) plan(prev model.AppSettings, rawParams json.RawMessage) 
 	if len(p.TailscaleFields) > 0 {
 		candidate.Tailscale = projectTailscaleFields(prev.Tailscale, p.Settings.Tailscale, p.TailscaleFields)
 	}
+	// The desktop snapshot contains only a presence flag. Never clear a
+	// hidden key on an unrelated edit, or pass it to another control server.
+	if runtime.GOOS == "darwin" && !slices.Contains(p.TailscaleFields, "authKey") {
+		if prev.Tailscale.AuthKey != "" && prev.Tailscale.ControlUrl != candidate.Tailscale.ControlUrl {
+			return nil, errors.New("tailscale_control_changed")
+		}
+		if prev.Tailscale.AuthKey != "" || !slices.Contains(p.Fields, "tailscale") {
+			candidate.Tailscale.AuthKey = prev.Tailscale.AuthKey
+		}
+	}
 	// Ignore repeated button / tray events even from an older renderer.
 	if runtime.GOOS == "darwin" && len(p.Fields) == 1 && p.Fields[0] == "outboundMode" && len(p.TailscaleFields) == 0 && candidate.OutboundMode == prev.OutboundMode {
 		return nil, nil
@@ -176,7 +186,7 @@ func (p settingsUpdate) plan(prev model.AppSettings, rawParams json.RawMessage) 
 	nativeChanged := external.Native != prev.ExternalController.Native
 	overrideOrPolicyChanged := candidate.OverrideJson != prev.OverrideJson ||
 		candidate.PolicyGroupsEnabled != prev.PolicyGroupsEnabled
-	localOptionsChanged := candidate.LowOverheadMode != prev.LowOverheadMode ||
+	localOptionsChanged := candidate.IntranetBypass != prev.IntranetBypass || candidate.BypassLan != prev.BypassLan || candidate.BypassLanInCore != prev.BypassLanInCore || candidate.LowOverheadMode != prev.LowOverheadMode ||
 		candidate.CampusBootstrapEnabled != prev.CampusBootstrapEnabled
 	runtimeRelevantChange := ctrlChanged || localOptionsChanged ||
 		overrideOrPolicyChanged ||

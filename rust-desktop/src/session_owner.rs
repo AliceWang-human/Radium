@@ -26,6 +26,7 @@ struct Slot {
     ticket: u64,
     owned: bool,
     retired: bool,
+    connected_once: bool,
 }
 
 #[derive(Default)]
@@ -39,6 +40,8 @@ pub(super) struct Lease<'a> {
     ticket: u64,
     pub live: Option<Session>,
     pub generation: u64,
+    #[cfg(feature = "network")]
+    pub connected_once: bool,
 }
 
 impl Owner {
@@ -66,6 +69,8 @@ impl Owner {
             ticket: slot.ticket,
             generation: slot.generation,
             live: slot.live.take(),
+            #[cfg(feature = "network")]
+            connected_once: slot.connected_once,
         })
     }
     pub fn retire(&self) -> Option<Session> {
@@ -101,6 +106,7 @@ impl Drop for Lease<'_> {
             #[cfg(not(feature = "network"))]
             background: false,
         });
+        slot.connected_once |= self.live.is_some();
         slot.live = self.live.take();
         slot.owned = false;
         self.owner.available.notify_one();

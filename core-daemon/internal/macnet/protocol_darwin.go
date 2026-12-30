@@ -13,8 +13,10 @@ import (
 	"net"
 	"time"
 
-	"github.com/hacrubin/hacbox/core-daemon/internal/macidentity"
 	"golang.org/x/sys/unix"
+
+	"github.com/hacrubin/hacbox/core-daemon/internal/macidentity"
+	"github.com/hacrubin/hacbox/core-daemon/internal/tunpolicy"
 )
 
 const (
@@ -56,7 +58,7 @@ func (r Request) valid() bool {
 	case "proxy", "tun-proxy":
 		return r.Tun == nil && r.Port >= 1024 && r.Port <= 65535 && len(r.Bypass) <= 512
 	case "open":
-		return r.Tun != nil && r.Port == 0 && len(r.Bypass) == 0 && len(r.Tun.Exclude) <= 11
+		return r.Tun != nil && r.Port == 0 && len(r.Bypass) == 0 && len(r.Tun.Exclude) <= tunpolicy.MaxExclusions
 	case "ping", "clean", "start", "close", "unproxy":
 		return r.Tun == nil && r.Port == 0 && len(r.Bypass) == 0
 	}

@@ -111,6 +111,12 @@ export function problemText(code: string, language?: string): string | null {
     case 'tailscale_exit_restore_failed': return t('出口切换后保存和恢复均失败，请核对当前出口。', '出口切換後儲存和還原均失敗，請核對目前出口。', 'Could not save or restore the exit node. Verify the active exit.')
     case 'operation_outcome_unknown': return t('操作结果尚未确认，请先刷新状态，避免重复提交。', '操作結果尚未確認，請先重新整理狀態，避免重複提交。', 'Outcome unknown. Refresh the state before trying again.')
     case 'operation_cancelled': return t('操作已取消。', '操作已取消。', 'Operation cancelled.')
+    case 'mac_local_resource': return t(
+    '配置引用了本机文件或额外服务。请使用内嵌证书，在工具页管理规则集和服务。',
+    '設定引用了本機檔案或額外服務。請使用內嵌憑證，在工具頁管理規則集和服務。',
+    'This profile uses local files or extra services. Use inline certificates and manage rule sets and services in Tools.'
+  )
+    case 'tailscale_control_changed': return t('请重新输入或清除已保存的密钥。', '請重新輸入或清除已儲存的金鑰。', 'Re-enter or clear the saved key.')
     case 'core_queue_full':
     case 'operation_busy': return t('已有任务正在进行，请稍后再试。', '已有工作正在進行，請稍後再試。', 'Another task is running. Try again later.')
     case 'operation_failed': return t('操作未完成，请检查配置及核心状态。', '操作未完成，請檢查設定及核心狀態。', 'The operation did not finish. Check the configuration and core status.')
@@ -300,7 +306,11 @@ export function macProxyWarning(status: CoreStatus | null, settings: AppSettings
   const endpoint = running && Number.isInteger(port) && port >= 1024 && port <= 65535 ? `127.0.0.1:${port}` : ''
   return {
     recovery,
-    label: recovery ? t('系统代理待恢复', '系統代理待復原', 'Proxy recovery pending')
+    label: status.systemProxyChange === 'external'
+      ? t('其他代理正在使用，请先停用后再重新接管', '其他代理正在使用，請先停用後再重新接管', 'Another proxy is active. Disable it before reclaiming.')
+      : status.systemProxyChange === 'disabled'
+      ? t('系统代理已在外部关闭', '系統代理已在外部關閉', 'System proxy turned off outside Radium')
+      : recovery ? t('系统代理待恢复', '系統代理待復原', 'Proxy recovery pending')
       : t('系统代理未确认', '系統代理未確認', 'System proxy unconfirmed'),
     local: running ? t('本地核心仍在运行', '本機核心仍在執行', 'Local core still running') + (endpoint ? ` · ${endpoint}` : '')
       : status.state === 'STOPPED' ? t('本地核心已停止', '本機核心已停止', 'Local core stopped') : '',

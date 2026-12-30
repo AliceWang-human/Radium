@@ -272,3 +272,11 @@ test('an unverified selection never becomes active in the menu, and a stale poli
   assert.equal(lookups,0)
   assert.equal(f.state().status.statusRevision,5)
 })
+
+test('the rule editor accepts optional port constraints and rejects a bad range as a unit', () => {
+  const { validRulePorts } = load('@shared/types')
+  assert.ok(validRulePorts(''))
+  assert.ok(validRulePorts('80, 1000 - 1030;443/42:42, 65535'))
+  assert.equal(validRulePorts('443, 1030-1000'), false)
+  assert.equal(validRulePorts('65536'), false)
+})

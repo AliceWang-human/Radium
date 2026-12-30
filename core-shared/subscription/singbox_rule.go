@@ -9,6 +9,8 @@ import (
 
 	singjson "github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/common/json/badoption"
+
+	"github.com/hacrubin/hacbox/core-shared/rulematch"
 )
 
 // Only accept fields the compact desktop rule can preserve. In particular,
@@ -22,8 +24,10 @@ type singBoxRouteRule struct {
 	Invert           bool                       `json:"invert"`
 	Domain           badoption.Listable[string] `json:"domain"`
 	DomainSuffix     badoption.Listable[string] `json:"domain_suffix"`
+	DomainRegex      badoption.Listable[string] `json:"domain_regex"`
 	DomainKeyword    badoption.Listable[string] `json:"domain_keyword"`
 	IPCIDR           badoption.Listable[string] `json:"ip_cidr"`
+	PortRange        badoption.Listable[string] `json:"port_range"`
 	Port             badoption.Listable[uint16] `json:"port"`
 	Network          badoption.Listable[string] `json:"network"`
 	ProcessName      badoption.Listable[string] `json:"process_name"`
@@ -122,12 +126,22 @@ func parseSingBoxRule(m map[string]any) (ParsedRule, error) {
 			return r, fmt.Errorf("unsupported network %q", network)
 		}
 	}
+	for _, expr := range src.DomainRegex {
+		if _, err := MatcherExpression("DOMAIN-REGEX", expr); err != nil {
+			return r, fmt.Errorf("invalid domain_regex: %w", err)
+		}
+	}
+	r.DomainRegexes = strings.Join(src.DomainRegex, "\n")
 	for _, expr := range src.ProcessPathRegex {
+		if expr == "" || strings.TrimSpace(expr) != expr || strings.ContainsAny(expr, "\r\n") {
+			return r, fmt.Errorf("invalid process_path_regex line")
+		}
 		if _, err := regexp.Compile(expr); err != nil {
 			return r, fmt.Errorf("invalid process_path_regex: %w", err)
 		}
 	}
-	// Desktop rule fields are delimiter-separated. Reject an ambiguous literal
+	r.ProcessPathRegexes = strings.Join(src.ProcessPathRegex, "\n")
+	// Other desktop rule fields are delimiter-separated. Reject an ambiguous literal
 	// rather than splitting a path or regex into several independent conditions.
 	for _, field := range []struct {
 		values []string
@@ -140,7 +154,6 @@ func parseSingBoxRule(m map[string]any) (ParsedRule, error) {
 		{src.RuleSet, &r.RuleSets},
 		{src.ProcessName, &r.ProcessNames},
 		{src.ProcessPath, &r.ProcessPaths},
-		{src.ProcessPathRegex, &r.ProcessPathRegexes},
 		{src.Network, &r.Network},
 	} {
 		for _, value := range field.values {
@@ -150,7 +163,7 @@ func parseSingBoxRule(m map[string]any) (ParsedRule, error) {
 		}
 		*field.dest = strings.Join(field.values, ",")
 	}
-	if r.RuleSets != "" && (r.Domains != "" || r.DomainSuffixes != "" || r.DomainKeywords != "" || r.IpCidrs != "") {
+	if r.RuleSets != "" && (r.Domains != "" || r.DomainSuffixes != "" || r.DomainKeywords != "" || r.DomainRegexes != "" || r.IpCidrs != "") {
 		return r, fmt.Errorf("cannot split a rule combining rule_set with explicit address matchers")
 	}
 	ports := make([]string, 0, len(src.Port))
@@ -160,8 +173,14 @@ func parseSingBoxRule(m map[string]any) (ParsedRule, error) {
 		}
 		ports = append(ports, strconv.Itoa(int(port)))
 	}
+	for _, v := range src.PortRange {
+		if ps, err := rulematch.ParsePorts(v); err != nil || len(ps) != 1 || !strings.Contains(v, ":") {
+			return r, fmt.Errorf("invalid port_range")
+		}
+		ports = append(ports, v)
+	}
 	r.Ports = strings.Join(ports, ",")
-	if r.Domains == "" && r.DomainSuffixes == "" && r.DomainKeywords == "" && r.IpCidrs == "" &&
+	if r.Domains == "" && r.DomainSuffixes == "" && r.DomainKeywords == "" && r.DomainRegexes == "" && r.IpCidrs == "" &&
 		r.RuleSets == "" && r.Ports == "" && r.Network == "" && r.ProcessNames == "" &&
 		r.ProcessPaths == "" && r.ProcessPathRegexes == "" {
 		return r, fmt.Errorf("unconditional rules require an explicit route.final")

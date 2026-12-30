@@ -64,7 +64,13 @@ func exerciseGrant(t *testing.T, files map[string][]byte, revoke bool, fail, wan
 			if fail == "inspect" {
 				return false, brokenGrant
 			}
-			return fail == "pending", nil
+			return fail == "pending" || fail == "restore", nil
+		},
+		restore: func(dir string, owner uint32) error {
+			if dir != stateDir || owner != 501 {
+				t.Fatal("unexpected recovery scope")
+			}
+			return record("restore")
 		},
 		read: func(path string) ([]byte, error) {
 			checkLock()
@@ -135,6 +141,9 @@ func TestMacGrantInstall(t *testing.T) {
 		{"fresh", "", "write-grant write-tool", nil},
 		{"fresh", "write-tool", "write-grant write-tool remove-grant", brokenGrant},
 		{"upgrade", "", "write-grant write-tool", nil},
+		{"upgrade", "pending", "restore write-grant write-tool", nil},
+		{"upgrade", "restore", "restore", macnet.ErrPending},
+		{"fresh", "pending", "", macnet.ErrPending},
 		{"upgrade", "write-tool", "write-grant write-tool write-grant", brokenGrant},
 		{"legacy", "", "stop write-grant remove-plist write-tool", nil},
 		{"legacy", "busy", "", macnet.ErrBusy},

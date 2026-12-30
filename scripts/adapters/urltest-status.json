@@ -1,0 +1,32 @@
+{
+  "id": "urltest-status",
+  "module": "github.com/sagernet/sing-box",
+  "version": "v1.14.6",
+  "file": "common/urltest/urltest.go",
+  "darwinOnly": true,
+  "purpose": "使自动组与手动测速使用同一 HTTP 成功条件",
+  "regression": "TestMacAutomaticProbeStatus",
+  "removeWhen": "自动组支持按测速地址校验响应状态并兼容不支持 HEAD 的目标",
+  "edits": [
+    {
+      "before": "\t\"maps\"",
+      "after": "\t\"maps\"\n\t\"fmt\"\n\t\"github.com/hacrubin/hacbox/core-shared/probehttp\"",
+      "count": 1
+    },
+    {
+      "before": "func urlTest(ctx context.Context, link string, detour N.Dialer) (t uint16, err error) {",
+      "after": "func urlTest(ctx context.Context, link string, detour N.Dialer) (t uint16, err error) {\n    return urlTestMethod(ctx, link, detour, http.MethodHead)\n}\nfunc urlTestMethod(ctx context.Context,link string,detour N.Dialer,method string)(t uint16,err error){",
+      "count": 1
+    },
+    {
+      "before": "http.NewRequest(http.MethodHead, link, nil)",
+      "after": "http.NewRequest(method, link, nil)",
+      "count": 1
+    },
+    {
+      "before": "t = uint16(time.Since(start) / time.Millisecond)",
+      "after": "if method == http.MethodHead && (resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented) {\n        return urlTestMethod(ctx,link,detour,http.MethodGet)\n    }\n    if !probehttp.StatusOK(req.URL.Path,resp.StatusCode){return 0,fmt.Errorf(\"unexpected probe status %d\",resp.StatusCode)}\n    t = uint16(min(max(time.Since(start).Milliseconds(),1),65535))",
+      "count": 1
+    }
+  ]
+}

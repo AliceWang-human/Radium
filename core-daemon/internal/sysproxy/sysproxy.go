@@ -7,7 +7,7 @@ import (
 	"syscall"
 )
 
-const maxCustomBypassEntries = 64
+const maxCustomBypassEntries = 64 + 24*2 + 8 // manual rules, suffix/apex pairs and private prefixes
 
 // Cross-session helpers cannot inherit stderr. Return only the failure class
 // or a Win32 error number, never command-line arguments or bypass domains.

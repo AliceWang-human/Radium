@@ -455,6 +455,13 @@ func (h *vmessXHTTPOutbound) Start(stage adapter.StartStage, scope *adapter.Scop
 type vmessXHTTPDialer vmessXHTTPOutbound
 
 func (h *vmessXHTTPDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+	if N.NetworkName(network) == N.NetworkUDP {
+		packet, err := h.ListenPacket(ctx, destination)
+		if err != nil {
+			return nil, err
+		}
+		return bufio.NewBindPacketConn(packet, destination), nil
+	}
 	ctx, metadata := adapter.ExtendContext(ctx)
 	metadata.Outbound = h.Tag()
 	metadata.Destination = destination
@@ -465,8 +472,6 @@ func (h *vmessXHTTPDialer) DialContext(ctx context.Context, network string, dest
 	switch N.NetworkName(network) {
 	case N.NetworkTCP:
 		return h.client.DialEarlyConn(conn, destination), nil
-	case N.NetworkUDP:
-		return h.client.DialEarlyPacketConn(conn, destination), nil
 	default:
 		_ = conn.Close()
 		return nil, E.Extend(N.ErrUnknownNetwork, network)
@@ -474,6 +479,9 @@ func (h *vmessXHTTPDialer) DialContext(ctx context.Context, network string, dest
 }
 
 func (h *vmessXHTTPDialer) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+	if h.packetAddr && destination.IsDomain() {
+		return nil, E.New("packetaddr: domain destination is not supported")
+	}
 	ctx, metadata := adapter.ExtendContext(ctx)
 	metadata.Outbound = h.Tag()
 	metadata.Destination = destination
@@ -482,10 +490,6 @@ func (h *vmessXHTTPDialer) ListenPacket(ctx context.Context, destination M.Socks
 		return nil, err
 	}
 	if h.packetAddr {
-		if destination.IsDomain() {
-			_ = conn.Close()
-			return nil, E.New("packetaddr: domain destination is not supported")
-		}
 		return packetaddr.NewConn(h.client.DialEarlyPacketConn(conn, M.Socksaddr{Fqdn: packetaddr.SeqPacketMagicAddress}), destination), nil
 	}
 	if h.xudp {

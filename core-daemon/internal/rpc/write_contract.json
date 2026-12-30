@@ -1,0 +1,22 @@
+{
+  "settings/update": {
+    "params": {"settings": "object", "fields?": "strings", "tailscaleFields?": "strings", "reloadIfRunning?": "bool"},
+    "results": [{"$": "snapshot"}]
+  },
+  "policy/select": {
+    "params": {"groupTag": "text", "targetTag": "text", "subGroupId?": "uint"},
+    "results": [{"$": "snapshot"}]
+  },
+  "subscription/add": {
+    "params": {
+      "url": "text", "name?": "string", "userAgent?": "string", "importMode?": "NODES_ONLY|FULL_CONFIG",
+      "proxyOnly?": "bool", "autoUpdate?": "bool", "autoUpdateIntervalHr?": "uint",
+      "confirmedWarnings?": "strings", "confirmedPreviewId?": "text"
+    },
+    "results": [
+      {"conversion":"compatible", "count":"uint", "group":"object", "state":"snapshot"},
+      {"conversion":"confirm", "needsConfirmation":"true", "blocked":"false", "previewId":"text", "warnings":"strings"},
+      {"conversion":"nodesOnly", "needsConfirmation":"false", "blocked":"true", "warnings":"strings"}
+    ]
+  }
+}

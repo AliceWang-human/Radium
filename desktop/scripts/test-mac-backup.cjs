@@ -250,7 +250,7 @@ function renderer(page = 'MacBackupRows', mac = true, lang = 'EN', props = {}) {
     react: {
       useState(init) {
         const i = index++
-        if (!(i in slots)) slots[i] = init
+        if (!(i in slots)) slots[i] = typeof init === 'function' ? init() : init
         return [slots[i], next => { slots[i] = typeof next === 'function' ? next(slots[i]) : next }]
       },
       useRef(value) { return slots[index++] ??= { current: value } },
@@ -771,4 +771,30 @@ test('WebDAV access, encryption and file version errors have distinct localized 
       assert.doesNotMatch(f.notices.at(-1), /sensitive|must-not-prefill/)
     }
   }
+})
+
+test('policy editor retains draft through snapshot replacement and disables double save', async () => {
+  const initial = { id: 9, tag: 'Media', type: 'selector', memberRefs: ['node_3'] }
+  const saved = []
+  let finish
+  const props = {
+    initial, allPolicyGroups: [initial], rules: [{id: 5, outbound: 'pg:Media'}],
+    subscriptionGroups: [], profiles: [{id: 3}], isEnglish: true,
+    onSave(group, ids) { saved.push(plain([group.tag, group.memberRefs, ids])); return new Promise(r => finish = r) }
+  }
+  const f = renderer('PolicyGroupEditorDialog', true, 'EN', props)
+  f.fields()[0].onChange('New name')
+  props.rules = [...props.rules]
+  props.allPolicyGroups = [...props.allPolicyGroups]
+  f.render()
+  assert.equal(f.fields()[0].value, 'New name')
+  const save = f.submit()
+  f.render()
+  assert.ok(f.buttons('Saving…')[0].disabled)
+  await f.submit()
+  assert.deepEqual(saved, [['New name', ['node:3'], [5]]])
+  finish(false)
+  await save
+  f.render()
+  assert.equal(f.buttons('Save')[0].disabled, false)
 })

@@ -1,0 +1,17 @@
+{
+  "id": "urltest-cancel",
+  "module": "github.com/sagernet/sing-box",
+  "version": "v1.14.6",
+  "file": "protocol/group/urltest.go",
+  "darwinOnly": true,
+  "purpose": "取消切网前的测速时不提交旧的部分结果",
+  "regression": "TestMacGroupCancelledHistory",
+  "removeWhen": "上游取消批量探测时不再提交已收集的旧网络结果",
+  "edits": [
+    {
+      "before": "b.Wait()\n\thistory.UpdateURLTestHistory(testBatch.stored, testBatch.deleted)",
+      "after": "b.Wait()\n\tif ctx.Err()!=nil{return nil}\n\thistory.UpdateURLTestHistory(testBatch.stored, testBatch.deleted)",
+      "count": 1
+    }
+  ]
+}

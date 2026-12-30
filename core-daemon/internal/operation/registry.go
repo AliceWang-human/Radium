@@ -48,11 +48,13 @@ type job struct {
 }
 
 type Registry struct {
-	mu      sync.Mutex
-	items   map[string]*job
-	active  int
-	closed  bool
-	barrier any
+	mu              sync.Mutex
+	items           map[string]*job
+	active          int
+	closed          bool
+	barrier         any
+	scheduled       context.Context
+	cancelScheduled context.CancelFunc
 }
 type Ticket struct {
 	r   *Registry
@@ -77,6 +79,7 @@ func (r *Registry) Freeze(owner any) bool {
 	if r.closed || owner == nil || r.active != 0 || r.barrier != nil && r.barrier != owner {
 		return false
 	}
+	r.cancelScheduledLocked()
 	r.barrier = owner
 	return true
 }
@@ -87,6 +90,32 @@ func (r *Registry) Release(owner any) {
 		r.barrier = nil
 	}
 }
+
+// Scheduled reads are cancelled on shutdown or handoff. Only publishing
+// their candidate is a write. It must still enter the normal barrier.
+func (r *Registry) Scheduled() (context.Context, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.barrier != nil {
+		return nil, false
+	}
+	if r.scheduled == nil {
+		r.scheduled, r.cancelScheduled = context.WithCancel(context.Background())
+	}
+	return r.scheduled, true
+}
+func (r *Registry) CancelScheduled() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cancelScheduledLocked()
+}
+func (r *Registry) cancelScheduledLocked() {
+	if r.cancelScheduled != nil {
+		r.cancelScheduled()
+		r.scheduled, r.cancelScheduled = nil, nil
+	}
+}
+
 func (r *Registry) Enter() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -273,6 +302,7 @@ func (r *Registry) Close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.closed = true
+	r.cancelScheduledLocked()
 	for _, j := range r.items {
 		if !j.Finished && j.Phase != "committing" {
 			j.Stopping = true

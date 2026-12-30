@@ -668,8 +668,10 @@ export const PrismPillButton: React.FC<{
   onClick?: () => void
   className?: string
   type?: 'button' | 'submit'
+  dialogDefault?: boolean
 }> = ({
   children,
+  dialogDefault,
   glyph,
   variant = 'secondary',
   size = 'md',
@@ -706,6 +708,7 @@ export const PrismPillButton: React.FC<{
   return (
     <button
       type={type}
+      data-dialog-default={dialogDefault || undefined}
       disabled={disabled}
       onClick={onClick}
       style={styles[variant]}
@@ -1405,7 +1408,8 @@ export const PrismModalPortal: React.FC<{
     syncModalInert()
 
     if (!panel.contains(document.activeElement)) {
-      panel.focus({ preventScroll: true })
+      const target = panel.querySelector<HTMLElement>('[data-dialog-default]') ?? panel
+      target.focus({ preventScroll: true })
     }
 
     const onKey = (e: KeyboardEvent) => {
@@ -1520,6 +1524,8 @@ export const PrismConfirmDialog: React.FC<{
 }> = ({
   open,
   title,
+  glyph,
+  destructive,
   confirmText,
   cancelText,
   hint,
@@ -1536,7 +1542,10 @@ export const PrismConfirmDialog: React.FC<{
     paddingClass="p-5"
   >
     <div className="flex flex-col text-left">
-      <h3 className="text-[16.5px] font-semibold tracking-tight">{title}</h3>
+      <h3 className="flex items-center gap-2 text-[16.5px] font-semibold tracking-tight">
+        {glyph && <HacIcon glyph={glyph} size={18} color={destructive ? 'var(--hb-red)' : 'var(--hb-primary)'} />}
+        {title}
+      </h3>
       {children && <div className="w-full mt-3.5">{children}</div>}
       {hint && (
         <p
@@ -1547,12 +1556,12 @@ export const PrismConfirmDialog: React.FC<{
         </p>
       )}
       <div className="w-full flex items-center gap-2.5 mt-4.5">
-        <PrismPillButton variant="ghost" className="flex-1 h-[38px]" onClick={onClose}>
+        <PrismPillButton dialogDefault={destructive} variant="ghost" className="flex-1 min-h-[38px] h-auto! whitespace-normal!" onClick={onClose}>
           {cancelText}
         </PrismPillButton>
         <PrismPillButton
-          variant="primary"
-          className="flex-1 h-[38px] font-semibold"
+          variant={destructive ? 'danger' : 'primary'}
+          className="flex-1 min-h-[38px] h-auto! whitespace-normal! font-semibold"
           onClick={onConfirm}
         >
           {confirmText}

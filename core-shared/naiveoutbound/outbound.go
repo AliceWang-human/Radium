@@ -446,40 +446,30 @@ func (c *naiveStreamConn) Read(p []byte) (int, error) {
 	}
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
-	if c.readRemaining > 0 {
-		if len(p) > c.readRemaining {
-			p = p[:c.readRemaining]
-		}
-		n, err := c.reader.Read(p)
-		c.readRemaining -= n
-		return n, baderror.WrapH2(err)
+	if len(p) == 0 {
+		return 0, nil
 	}
-	if c.paddingRemaining > 0 {
-		if err := rw.SkipN(c.reader, c.paddingRemaining); err != nil {
-			return 0, baderror.WrapH2(err)
+	for c.readRemaining == 0 {
+		if c.paddingRemaining > 0 {
+			if err := rw.SkipN(c.reader, c.paddingRemaining); err != nil {
+				return 0, baderror.WrapH2(err)
+			}
+			c.paddingRemaining = 0
 		}
-		c.paddingRemaining = 0
-	}
-	if c.readPadding < naivePaddingFrames {
+		if c.readPadding >= naivePaddingFrames {
+			n, err := c.reader.Read(p)
+			return n, baderror.WrapH2(err)
+		}
 		var hdr [3]byte
 		if _, err := io.ReadFull(c.reader, hdr[:]); err != nil {
 			return 0, baderror.WrapH2(err)
 		}
-		dataLen := int(binary.BigEndian.Uint16(hdr[:2]))
-		padLen := int(hdr[2])
-		if len(p) > dataLen {
-			p = p[:dataLen]
-		}
-		n, err := c.reader.Read(p)
-		if err != nil {
-			return n, baderror.WrapH2(err)
-		}
 		c.readPadding++
-		c.readRemaining = dataLen - n
-		c.paddingRemaining = padLen
-		return n, nil
+		c.readRemaining = int(binary.BigEndian.Uint16(hdr[:2]))
+		c.paddingRemaining = int(hdr[2])
 	}
-	n, err := c.reader.Read(p)
+	n, err := c.reader.Read(p[:min(len(p), c.readRemaining)])
+	c.readRemaining -= n
 	return n, baderror.WrapH2(err)
 }
 

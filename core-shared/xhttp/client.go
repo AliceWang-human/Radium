@@ -146,7 +146,7 @@ func newClient(
 	if options.Download != nil && options.NormalizedMode(hasReality) == ModeStreamOne {
 		return nil, E.New("downloadSettings requires packet-up or stream-up")
 	}
-	if err := options.Xmux.validate(); err != nil {
+	if err := options.validate(); err != nil {
 		return nil, err
 	}
 	httpVer := decideHTTPVersion(tlsConfig, hasReality)

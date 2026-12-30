@@ -233,3 +233,29 @@ test('A15 shared routing count covers active, bound, preview, MATCH-only and own
  group.routingProfileId='missing'
  assert.equal(scope(all),'1,2')
 })
+
+for(const kind of ['single','batch','group']) for (const lost of [true,false]) test(kind+' reconnect with disconnect='+lost,async t=>{
+ let finish
+ const hold=()=>new Promise(done=>finish=done)
+ let version=10
+ const f=await mount(t,{'urltest/batch':hold,'policy/testGroup':hold,'state/get':()=>snap(version++)})
+ const call=kind==='group'?f.state().testPolicyGroup('main'):f.state().testProfiles(kind==='batch'?[1,2]:[1])
+ await tick()
+ assert.equal(typeof finish,'function')
+ const counts=()=>[Object.keys(f.state().testingProfileIds).length,Object.keys(f.state().testingGroupTags).length,Number(!!f.state().profileBatch)]
+ const initial=counts()
+ assert(initial.some(Boolean))
+ if(lost)f.emit('coreDisconnected',{})
+ f.emit('coreReconnected',{sessionGeneration:2})
+ await tick()
+ finish({run:'prior',tested:1,probeId:1,instance:'audit',deltas:[]})
+ await call
+ await wait(60)
+ f.emit('stateSync',snap(version++))
+ await tick()
+ const after=counts()
+ assert.deepEqual(after,[0,0,0])
+ assert.equal(f.state().latestProbeRun,undefined)
+ assert.equal(f.state().coreDisconnected,false)
+ assert.equal(f.state().probeChanges,undefined)
+})

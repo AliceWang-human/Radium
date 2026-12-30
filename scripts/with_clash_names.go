@@ -17,7 +17,7 @@ import (
 	"strings"
 )
 
-//go:embed adapters/*.json macos/common macos/route
+//go:embed adapters/*.json macos/common macos/route macos/protocol
 var sources embed.FS
 
 type edit struct {
@@ -51,7 +51,7 @@ func plan(darwin bool) ([]adapter, error) {
 			return nil, fmt.Errorf("incomplete adapter %s", name)
 		}
 		switch a.Module {
-		case "github.com/sagernet/sing-box", "github.com/sagernet/sing-tun", "github.com/sagernet/sing-quic":
+		case "github.com/sagernet/sing-box", "github.com/sagernet/sing-tun", "github.com/sagernet/sing-quic", "github.com/metacubex/restls-client-go":
 		default:
 			return nil, fmt.Errorf("%s: unsupported module", a.ID)
 		}
@@ -127,14 +127,14 @@ func build() error {
 		return err
 	}
 	module := filepath.Base(wd)
-	if len(os.Args) < 3 || (module != "core-daemon" && module != "libcore") {
-		return fmt.Errorf("run with_clash_names.go from core-daemon or libcore with a build command")
+	if len(os.Args) < 3 || (module != "core-daemon" && module != "core-shared" && module != "libcore") {
+		return fmt.Errorf("run with_clash_names.go from core-daemon, core-shared or libcore with a build command")
 	}
 	target := os.Getenv("HACBOX_TARGET_OS")
 	if target == "" {
 		target = runtime.GOOS
 	}
-	darwin := module == "core-daemon" && target == "darwin"
+	darwin := module != "libcore" && target == "darwin"
 	adapters, err := plan(darwin)
 	if err != nil {
 		return err
@@ -144,7 +144,11 @@ func build() error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	for _, name := range []string{module, "core-shared"} {
+	modules := []string{"core-shared"}
+	if module != "core-shared" {
+		modules = append(modules, module)
+	}
+	for _, name := range modules {
 		if err := os.CopyFS(filepath.Join(tmp, name), os.DirFS(filepath.Join(wd, "..", name))); err != nil {
 			return err
 		}
@@ -153,7 +157,7 @@ func build() error {
 		cmd.Dir = filepath.Join(tmp, module)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		cmd.Env = append(cmd.Environ(), "GOWORK=off")
-		if module == "core-daemon" {
+		if module != "libcore" {
 			for _, name := range []string{"OS", "ARCH"} {
 				if target := os.Getenv("HACBOX_TARGET_" + name); target != "" {
 					cmd.Env = append(cmd.Env, "GO"+name+"="+target)

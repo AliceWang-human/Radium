@@ -1,4 +1,5 @@
 {
+  "invalid_command_fields": {"certainty": "unapplied", "retryable": false, "arguments": "none"},
   "backup_failed": {"certainty": "unknown", "retryable": false, "arguments": "none"},
   "backup_invalid": {"certainty": "unapplied", "retryable": false, "arguments": "none"},
   "backup_missing_node": {"certainty": "unapplied", "retryable": false, "arguments": "none"},
@@ -23,6 +24,7 @@
   "mac_keychain_missing": {"certainty": "unapplied", "retryable": false, "arguments": "none"},
   "mac_keychain_unavailable": {"certainty": "unapplied", "retryable": true, "arguments": "none"},
   "mac_network_admin_required": {"certainty": "unapplied", "retryable": false, "arguments": "none"},
+  "mac_local_resource": {"certainty": "unapplied", "retryable": false, "arguments": "none"},
   "mac_network_busy": {"certainty": "unapplied", "retryable": true, "arguments": "none"},
   "mac_network_disconnected": {"certainty": "unknown", "retryable": false, "arguments": "none"},
   "mac_network_full_upgrade_required": {"certainty": "unapplied", "retryable": false, "arguments": "none"},
@@ -69,10 +71,12 @@
   "subscription_reload_failed": {"certainty": "applied", "retryable": false, "arguments": "none"},
   "subscription_timeout": {"certainty": "unapplied", "retryable": true, "arguments": "none"},
   "sync_auth_failed": {"certainty": "unapplied", "retryable": false, "arguments": "none"},
+  "sync_content_conflict": {"certainty": "unapplied", "retryable": false, "arguments": "none"},
   "sync_no_etag": {"certainty": "unapplied", "retryable": false, "arguments": "none"},
   "sync_remote_conflict": {"certainty": "unapplied", "retryable": false, "arguments": "none"},
   "sync_remote_written_local_pending": {"certainty": "applied", "retryable": false, "arguments": "none"},
   "sync_upload_unconfirmed": {"certainty": "unknown", "retryable": false, "arguments": "none"},
+  "tailscale_control_changed": {"certainty": "unapplied", "retryable": false, "arguments": "none"},
   "tailscale_exit_restore_failed": {"certainty": "unknown", "retryable": false, "arguments": "none"},
   "webdav_failed": {"certainty": "unknown", "retryable": false, "arguments": "none"}
 }

@@ -19,6 +19,11 @@ compile('../../desktop/src/shared/types.ts').runInNewContext(types)
 const operations = { exports: {}, setTimeout, crypto: require('node:crypto').webcrypto }
 compile('../../desktop/src/shared/operations.ts').runInNewContext(operations)
 const errors = require('../../desktop/scripts/test-support/rpc-errors.cjs')
+const contracts = { exports: {}, require: id => {
+  assert.equal(id, '../../../core-daemon/internal/rpc/write_contract.json')
+  return { default: require('../../core-daemon/internal/rpc/write_contract.json') }
+} }
+compile('../../desktop/src/shared/write-contract.ts').runInNewContext(contracts)
 const bridge = compile('bridge.ts')
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
@@ -59,6 +64,7 @@ async function fixture(smoke = false, login, network = false, hostNetwork = netw
   const mocks = {
     '@/utils/macAccess': access,
     '@shared/operations': operations.exports,
+    '@shared/write-contract': contracts.exports,
     '@shared/rpc-errors': errors,
     '@shared/tray-state': shared.exports,
     '@shared/types': types.exports,
@@ -319,6 +325,9 @@ test('the actual Update page and store use Network Lab commands and enforce veri
   assert.match(page(), /50%.*KB\/s/)
   await click('暂停下载')
   assert.match(page(), /下载已暂停.*50%.*继续下载.*取消下载/)
+  assert.match(page({ error: 'mac_update_interrupted' }), /下载中断，已保留进度.*重启后检查更新即可找回匹配的进度.*继续下载.*取消下载/)
+  assert(!buttons.has('更新并重启'))
+  page({ error: null })
   await get().pauseDesktopUpdate()
   await click('继续下载')
   page()
@@ -370,6 +379,13 @@ test('the actual Update page and store use Network Lab commands and enforce veri
   assert.match(page(), /正在准备更新 Radium/)
   assert.doesNotMatch(page(), /正在安装并重启/)
   assert.equal(buttons.size, 0)
+  for (const [macInstallStep, title] of [
+    ['checkingApp', /正在检查新版应用/], ['restoringNetwork', /正在恢复网络设置/], ['preparingRestart', /正在准备重启 Radium/]
+  ]) {
+    assert.match(page({ macInstallStep }), title)
+    assert.equal(buttons.size, 0)
+  }
+  page({ macInstallStep: null })
   set({ settings: { language: 'ZH_TW' } })
   assert.match(page(), /正在準備更新 Radium/)
   set({ settings: { language: 'EN' } })
@@ -885,6 +901,8 @@ test('share bridge separates QR preview, private files and explicit copy in the 
   assert.deepEqual(calls, [['share-qr',sample], ['share-png',sample], ['share-txt',links]])
   await f.api.writeClipboard(links)
   assert.deepEqual(calls.at(-1), ['copy',links])
+  await f.api.writeClipboard(links, true)
+  assert.deepEqual(calls.at(-1), ['copy-sensitive',links])
   assert.equal((await fixture()).api.macShare, undefined)
 })
 
@@ -1051,4 +1069,12 @@ test('core generations coalesce duplicate connection events and reject late repl
   await assert.rejects(pending,/operation_outcome_unknown/)
   emit('coreReconnected',4,'stdio')
   assert.deepEqual(received,[['event/coreReconnected',3,'background'],['event/coreReconnected',4,'stdio']])
+})
+
+test('node menu failure names the action without exposing exception details', async () => {
+  const f = await fixture()
+  f.update({selectProfile: async () => { throw new Error('private') }})
+  await f.click('node/2')
+  assert.match(f.toasts.at(-1), /节点|節點|node/i)
+  assert.doesNotMatch(f.toasts.at(-1), /private/)
 })

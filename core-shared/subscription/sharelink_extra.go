@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/hacrubin/hacbox/core-shared/topology"
+	"github.com/hacrubin/hacbox/core-shared/transportopt"
 )
 
 func parseShadowTLS(line string) (*ParsedProxy, bool) {
@@ -264,6 +265,16 @@ func parseNaive(line string) (*ParsedProxy, bool) {
 	cfg.Password = pass
 	cfg.NaiveQuic = isQuic || IsTruthy(q.Get("quic"))
 	cfg.NaiveUot = !strings.EqualFold(q.Get("uot"), "0") && !strings.EqualFold(q.Get("uot"), "false")
+	if cfg.NaiveUot {
+		cfg.NaiveUotVersion = 2
+		if v := firstNonEmpty(q.Get("uot-version"), q.Get("uot_version"), q.Get("udp-over-tcp-version")); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				cfg.NaiveUotVersion = n
+			} else {
+				cfg.NaiveUotVersion = -1
+			}
+		}
+	}
 	cfg.TlsEnabled = true
 	cfg.Sni = firstNonEmpty(q.Get("sni"), q.Get("peer"), u.Hostname())
 	cfg.AllowInsecure = resolveAllowInsecure(q.Get("insecure"), q.Get("allowInsecure"), q.Get("allow_insecure"), q.Get("skip-cert-verify"))
@@ -444,6 +455,7 @@ func parseMasque(line string) (*ParsedProxy, bool) {
 	cfg.Server = u.Hostname()
 	cfg.ServerPort = port
 	cfg.MasquePrivateKey = priv
+	cfg.MasqueNetwork = transportopt.Masque(firstNonEmpty(q.Get("transport"), q.Get("network")))
 	cfg.MasquePublicKey = pub
 	if addrs := SplitCSV(firstNonEmpty(q.Get("address"), q.Get("local_address"))); len(addrs) > 0 {
 		cfg.MasqueLocalAddresses = addrs

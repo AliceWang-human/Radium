@@ -52,7 +52,8 @@ func (s *Server) bypassExtras(source store.RoutingSource, settings model.AppSett
 	}
 	activeGroupID := s.routingGroupID(source, settings)
 	effectiveRules, _ := source.EffectiveRoutingForGroup(activeGroupID, settings.PolicyGroupsEnabled, settings.ActiveRoutingProfileID)
-	extras := sysproxy.ExtractManualDirectBypassDomains(effectiveRules)
+	intranet, _ := settings.IntranetRules()
+	extras := append(intranet.Exceptions(), sysproxy.ExtractManualDirectBypassDomains(effectiveRules)...)
 	if extras == nil {
 		return []string{}
 	}

@@ -5,9 +5,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
+	"os/signal"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -51,6 +53,12 @@ func (s *service) recover() {
 	}
 	defer unlock()
 	s.pending.Store(s.proxy.Recover() != nil)
+}
+
+func (s *service) serveSession(ctx context.Context, c *net.UnixConn) {
+	stop := context.AfterFunc(ctx, func() { _ = c.CloseRead() })
+	defer stop()
+	s.handle(c)
 }
 
 func (s *service) handle(c *net.UnixConn) {
@@ -159,7 +167,7 @@ func (s *service) proxySession(c *net.UnixConn, r macnet.Request) bool {
 			}
 			result = macnet.ErrPending
 		default:
-			s.pending.Store(s.proxy.Disable() != nil || s.proxy.CleanupPending())
+			s.closeProxy()
 			return false
 		}
 		if macnet.Reply(c, result, -1) != nil {
@@ -171,7 +179,7 @@ func (s *service) proxySession(c *net.UnixConn, r macnet.Request) bool {
 		}
 		r = next
 	}
-	s.pending.Store(s.proxy.Disable() != nil || s.proxy.CleanupPending())
+	s.closeProxy()
 	return false
 }
 
@@ -304,7 +312,11 @@ func session() error {
 		}
 		return func() { f.Close() }, nil
 	}}
-	s.handle(c)
+	// During logout the system can terminate the helper before the core.
+	// Wake the same reader as EOF; it owns rollback and the service lock.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP, os.Interrupt)
+	defer stop()
+	s.serveSession(ctx, c)
 	// EOF already closes TUN and restores our proxy. Give transient cleanup
 	// failures bounded retries, then leave the journal for the next lease.
 	for _, pause := range []time.Duration{150 * time.Millisecond, 500 * time.Millisecond, time.Second} {

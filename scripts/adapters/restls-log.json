@@ -1,0 +1,32 @@
+{
+  "id": "restls-log",
+  "module": "github.com/metacubex/restls-client-go",
+  "version": "v0.1.9",
+  "file": "conn.go",
+  "darwinOnly": true,
+  "purpose": "移除四处调试输出，避免读写协程同时访问对方的计数器",
+  "regression": "TestSubscriptionCompatibilityStreamPlugins",
+  "removeWhen": "依赖不再为调试输出读取另一方向的计数器",
+  "edits": [
+    {
+      "before": "debugf(c, \"extractRestlsAppData: bad authMac, expect %v, actual %v, to_server: %d, to_client: %d\\n\", authMac, record[:+restlsAppDataMACLength], c.restlsToServerCounter, c.restlsToClientCounter)",
+      "after": "",
+      "count": 1
+    },
+    {
+      "before": "debugf(c, \"extractRestlsAppData: lengthMask: %v, recordLen: %v, dataLen: %v, authMac: %v, to_server: %d, to_client: %d\\n\", mask, len(record), dataLen, authMac, c.restlsToServerCounter, c.restlsToClientCounter)",
+      "after": "",
+      "count": 1
+    },
+    {
+      "before": "debugf(c, \"lengthMask: %v, authMac: %v, to_server: %d, to_client: %d\\n\", mask, authMac, c.restlsToServerCounter, c.restlsToClientCounter)",
+      "after": "",
+      "count": 1
+    },
+    {
+      "before": "debugf(c, \"restls write [%d] blocked, remaining %d\\n\", c.restlsToClientCounter, len(data))",
+      "after": "",
+      "count": 1
+    }
+  ]
+}

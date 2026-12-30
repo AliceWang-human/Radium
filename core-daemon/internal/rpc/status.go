@@ -200,7 +200,13 @@ func (s *Server) currentStatusWithSettingsAndRev(settings model.AppSettings, rev
 	}
 	tunActive, lastError := s.tunActive, s.lastError
 	proxyPending := s.proxyRecoveryPending.Load()
-	if model.IsMacRelease() && sysProxyActive && priv.Message == "mac_network_recovery_pending" {
+	change := ""
+	if s.state == model.StateRunning && s.activeSysProxy && sysProxyActive && !proxyPending {
+		change = s.proxyChange
+	}
+	if change != "" {
+		sysProxyActive = false
+	} else if model.IsMacRelease() && sysProxyActive && priv.Message == "mac_network_recovery_pending" {
 		sysProxyActive, proxyPending = false, true
 		if lastError == "" {
 			lastError = priv.Message
@@ -212,7 +218,7 @@ func (s *Server) currentStatusWithSettingsAndRev(settings model.AppSettings, rev
 			lastError = "mac_network_disconnected"
 		}
 	}
-	if model.IsMacRelease() && s.activeSysProxy && !sysProxyActive && lastError == "" && s.state == model.StateRunning {
+	if model.IsMacRelease() && s.activeSysProxy && !sysProxyActive && change == "" && lastError == "" && s.state == model.StateRunning {
 		lastError = "mac_network_disconnected"
 	}
 	return model.CoreStatus{
@@ -228,6 +234,7 @@ func (s *Server) currentStatusWithSettingsAndRev(settings model.AppSettings, rev
 		ActiveProfileName:        s.activeProfile,
 		ConnectedSinceMs:         s.connectedSinceMs,
 		SystemProxyActive:        sysProxyActive,
+		SystemProxyChange:        change,
 		SystemProxyWaiting:       runtime.GOOS == "windows" && settings.SystemProxyEnabled && (s.pendingResume.active || s.wantRunningAfterRecovery),
 		TunActive:                tunActive,
 		WinBridgeActive:          winBridgeActive,

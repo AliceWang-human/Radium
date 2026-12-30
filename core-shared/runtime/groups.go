@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"github.com/hacrubin/hacbox/core-shared/probehttp"
 	"io"
 	"net"
 	"net/http"
@@ -270,17 +271,6 @@ func refreshAutoGroups(om adapter.OutboundManager, history *urltest.HistoryStora
 	}
 }
 
-// ProbeStatusOK checks the response promised by connectivity-check URLs.
-// Other targets are user-defined latency probes and may intentionally redirect.
-func ProbeStatusOK(path string, status int) bool {
-	switch path {
-	case "/generate_204", "/gen_204":
-		return status == http.StatusNoContent
-	default:
-		return status >= 200 && status < 400
-	}
-}
-
 func probeDialerBounded(parentCtx context.Context, boxCtx context.Context, testURL string, dialer N.Dialer, timeout time.Duration) (uint16, error) {
 	probeCtx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
@@ -516,7 +506,7 @@ func compactURLTest(ctx context.Context, boxCtx context.Context, rawURL string, 
 	if err != nil {
 		return 0, err
 	}
-	if !ProbeStatusOK(parsedURL.Path, status) {
+	if !probehttp.StatusOK(parsedURL.Path, status) {
 		return 0, fmt.Errorf("HTTP response: unexpected status %d", status)
 	}
 	return uint16(min(max(elapsed.Milliseconds(), 1), 65535)), nil

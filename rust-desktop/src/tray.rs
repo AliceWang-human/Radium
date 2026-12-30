@@ -436,7 +436,7 @@ pub fn install(app: &tauri::App) -> tauri::Result<()> {
                 return;
             };
             match action {
-                "quit" => app.exit(0),
+                "quit" => crate::quit(app),
                 "hide" => {
                     if let Some(w) = app.get_webview_window("main") {
                         invalidate(app);

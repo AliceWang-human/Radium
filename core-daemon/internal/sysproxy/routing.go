@@ -5,8 +5,9 @@
 package sysproxy
 
 import (
-	"github.com/hacrubin/hacbox/core-daemon/internal/model"
 	"strings"
+
+	"github.com/hacrubin/hacbox/core-daemon/internal/model"
 )
 
 // ExtractManualDirectBypassDomains extracts safe OS system-proxy exception entries from an
@@ -63,7 +64,7 @@ func ExtractManualDirectBypassDomains(rules []model.RoutingRule) []string {
 			// Once any higher-priority non-direct rule depends on an opaque matcher, stop emitting
 			// further OS bypass exceptions so subsequent direct rules are evaluated safely in-core.
 			if r.Invert || strings.TrimSpace(r.RuleSets) != "" ||
-				strings.TrimSpace(r.Ports) != "" ||
+				strings.TrimSpace(r.DomainRegexes) != "" || strings.TrimSpace(r.Ports) != "" ||
 				strings.TrimSpace(r.Network) != "" ||
 				strings.TrimSpace(r.IpCidrs) != "" ||
 				strings.TrimSpace(r.Packages) != "" ||
@@ -91,7 +92,7 @@ func ExtractManualDirectBypassDomains(rules []model.RoutingRule) []string {
 		}
 		if r.Invert || r.OriginGroupId != 0 ||
 			strings.TrimSpace(r.RuleSets) != "" ||
-			strings.TrimSpace(r.Ports) != "" ||
+			strings.TrimSpace(r.DomainRegexes) != "" || strings.TrimSpace(r.Ports) != "" ||
 			strings.TrimSpace(r.Network) != "" ||
 			strings.TrimSpace(r.IpCidrs) != "" ||
 			strings.TrimSpace(r.Packages) != "" ||
